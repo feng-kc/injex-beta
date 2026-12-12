@@ -95,7 +95,8 @@
 - [x] 本机验证：无权限全部 PermissionDenied；`--allow inject` 真实启动 PowerShell 并尝试注入（缺 DLL 时正确报错）；
   `net::request` 在解释器与 WASM 双路径均返回干净响应体
 - [x] `cargo test --workspace`（19 个测试）与 `cargo clippy --workspace -- -D warnings` 全通过
-- [ ] 提交并推送；重新打包 Windows/Linux 二进制与文档压缩包并更新 beta release
+- [x] 提交 `037fd3b` 并推送；Windows 二进制与文档/示例压缩包已更新到 beta release
+- [ ] Linux 二进制正在 CI 重建（workflow 48975478414，commit 037fd3b），完成后自动上传
 
 ## 阶段 5：打磨（已完成）
 
