@@ -158,11 +158,26 @@ fn run_file(file: &Path) -> Result<Vec<String>, AppError> {
 
 /// 编译 `.ix` 源文件为可执行文件。
 fn build_file(file: &Path, mode: BuildMode, output: Option<PathBuf>) -> Result<(), AppError> {
+    let module = lower_file(file)?;
+
     if mode == BuildMode::Pkg {
-        return Err(AppError::Plain("pkg 模式将在阶段 3 实现（WASM + .injx 包）".to_owned()));
+        let out = output.unwrap_or_else(|| {
+            let stem = file.file_stem().unwrap_or_default();
+            file.with_file_name(format!("{}.injx", stem.to_string_lossy()))
+        });
+        let entry = module
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .or_else(|| module.functions.first())
+            .map(|f| f.name.clone())
+            .ok_or_else(|| AppError::Plain("源文件没有可导出的函数".to_owned()))?;
+        codegen::write_package(&module, &entry, &out)
+            .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+        println!("injex: 已生成 {}", out.display());
+        return Ok(());
     }
 
-    let module = lower_file(file)?;
     let target = match mode {
         BuildMode::Elf => CodegenTarget::Elf,
         BuildMode::Exe => CodegenTarget::Exe,

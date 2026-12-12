@@ -8,3 +8,5 @@
 Cargo.lock.bak
 tests/_*.py
 tests/_*.ix
+*.injx
+*.wasm

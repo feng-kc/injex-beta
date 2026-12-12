@@ -8,3 +8,7 @@ name = "injex-runtime"
 path = "src/main.rs"
 
 [dependencies]
+wasmtime = "51.0.1"
+wasmtime-wasi = "51.0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+anyhow = "1"

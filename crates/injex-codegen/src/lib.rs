@@ -3,7 +3,12 @@
 //! 采用 inkwell（LLVM 19）。打印辅助函数由本 crate 生成 LLVM IR 实现
 //! （基于 libc `printf`），因此产物只需标准 C 运行库即可链接。
 
+mod pkg;
 mod stubs;
+mod wasm;
+
+pub use pkg::{build_package, make_manifest, write_package, FORMAT_VERSION, MANIFEST_NAME, WASM_NAME};
+pub use wasm::emit_wasm;
 
 use std::collections::HashMap;
 use std::path::Path;

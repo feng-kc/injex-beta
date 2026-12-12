@@ -47,7 +47,19 @@
 - `-m elf`：Windows 上能生成合法 ELF 目标文件，但缺 Linux CRT/sysroot 无法链接，给出清晰指引；
   待 Linux 环境验证完整链接与运行（挂机宝 SSH 凭据已失效，认证失败）
 
-## 阶段 3：WASM 后端 + `.injx` 包（未开始）
+## 阶段 3：WASM 后端 + `.injx` 包（已完成）
+
+- [x] `injex-codegen/src/wasm.rs`：IxIR → wasm32-wasi 二进制
+  - 虚拟寄存器/局部变量槽映射为 WASM local；函数签名按参数个数与返回类型生成
+  - 基本块模式识别重建结构化控制流：`if`（菱形 CondBr）、`while`（回边 Br）
+  - `print` 经 WASI `fd_write` 实现：整数循环逐位转换（支持负数与 i32::MIN），字符串从数据段读长度，bool 输出 `true`/`false`
+  - wasm-encoder 0.263 适配：`TypeSection::ty().function()`、`MemArg{target,ordering}`、section 顺序（Code 在 Data 前）、导出 `memory`（WASI 必需）
+- [x] `injex-codegen/src/pkg.rs`：`.injx` = ZIP(`manifest.json` + `main.wasm`)，manifest 手写 JSON 免 serde 依赖
+- [x] `injex-runtime`：wasmtime 51 + WASI preview1，读包→提取→实例化→调用 `entry`（默认 `main`）
+- [x] CLI `injex build <file> -m pkg [-o OUT]` 接入；入口优先 `main`，否则首个函数
+- [x] `cargo build`、`cargo test`（全 workspace 通过）、`cargo clippy --workspace`（零 warning）
+- [x] 端到端：`injex build tests/hello.ix -m pkg` → `injex-runtime hello.injx` 输出 `big`/`45`，与解释器一致
+- [x] 端到端：while 循环/算术/逻辑非/字符串/负数打印，`injex run` 与 `.injx` 运行时输出逐行一致
 
 ## 阶段 4：标准库与注入模块（未开始）
 
