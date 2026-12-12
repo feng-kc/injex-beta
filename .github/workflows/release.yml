@@ -47,37 +47,22 @@ jobs:
           ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
             if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
           done
-          cat > pkg/README.txt <<'EOF'
-Injex v0.2.0-beta.1 - Linux x86_64 binary package
-==================================================
-
-Contents
---------
-injex            Compiler / interpreter (run + build)
-injex-runtime    .injx package runtime
-libLLVM-19.so*   LLVM 19 runtime library required by injex (bundled)
-
-Usage
------
-Extract, then set the library search path:
-  export LD_LIBRARY_PATH="$(pwd):$LD_LIBRARY_PATH"
-
-Then:
-  ./injex run examples/01_hello.ix
-  ./injex build examples/01_hello.ix -m pkg -o hello.injx
-  ./injex-runtime hello.injx
-
-Compatibility
--------------
-Built on Ubuntu 22.04 (glibc 2.35); works on Linux distros with glibc >= 2.35
-(Ubuntu 22.04+, Debian 12+, etc.).
-
-Notes
------
-- symbiosis APIs are denied by default; grant explicitly with --allow.
-- Write/inject/spawn/network APIs are placeholders (NotImplemented).
-- See injex-beta-syntax-and-examples.zip for syntax docs and 10 examples.
-EOF
+          printf '%s\n' \
+            'Injex v0.2.0-beta.1 - Linux x86_64 binary package' \
+            '' \
+            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
+            'libLLVM-19.so* (bundled LLVM 19 runtime library).' \
+            '' \
+            'Usage:' \
+            '  export LD_LIBRARY_PATH="$(pwd):$LD_LIBRARY_PATH"' \
+            '  ./injex run examples/01_hello.ix' \
+            '  ./injex build examples/01_hello.ix -m pkg -o hello.injx' \
+            '  ./injex-runtime hello.injx' \
+            '' \
+            'Built on Ubuntu 22.04 (glibc 2.35); requires glibc >= 2.35.' \
+            'symbiosis APIs are denied by default; use --allow to grant.' \
+            'See injex-beta-syntax-and-examples.zip for docs and 10 examples.' \
+            > pkg/README.txt
           (cd pkg && zip -r ../injex-beta-linux-x86_64.zip .)
           ls -lh injex-beta-linux-x86_64.zip
 
