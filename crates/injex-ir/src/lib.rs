@@ -358,6 +358,11 @@ fn to_ir_type(ty: &AstType, structs: &[StructInfo]) -> Result<IrType, LowerError
                 pos: Position::default(),
                 message: format!("未定义的 struct 类型 '{}'", name),
             }),
+        // SelfType 在 impl 方法降级时会被替换为所属 struct 的实际类型。
+        AstType::SelfType => Err(LowerError {
+            pos: Position::default(),
+            message: "self 类型只能出现在 impl 方法的第一个参数".to_owned(),
+        }),
         AstType::I64 | AstType::F64 => Err(LowerError {
             pos: Position::default(),
             message: format!("暂不支持类型 {}", ty_name(ty)),
@@ -374,6 +379,7 @@ fn ty_name(ty: &AstType) -> String {
         AstType::Bool => "bool".to_owned(),
         AstType::Str => "string".to_owned(),
         AstType::Named(n) => n.clone(),
+        AstType::SelfType => "self".to_owned(),
     }
 }
 
@@ -399,21 +405,20 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         }
     }
 
-    // 2. 收集函数签名。
+    // 2. 收集函数签名（含 impl 方法，名字已由 parser 修饰）。
+    let effective = effective_functions(program);
     let mut sigs: HashMap<String, (Vec<IrType>, IrType)> = HashMap::new();
-    for item in &program.items {
-        if let Item::Fn(f) = item {
-            let params = f
-                .params
-                .iter()
-                .map(|p| to_ir_type(&p.ty, &structs))
-                .collect::<Result<Vec<_>, _>>()?;
-            let ret = match &f.ret {
-                Some(t) => to_ir_type(t, &structs)?,
-                None => IrType::Void,
-            };
-            sigs.insert(f.name.clone(), (params, ret));
-        }
+    for f in &effective {
+        let params = f
+            .params
+            .iter()
+            .map(|p| to_ir_type(&p.ty, &structs))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ret = match &f.ret {
+            Some(t) => to_ir_type(t, &structs)?,
+            None => IrType::Void,
+        };
+        sigs.insert(f.name.clone(), (params, ret));
     }
 
     let mut strings: Vec<String> = Vec::new();
@@ -438,30 +443,28 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     }
 
     let mut functions = Vec::new();
-    for item in &program.items {
-        if let Item::Fn(f) = item {
-            let mut initial_types: HashMap<VarId, IrType> = HashMap::new();
-            for g in &globals {
-                initial_types.insert(g.id, g.ty);
-            }
-            let mut lowerer = FnLowerer {
-                strings: &mut strings,
-                sigs: &sigs,
-                globals: &global_map,
-                structs: &structs,
-                struct_names: structs.iter().map(|s| s.name.clone()).collect(),
-                types: initial_types,
-                locals: HashMap::new(),
-                var_counter: &mut next_var,
-                blocks: vec![BasicBlock {
-                    id: 0,
-                    instrs: Vec::new(),
-                    term: None,
-                }],
-                current: 0,
-            };
-            functions.push(lowerer.lower_fn(f)?);
+    for f in &effective {
+        let mut initial_types: HashMap<VarId, IrType> = HashMap::new();
+        for g in &globals {
+            initial_types.insert(g.id, g.ty);
         }
+        let mut lowerer = FnLowerer {
+            strings: &mut strings,
+            sigs: &sigs,
+            globals: &global_map,
+            structs: &structs,
+            struct_names: structs.iter().map(|s| s.name.clone()).collect(),
+            types: initial_types,
+            locals: HashMap::new(),
+            var_counter: &mut next_var,
+            blocks: vec![BasicBlock {
+                id: 0,
+                instrs: Vec::new(),
+                term: None,
+            }],
+            current: 0,
+        };
+        functions.push(lowerer.lower_fn(f)?);
     }
 
     Ok(Module {
@@ -470,6 +473,30 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         strings,
         structs,
     })
+}
+
+/// 收集顶层函数与 impl 方法（方法名已修饰、SelfType 已替换为所属 struct）。
+fn effective_functions(program: &Program) -> Vec<FnDecl> {
+    let mut out: Vec<FnDecl> = program
+        .items
+        .iter()
+        .filter_map(|it| match it { Item::Fn(f) => Some(f.clone()), _ => None })
+        .collect();
+    for item in &program.items {
+        if let Item::Impl(block) = item {
+            for m in &block.methods {
+                let mut method = m.clone();
+                method.name = injex_parser::mangle_method(&block.type_name, &m.name);
+                for p in &mut method.params {
+                    if p.ty == injex_parser::Type::SelfType {
+                        p.ty = injex_parser::Type::Named(block.type_name.clone());
+                    }
+                }
+                out.push(method);
+            }
+        }
+    }
+    out
 }
 
 /// struct 字段类型解析：仅允许标量或已定义 struct（递归已在 parser 校验）。
@@ -491,6 +518,10 @@ fn simple_field_type(
                 pos,
                 message: format!("struct 字段使用了未定义类型 '{}'", name),
             }),
+        AstType::SelfType => Err(LowerError {
+            pos,
+            message: "struct 字段不能使用 self 类型".to_owned(),
+        }),
         AstType::I64 | AstType::F64 => Err(LowerError {
             pos,
             message: format!("struct 字段不支持类型 '{}'", ty_name(ty)),
@@ -753,6 +784,10 @@ impl<'a> FnLowerer<'a> {
 
     fn lower_expr(&mut self, expr: &Expr) -> Result<Operand, LowerError> {
         match &expr.kind {
+            ExprKind::MethodCall { .. } => Err(LowerError {
+                pos: expr.pos,
+                message: "方法调用未归一化：请检查 parser 校验".to_owned(),
+            }),
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),

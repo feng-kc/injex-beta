@@ -5,6 +5,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（v0.3 阶段二：impl 方法与 self）
+
+- **impl 块**：顶层 `impl StructName { fn ... }`，方法绑定到同文件已定义 struct
+- **方法 / 关联函数**：`self` 按值传递（Copy 语义），`self.field` 读写、`self.method()` 互调、`return self` 合法；
+  关联函数用 `Type::func()`，方法用 `obj.func()`，误用 `::`/`.` 编译期友好报错
+- **归一化架构**：parser 校验后将方法调用改写为对修饰名（如 `__impl_Counter_get`）的普通调用，
+  IR/解释器/WASM 全复用普通函数路径，端到端一致
+- **测试**：`tests/struct_methods.ix`（双路径一致）+ 3 个调用错误 fixture；CI 新增验收
+
 ### Added（v0.3 阶段一：struct + u8）
 
 - **`u8` 基础类型**：`Nu8` 字面量、上下文推断、`u8_to_i32` / `i32_to_u8` 显式转换（无隐式转换）

@@ -6,7 +6,7 @@ Injex 是一门通用编程语言，源码扩展名为 `.ix`。语法风格介�
 
 - 注释：`//` 行注释，直到行尾。
 - 标识符：字母或下划线开头，后接字母、数字、下划线。
-- 关键字（v0.3）：`let` `fn` `return` `if` `else` `while` `use` `struct` `true` `false`
+- 关键字（v0.3）：`let` `fn` `return` `if` `else` `while` `use` `struct` `impl` `true` `false`
 - 类型关键字：`i32` `u8` `i64`（预留） `f64`（预留） `bool` `string`
 - 字面量：整数字面量（如 `42`）、u8 整数字面量（如 `0u8` ～ `255u8`）、字符串字面量（如 `"hello"`）、布尔字面量 `true` / `false`。
 
@@ -164,7 +164,63 @@ fn make(pid: i32) -> Process {
 - **原生后端**（`-m elf` / `-m exe`）暂不支持 struct：遇到 struct 指令会给出清晰错误，
   请改用 `-m pkg`。
 
-## 10. symbiosis 注入模块（阶段 4 已实现最小可行版本）
+## 10. impl 方法与 self（v0.3 阶段二）
+
+struct 可以绑定 `impl` 块来定义方法（Rust 风格），**不支持继承 / 跨文件 impl / 泛型方法 / trait / 运算符重载**。
+
+### 定义与调用
+
+```
+struct Counter { count: i32 }
+
+impl Counter {
+    // 关联函数（无 self）：用 :: 调用
+    fn new(n: i32) -> Counter {
+        return Counter { count: n };
+    }
+
+    // 方法（第一个参数为 self）：用 . 调用
+    fn get(self) -> i32 {
+        return self.count;
+    }
+
+    fn inc(self) -> Counter {
+        self.count = self.count + 1;   // self 字段读写合法
+        return self;                    // 返回自身副本合法
+    }
+
+    fn twice(self) -> i32 {
+        return self.get() * 2;          // 方法互调
+    }
+}
+
+fn main() {
+    let c: Counter = Counter::new(5);
+    print(c.get());                     // 5
+    let c2: Counter = c.inc();          // c 不变，c2.count = 6
+}
+```
+
+### 规则
+
+- `impl` 只能与**同文件顶层**已定义的 struct 绑定；对未定义 struct 的 impl 编译期报错。
+- 方法第一个参数必须是 `self`（可省略类型标注），且名为 `self`；否则编译期报错。
+- `self` 为**按值传递**，与 struct 的 Copy 语义一致：方法内修改 `self` 的字段**不会影响调用方的原值**；
+  如需取得修改后的状态，用 `return self;` 返回副本（如 `inc`）。
+- `self.count` 字段访问 / 赋值与上一阶段一致；`self.get()` 方法互调合法。
+- **关联函数（无 self）只能用 `Type::func(...)` 调用**；**方法（带 self）只能用 `obj.func(...)` 调用**。
+  用错 `::` / `.` 会给出带行列号的编译期错误。
+- 调用解析优先级：先查 impl 方法 / 关联函数，再查宿主 API（`host::list` 等保持不变）。
+- 方法不存在时报 `struct 'X' 没有方法 'y'`，带行列号。
+
+### 后端支持
+
+- parser 校验通过后，将方法调用归一化为对内部修饰名（如 `__impl_Counter_get`）的普通函数调用；
+  `self` 作为第一个实参传入。IR / 解释器 / WASM codegen 均复用普通函数路径，因此
+  **解释器与 `-m pkg` + `injex-runtime` 行为完全一致**。
+- 原生后端（ELF/EXE）的 struct 限制同第 9 节（暂不支持，请用 `-m pkg`）。
+
+## 11. symbiosis 注入模块（阶段 4 已实现最小可行版本）
 
 > **合法用途声明**：symbiosis 模块仅面向软件调试、自动化测试、热更新与逆向学习等合法场景。所有 API 必须经过声明式权限检查，禁止用于未授权访问。
 

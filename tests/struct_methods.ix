@@ -1,0 +1,45 @@
+// 测试：impl 方法、关联函数、self 字段读写、方法互调、返回 self（v0.3 阶段二）
+// 验收：injex run tests/struct_methods.ix
+//       injex build tests/struct_methods.ix -m pkg -o methods.injx
+//       injex-runtime methods.injx
+// 三者输出必须一致。
+
+struct Counter {
+    count: i32,
+}
+
+impl Counter {
+    // 关联函数（无 self），用 :: 调用
+    fn new(count: i32) -> Counter {
+        return Counter { count: count };
+    }
+
+    // 方法（带 self），用 . 调用；self 按值传递（Copy），返回自身副本
+    fn increment(self) -> Counter {
+        self.count = self.count + 1;
+        return self;
+    }
+
+    // 方法互调：self.get()
+    fn get(self) -> i32 {
+        return self.count;
+    }
+
+    fn doubled(self) -> i32 {
+        return self.get() * 2;
+    }
+}
+
+fn main() {
+    let c: Counter = Counter::new(5);
+    print(c.get());
+
+    // self 为 Copy：increment 返回新副本，原 c 不变
+    let c2: Counter = c.increment();
+    print(c.get());
+    print(c2.get());
+
+    let c3: Counter = c2.increment();
+    print(c3.get());
+    print(c3.doubled());
+}

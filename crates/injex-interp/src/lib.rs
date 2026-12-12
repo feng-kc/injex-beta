@@ -121,6 +121,26 @@ impl Interpreter {
                 }
             }
         }
+        // impl 方法注册为普通函数（名字已修饰），self 参数解析为所属 struct 类型。
+        for item in &program.items {
+            if let Item::Impl(block) = item {
+                for m in &block.methods {
+                    let mut method = m.clone();
+                    method.name = injex_parser::mangle_method(&block.type_name, &m.name);
+                    for p in &mut method.params {
+                        if p.ty == AstType::SelfType {
+                            p.ty = AstType::Named(block.type_name.clone());
+                        }
+                    }
+                    if funcs.insert(method.name.clone(), method.clone()).is_some() {
+                        return Err(RuntimeError {
+                            pos: method.pos,
+                            message: format!("方法 '{}' 与函数重名", method.name),
+                        });
+                    }
+                }
+            }
+        }
 
         let mut structs = HashMap::new();
         for item in &program.items {
@@ -370,6 +390,10 @@ impl Interpreter {
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
         match &expr.kind {
+            ExprKind::MethodCall { .. } => Err(RuntimeError {
+                pos: expr.pos,
+                message: "方法调用未归一化：请检查 parser 校验".to_owned(),
+            }),
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
@@ -744,6 +768,7 @@ fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, Ru
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
         AstType::Named(name) => matches!(&value, Value::Struct(n, _) if n == name),
+        AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
         AstType::I64 | AstType::F64 => {
             return Err(RuntimeError {
                 pos,
@@ -808,6 +833,28 @@ mod tests {
             }
         "#;
         assert_eq!(run(src).unwrap(), vec!["1", "2"]);
+    }
+
+    #[test]
+    fn runs_impl_methods() {
+        let src = r#"
+            struct Counter { count: i32 }
+            impl Counter {
+                fn new(n: i32) -> Counter { return Counter { count: n }; }
+                fn get(self) -> i32 { return self.count; }
+                fn inc(self) -> Counter { self.count = self.count + 1; return self; }
+                fn twice(self) -> i32 { return self.get() * 2; }
+            }
+            fn main() {
+                let c: Counter = Counter::new(5);
+                print(c.get());
+                let c2: Counter = c.inc();
+                print(c.get());
+                print(c2.get());
+                print(c2.twice());
+            }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["5", "5", "6", "12"]);
     }
 
     #[test]

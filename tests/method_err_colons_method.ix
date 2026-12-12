@@ -1,0 +1,5 @@
+struct P { n: i32 }
+impl P { fn get(self) -> i32 { return self.n; } }
+fn main() {
+    print(P::get());
+}

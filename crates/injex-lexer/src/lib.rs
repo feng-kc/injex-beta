@@ -56,6 +56,8 @@ pub enum TokenKind {
     Use,
     /// `struct`
     Struct,
+    /// `impl`
+    Impl,
     /// `true`
     True,
     /// `false`
@@ -143,6 +145,7 @@ impl fmt::Display for TokenKind {
             TokenKind::While => write!(f, "`while`"),
             TokenKind::Use => write!(f, "`use`"),
             TokenKind::Struct => write!(f, "`struct`"),
+            TokenKind::Impl => write!(f, "`impl`"),
             TokenKind::True => write!(f, "`true`"),
             TokenKind::False => write!(f, "`false`"),
             TokenKind::KwI32 => write!(f, "类型 `i32`"),
@@ -487,6 +490,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "while" => TokenKind::While,
         "use" => TokenKind::Use,
         "struct" => TokenKind::Struct,
+        "impl" => TokenKind::Impl,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
         "i32" => TokenKind::KwI32,

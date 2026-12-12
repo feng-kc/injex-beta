@@ -87,6 +87,16 @@
   - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
 - [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
 
+## 阶段 8：v0.3 阶段二 — impl 方法与 self（已完成）
+
+- [x] lexer/parser：`impl` 关键字、ImplBlock AST、无类型 `self` 参数、`.method(...)` 表达式
+- [x] 语义校验：impl 绑定已定义 struct、方法重名、self 规则、方法存在性、`::` 与 `.` 误用（带行列号）
+- [x] 调用归一化：方法/关联函数改写为修饰名普通 `Call`，self 作为首参；优先级：impl 方法 > 宿主 API
+- [x] IR / 解释器：impl 方法注册为普通函数（修饰名 + SelfType 解析）；其余层零改动
+- [x] 测试：`tests/struct_methods.ix` 解释器与 WASM 输出一致（5/5/6/7/14）；3 个错误 fixture；CI 验收
+- [x] `cargo build --workspace`、单测、`cargo clippy -- -D warnings` 全通过
+- [ ] 提交与推送；后续阶段（Vec\<T\> / 与 symbiosis 对接）
+
 ## 阶段 7：v0.3 阶段一 — struct 定义与构造（已完成）
 
 - [x] lexer：`struct` / `u8` 关键字、`Nu8` 字面量、`.` 字段访问符号

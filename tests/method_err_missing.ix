@@ -1,0 +1,6 @@
+struct P { n: i32 }
+impl P { fn get(self) -> i32 { return self.n; } }
+fn main() {
+    let p: P = P { n: 1 };
+    print(p.nope());
+}

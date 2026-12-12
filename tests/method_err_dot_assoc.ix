@@ -1,0 +1,6 @@
+struct P { n: i32 }
+impl P { fn make() -> P { return P { n: 1 }; } }
+fn main() {
+    let p: P = P { n: 0 };
+    print(p.make());
+}

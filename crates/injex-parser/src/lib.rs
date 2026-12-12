@@ -2,6 +2,7 @@
 //!
 //! 将 token 流解析为 AST，使用手写递归下降算法，错误携带行列号。
 
+use std::collections::HashMap;
 use std::fmt;
 
 pub use injex_lexer::Position;
@@ -39,6 +40,8 @@ pub enum Type {
     Str,
     /// 用户自定义 struct 类型（按名称引用）。
     Named(String),
+    /// 方法接收者 `self`（仅在 impl 块方法参数中合法，类型由所属 struct 推导）。
+    SelfType,
 }
 
 impl fmt::Display for Type {
@@ -51,6 +54,7 @@ impl fmt::Display for Type {
             Type::Bool => write!(f, "bool"),
             Type::Str => write!(f, "string"),
             Type::Named(n) => write!(f, "{}", n),
+            Type::SelfType => write!(f, "self"),
         }
     }
 }
@@ -149,11 +153,20 @@ pub enum ExprKind {
         /// 操作数。
         operand: Box<Expr>,
     },
-    /// 函数调用。
+    /// 函数调用（也承载关联函数 `Type::func(...)`）。
     Call {
         /// 函数名。
         name: String,
         /// 实参列表。
+        args: Vec<Expr>,
+    },
+    /// 方法调用 `obj.method(...)`（parser 校验后归一化为对修饰名的 `Call`）。
+    MethodCall {
+        /// 接收者表达式。
+        object: Box<Expr>,
+        /// 方法名。
+        name: String,
+        /// 除 self 外的实参。
         args: Vec<Expr>,
     },
 }
@@ -262,6 +275,17 @@ pub struct StructDef {
     pub pos: Position,
 }
 
+/// impl 块（为顶层 struct 绑定方法）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplBlock {
+    /// 绑定的 struct 名。
+    pub type_name: String,
+    /// 方法定义（可能含 self 参数）。
+    pub methods: Vec<FnDecl>,
+    /// 位置。
+    pub pos: Position,
+}
+
 /// `use` 声明。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UseDecl {
@@ -278,6 +302,8 @@ pub enum Item {
     Use(UseDecl),
     /// 结构体定义。
     Struct(StructDef),
+    /// impl 方法块。
+    Impl(ImplBlock),
     /// 全局变量声明。
     Var(VarDecl),
     /// 函数声明。
@@ -309,8 +335,9 @@ impl Parser {
         while !self.check(&TokenKind::Eof) {
             items.push(self.parse_item()?);
         }
-        let program = Program { items };
+        let mut program = Program { items };
         validate_program(&program)?;
+        normalize_calls(&mut program)?;
         Ok(program)
     }
 
@@ -374,6 +401,7 @@ impl Parser {
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
             TokenKind::Struct => Ok(Item::Struct(self.parse_struct_def()?)),
+            TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
             TokenKind::Let => {
                 let decl = self.parse_var_decl()?;
                 self.expect(&TokenKind::Semicolon)?;
@@ -382,7 +410,7 @@ impl Parser {
             TokenKind::Fn => Ok(Item::Fn(self.parse_fn_decl()?)),
             other => Err(ParseError {
                 pos,
-                message: format!("顶层只支持 use / struct / let / fn，发现 {}", other),
+                message: format!("顶层只支持 use / struct / impl / let / fn，发现 {}", other),
             }),
         }
     }
@@ -411,6 +439,30 @@ impl Parser {
         // 结构体定义是语句，允许可选分号。
         self.eat(&TokenKind::Semicolon);
         Ok(StructDef { name, fields, pos })
+    }
+
+    fn parse_impl_block(&mut self) -> Result<ImplBlock, ParseError> {
+        let pos = self.peek_pos();
+        self.bump(); // impl
+        let (type_name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut methods = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            if !self.check(&TokenKind::Fn) {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!(
+                        "impl '{}' 块内只支持 fn 方法，发现 {}",
+                        type_name,
+                        self.peek()
+                    ),
+                });
+            }
+            methods.push(self.parse_fn_decl()?);
+        }
+        self.expect(&TokenKind::RBrace)?;
+        self.eat(&TokenKind::Semicolon);
+        Ok(ImplBlock { type_name, methods, pos })
     }
 
     fn parse_use(&mut self) -> Result<UseDecl, ParseError> {
@@ -466,8 +518,13 @@ impl Parser {
             loop {
                 let ppos = self.peek_pos();
                 let (pname, _) = self.expect_ident()?;
-                self.expect(&TokenKind::Colon)?;
-                let ty = self.parse_type()?;
+                // `self` 可省略类型标注（推导为 SelfType，仅 impl 方法合法）。
+                let ty = if pname == "self" && !self.check(&TokenKind::Colon) {
+                    Type::SelfType
+                } else {
+                    self.expect(&TokenKind::Colon)?;
+                    self.parse_type()?
+                };
                 params.push(Param {
                     name: pname,
                     ty,
@@ -621,17 +678,41 @@ impl Parser {
             }
             _ => self.parse_primary()?,
         };
-        // 后缀字段访问：p.name、a.b.c
-        while self.eat(&TokenKind::Dot) {
-            let (field, _) = self.expect_ident()?;
-            let fpos = expr.pos;
-            expr = Expr {
-                kind: ExprKind::FieldAccess {
-                    object: Box::new(expr),
-                    field,
-                },
-                pos: fpos,
-            };
+        // 后缀：字段访问 p.name / 方法调用 p.method(args) / 链式 a.b.c()
+        loop {
+            if !self.eat(&TokenKind::Dot) {
+                break;
+            }
+            let (name, _) = self.expect_ident()?;
+            let epos = expr.pos;
+            if self.eat(&TokenKind::LParen) {
+                let mut args = Vec::new();
+                if !self.check(&TokenKind::RParen) {
+                    loop {
+                        args.push(self.parse_expr()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RParen)?;
+                expr = Expr {
+                    kind: ExprKind::MethodCall {
+                        object: Box::new(expr),
+                        name,
+                        args,
+                    },
+                    pos: epos,
+                };
+            } else {
+                expr = Expr {
+                    kind: ExprKind::FieldAccess {
+                        object: Box::new(expr),
+                        field: name,
+                    },
+                    pos: epos,
+                };
+            }
         }
         Ok(expr)
     }
@@ -802,6 +883,43 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                     check_ty(ret, f.pos)?;
                 }
             }
+            Item::Impl(block) => {
+                if !defs.contains_key(&block.type_name) {
+                    return Err(ParseError {
+                        pos: block.pos,
+                        message: format!("impl '{}' 但 struct '{}' 未定义", block.type_name, block.type_name),
+                    });
+                }
+                let mut seen = HashSet::new();
+                for m in &block.methods {
+                    if !seen.insert(m.name.clone()) {
+                        return Err(ParseError {
+                            pos: m.pos,
+                            message: format!("impl '{}' 中方法 '{}' 重复定义", block.type_name, m.name),
+                        });
+                    }
+                    for p in &m.params {
+                        if p.ty == Type::SelfType && (p.name != "self" || p != m.params.first().unwrap()) {
+                            return Err(ParseError {
+                                pos: p.pos,
+                                message: format!("方法 '{}' 的 self 参数必须是第一个参数且名为 self", m.name),
+                            });
+                        }
+                        if p.name == "self" && p.ty != Type::SelfType {
+                            return Err(ParseError {
+                                pos: p.pos,
+                                message: format!("方法 '{}' 的参数 'self' 必须为 Self 类型", m.name),
+                            });
+                        }
+                        if p.ty != Type::SelfType {
+                            check_ty(&p.ty, p.pos)?;
+                        }
+                    }
+                    if let Some(ret) = &m.ret {
+                        check_ty(ret, m.pos)?;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -847,6 +965,275 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
     for name in defs.keys() {
         if state.get(name).copied().unwrap_or(0) == 0 {
             visit(name, &defs, &mut state, &mut stack)?;
+        }
+    }
+    Ok(())
+}
+
+/// 方法信息（用于调用归一化与语义校验）。
+#[derive(Debug, Clone)]
+struct MethodInfo {
+    has_self: bool,
+    ret: Option<Type>,
+    mangled: String,
+    pos: Position,
+}
+
+/// 生成方法的唯一内部名（避免与用户函数冲突）。
+pub fn mangle_method(type_name: &str, method: &str) -> String {
+    format!("__impl_{}_{}", type_name, method)
+}
+
+/// 收集所有 impl 方法，键为 (struct 名, 方法名)。
+fn collect_methods(program: &Program) -> HashMap<(String, String), MethodInfo> {
+    let mut out = HashMap::new();
+    for item in &program.items {
+        if let Item::Impl(block) = item {
+            for m in &block.methods {
+                out.insert(
+                    (block.type_name.clone(), m.name.clone()),
+                    MethodInfo {
+                        has_self: m.params.first().map(|p| p.ty == Type::SelfType).unwrap_or(false),
+                        ret: m.ret.clone(),
+                        mangled: mangle_method(&block.type_name, &m.name),
+                        pos: m.pos,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+/// 从顶层定义收集 struct 字段表。
+fn collect_struct_fields(program: &Program) -> HashMap<String, HashMap<String, Type>> {
+    let mut out: HashMap<String, HashMap<String, Type>> = HashMap::new();
+    for item in &program.items {
+        if let Item::Struct(def) = item {
+            out.insert(
+                def.name.clone(),
+                def.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect(),
+            );
+        }
+    }
+    out
+}
+
+/// 简易表达式类型推导（仅用于方法调用的语义校验）。
+fn infer_type(
+    expr: &Expr,
+    env: &HashMap<String, Type>,
+    methods: &HashMap<(String, String), MethodInfo>,
+    fields: &HashMap<String, HashMap<String, Type>>,
+) -> Option<Type> {
+    match &expr.kind {
+        ExprKind::IntLit(_) => Some(Type::I32),
+        ExprKind::U8Lit(_) => Some(Type::U8),
+        ExprKind::StrLit(_) => Some(Type::Str),
+        ExprKind::BoolLit(_) => Some(Type::Bool),
+        ExprKind::Var(n) => env.get(n).cloned(),
+        ExprKind::StructLiteral { name, .. } => Some(Type::Named(name.clone())),
+        ExprKind::FieldAccess { object, field } => {
+            let base = infer_type(object, env, methods, fields)?;
+            let name = match base { Type::Named(n) => n, _ => return None };
+            fields.get(&name)?.get(field).cloned()
+        }
+        ExprKind::MethodCall { object, name, .. } => {
+            let base = infer_type(object, env, methods, fields)?;
+            let tname = match base { Type::Named(n) => n, _ => return None };
+            methods.get(&(tname, name.clone()))?.ret.clone()
+        }
+        ExprKind::Call { name, .. } => {
+            // 关联函数 / 修饰名：从方法表查返回类型。
+            if let Some(info) = methods.values().find(|m| m.mangled == *name) {
+                return info.ret.clone();
+            }
+            if let Some((ty, method)) = name.split_once("::") {
+                return methods.get(&(ty.to_owned(), method.to_owned()))?.ret.clone();
+            }
+            None
+        }
+        ExprKind::Binary { op, lhs, .. } => match op {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+            | BinOp::And | BinOp::Or => Some(Type::Bool),
+            _ => infer_type(lhs, env, methods, fields),
+        },
+        ExprKind::Unary { op, .. } => match op {
+            UnOp::Not => Some(Type::Bool),
+            UnOp::Neg => Some(Type::I32),
+        },
+    }
+}
+
+/// 将方法调用 / 关联函数调用归一化为对修饰名的普通 `Call`。
+fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
+    use std::collections::HashMap;
+
+    let methods = collect_methods(program);
+    let struct_fields = collect_struct_fields(program);
+    let struct_names: std::collections::HashSet<String> =
+        struct_fields.keys().cloned().collect();
+    // 修饰名不得与顶层函数重名。
+    let fn_names: std::collections::HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|it| match it { Item::Fn(f) => Some(f.name.clone()), _ => None })
+        .collect();
+    for info in methods.values() {
+        if fn_names.contains(&info.mangled) {
+            return Err(ParseError {
+                pos: info.pos,
+                message: format!("方法内部名 '{}' 与顶层函数重名", info.mangled),
+            });
+        }
+    }
+
+    fn norm_expr(
+        expr: &mut Expr,
+        env: &HashMap<String, Type>,
+        methods: &HashMap<(String, String), MethodInfo>,
+        fields: &HashMap<String, HashMap<String, Type>>,
+        structs: &std::collections::HashSet<String>,
+    ) -> Result<(), ParseError> {
+        match &mut expr.kind {
+            ExprKind::MethodCall { object, name, args } => {
+                norm_expr(object, env, methods, fields, structs)?;
+                for a in args.iter_mut() {
+                    norm_expr(a, env, methods, fields, structs)?;
+                }
+                let receiver = infer_type(object, env, methods, fields).ok_or_else(|| ParseError {
+                    pos: expr.pos,
+                    message: format!("无法确定方法调用 '{}' 的接收者类型", name),
+                })?;
+                let ty_name = match receiver {
+                    Type::Named(n) => n,
+                    other => {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!("类型 '{}' 没有方法 '{}'（方法只能用于 struct）", other, name),
+                        });
+                    }
+                };
+                let info = methods.get(&(ty_name.clone(), name.clone())).ok_or_else(|| {
+                    ParseError {
+                        pos: expr.pos,
+                        message: format!("struct '{}' 没有方法 '{}'", ty_name, name),
+                    }
+                })?;
+                if !info.has_self {
+                    return Err(ParseError {
+                        pos: expr.pos,
+                        message: format!("关联函数 '{}' 须用 '{}::{}()' 调用，不能用 '.'", name, ty_name, name),
+                    });
+                }
+                let mut all = Vec::with_capacity(args.len() + 1);
+                all.push((**object).clone());
+                all.append(args);
+                expr.kind = ExprKind::Call {
+                    name: info.mangled.clone(),
+                    args: all,
+                };
+            }
+            ExprKind::Call { name, args } => {
+                for a in args.iter_mut() {
+                    norm_expr(a, env, methods, fields, structs)?;
+                }
+                if let Some((ty_name, method)) = name.split_once("::") {
+                    if structs.contains(ty_name) {
+                        let info = methods.get(&(ty_name.to_owned(), method.to_owned())).ok_or_else(|| {
+                            ParseError {
+                                pos: expr.pos,
+                                message: format!("struct '{}' 没有关联函数 '{}'", ty_name, method),
+                            }
+                        })?;
+                        if info.has_self {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!("方法 '{}' 须用 'obj.{}()' 调用，不能用 '::'", method, method),
+                            });
+                        }
+                        *name = info.mangled.clone();
+                    }
+                    // 非 struct 路径（host::list 等）保持原样，按宿主 API 处理。
+                }
+            }
+            ExprKind::FieldAccess { object, .. }
+            | ExprKind::Unary { operand: object, .. } => {
+                norm_expr(object, env, methods, fields, structs)?;
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                norm_expr(lhs, env, methods, fields, structs)?;
+                norm_expr(rhs, env, methods, fields, structs)?;
+            }
+            ExprKind::StructLiteral { fields: inits, .. } => {
+                for (_, v) in inits.iter_mut() {
+                    norm_expr(v, env, methods, fields, structs)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn norm_block(
+        block: &mut Block,
+        env: &HashMap<String, Type>,
+        methods: &HashMap<(String, String), MethodInfo>,
+        fields: &HashMap<String, HashMap<String, Type>>,
+        structs: &std::collections::HashSet<String>,
+    ) -> Result<(), ParseError> {
+        let mut local = env.clone();
+        for stmt in &mut block.stmts {
+            match stmt {
+                Stmt::Let(decl) => {
+                    norm_expr(&mut decl.init, &local, methods, fields, structs)?;
+                    local.insert(decl.name.clone(), decl.ty.clone());
+                }
+                Stmt::Return { value: Some(e), .. } => norm_expr(e, &local, methods, fields, structs)?,
+                Stmt::If { cond, then, otherwise, .. } => {
+                    norm_expr(cond, &local, methods, fields, structs)?;
+                    norm_block(then, &local, methods, fields, structs)?;
+                    if let Some(o) = otherwise {
+                        norm_block(o, &local, methods, fields, structs)?;
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    norm_expr(cond, &local, methods, fields, structs)?;
+                    norm_block(body, &local, methods, fields, structs)?;
+                }
+                Stmt::Expr(e) => norm_expr(e, &local, methods, fields, structs)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    let empty = HashMap::new();
+    for item in &mut program.items {
+        match item {
+            Item::Fn(f) => {
+                let mut env = empty.clone();
+                for p in &f.params {
+                    env.insert(p.name.clone(), p.ty.clone());
+                }
+                norm_block(&mut f.body, &env, &methods, &struct_fields, &struct_names)?;
+            }
+            Item::Impl(block) => {
+                for m in &mut block.methods {
+                    let mut env = empty.clone();
+                    for p in &m.params {
+                        let ty = if p.ty == Type::SelfType {
+                            Type::Named(block.type_name.clone())
+                        } else {
+                            p.ty.clone()
+                        };
+                        env.insert(p.name.clone(), ty);
+                    }
+                    norm_block(&mut m.body, &env, &methods, &struct_fields, &struct_names)?;
+                }
+            }
+            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &struct_names)?,
+            _ => {}
         }
     }
     Ok(())
@@ -922,6 +1309,41 @@ mod tests {
         let tokens = Lexer::new(src).tokenize().unwrap();
         let program = Parser::new(tokens).parse_program().unwrap();
         assert!(matches!(program.items[0], Item::Struct(_)));
+    }
+
+    #[test]
+    fn parses_impl_and_normalizes_calls() {
+        let src = r#"
+            struct C { n: i32 }
+            impl C {
+                fn new() -> C { return C { n: 0 }; }
+                fn get(self) -> i32 { return self.n; }
+            }
+            fn main() {
+                let c: C = C::new();
+                print(c.get());
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        assert!(program.items.iter().any(|it| matches!(it, Item::Impl(_))));
+        // 归一化后方法调用为对修饰名的普通 Call。
+        let text = format!("{:?}", program);
+        assert!(text.contains("__impl_C_get"));
+    }
+
+    #[test]
+    fn impl_call_errors() {
+        let cases = [
+            "struct P { n: i32 } impl P { fn get(self) -> i32 { return self.n; } } fn main() { let p: P = P { n: 1 }; print(p.nope()); }",
+            "struct P { n: i32 } impl P { fn make() -> P { return P { n: 1 }; } } fn main() { let p: P = P { n: 0 }; print(p.make()); }",
+            "struct P { n: i32 } impl P { fn get(self) -> i32 { return self.n; } } fn main() { print(P::get()); }",
+            "struct P { n: i32 } impl Q { fn get(self) {} } fn main() {}",
+        ];
+        for src in cases {
+            let tokens = Lexer::new(src).tokenize().unwrap();
+            assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
+        }
     }
 
     #[test]

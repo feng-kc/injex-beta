@@ -111,6 +111,31 @@ jobs:
           echo "--- wasm ---"; echo "$wasm"
           test "$wasm" = "$expected"
 
+      - name: impl 方法端到端（关联函数 / 方法 / 互调 / 返回 self）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'5\n5\n6\n7\n14'
+          interp=$("$CLI" run tests/struct_methods.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/struct_methods.ix -m pkg -o /tmp/methods.injx
+          wasm=$("$RT" /tmp/methods.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: impl 方法编译期错误（方法不存在 / ::与.误用）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          for f in method_err_missing method_err_dot_assoc method_err_colons_method; do
+            if "$CLI" run "tests/$f.ix" > /tmp/err.out 2>&1; then
+              echo "预期编译失败却成功: $f"; exit 1
+            fi
+            grep -q "语法错误" /tmp/err.out
+          done
+
       - name: struct 编译期错误（重复字段 / 未知类型 / 递归定义）
         run: |
           set -euo pipefail
