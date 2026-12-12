@@ -512,20 +512,25 @@ fn encode_symbiosis_call(
         _ => return Err(err(format!("未知的 symbiosis API {}", callee))),
     };
 
-    // 压入 4 个 i32 参数：先实际参数，再补字符串槽地址/容量，最后补 0。
+    // 压入恰好 4 个 i32 参数：先实际参数，再补字符串槽地址/容量，最后补 0。
+    let mut pushed = 0usize;
     for a in args.iter().take(4) {
         lower_operand(a, locals, sink)?;
+        pushed += 1;
     }
-    let pushed = args.len().min(4);
     // 字符串返回类 API 需要额外传入结果槽与容量。
     if callee == "host::list" && pushed < 2 {
         sink.i32_const(HOST_STR_SLOT);
+        pushed += 1;
         sink.i32_const(STR_LEN_OFFSET);
+        pushed += 1;
     } else if callee == "mem::read" && pushed < 4 {
         sink.i32_const(HOST_STR_SLOT);
+        pushed += 1;
     }
-    for _ in pushed..4 {
+    while pushed < 4 {
         sink.i32_const(0);
+        pushed += 1;
     }
     sink.call(func_index);
     if let Some(id) = id {
