@@ -863,6 +863,7 @@ dependencies = [
  "injex-ir",
  "injex-lexer",
  "injex-parser",
+ "injex-std",
 ]
 
 [[package]]
@@ -870,6 +871,7 @@ name = "injex-codegen"
 version = "0.1.0"
 dependencies = [
  "injex-ir",
+ "injex-std",
  "inkwell",
  "wasm-encoder 0.263.0",
  "zip",
@@ -881,6 +883,7 @@ version = "0.1.0"
 dependencies = [
  "injex-lexer",
  "injex-parser",
+ "injex-std",
 ]
 
 [[package]]
@@ -907,6 +910,7 @@ name = "injex-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "injex-std",
  "wasmtime",
  "wasmtime-wasi",
  "zip",

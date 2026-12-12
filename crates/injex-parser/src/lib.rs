@@ -567,6 +567,13 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 self.bump();
+                // 路径调用：host::list() / mem::read(...) → 名称拼接为 "host::list"。
+                let mut path = name;
+                while self.eat(&TokenKind::ColonColon) {
+                    let (seg, _) = self.expect_ident()?;
+                    path.push_str("::");
+                    path.push_str(&seg);
+                }
                 if self.eat(&TokenKind::LParen) {
                     let mut args = Vec::new();
                     if !self.check(&TokenKind::RParen) {
@@ -579,12 +586,12 @@ impl Parser {
                     }
                     self.expect(&TokenKind::RParen)?;
                     Ok(Expr {
-                        kind: ExprKind::Call { name, args },
+                        kind: ExprKind::Call { name: path, args },
                         pos,
                     })
                 } else {
                     Ok(Expr {
-                        kind: ExprKind::Var(name),
+                        kind: ExprKind::Var(path),
                         pos,
                     })
                 }

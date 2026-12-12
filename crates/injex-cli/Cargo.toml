@@ -13,4 +13,5 @@ injex-lexer = { path = "../injex-lexer" }
 injex-parser = { path = "../injex-parser" }
 injex-interp = { path = "../injex-interp" }
 injex-ir = { path = "../injex-ir" }
+injex-std = { path = "../injex-std" }
 injex-codegen = { path = "../injex-codegen" }

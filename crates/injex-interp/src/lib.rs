@@ -8,6 +8,8 @@ use std::fmt;
 
 pub use injex_lexer::Position;
 use injex_parser::{BinOp, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, UnOp};
+pub use injex_std::{PermissionSet, ProcessInfo};
+use injex_std::{HostContext, Result as StdResult};
 
 /// 运行时错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,11 +75,21 @@ pub struct Interpreter {
     funcs: HashMap<String, FnDecl>,
     globals: Scope,
     output: Vec<String>,
+    /// symbiosis 宿主上下文（权限 + 句柄表）。默认全拒绝。
+    host: HostContext,
 }
 
 impl Interpreter {
-    /// 从 AST 构造解释器：收集函数定义并初始化全局变量。
+    /// 从 AST 构造解释器：收集函数定义并初始化全局变量（symbiosis 默认全拒绝）。
     pub fn new(program: &Program) -> Result<Self, RuntimeError> {
+        Self::with_permissions(program, PermissionSet::deny_all())
+    }
+
+    /// 从 AST 构造解释器，并指定 symbiosis 权限集合。
+    pub fn with_permissions(
+        program: &Program,
+        permissions: PermissionSet,
+    ) -> Result<Self, RuntimeError> {
         let mut funcs = HashMap::new();
         for item in &program.items {
             if let Item::Fn(f) = item {
@@ -94,6 +106,7 @@ impl Interpreter {
             funcs,
             globals: HashMap::new(),
             output: Vec::new(),
+            host: HostContext::new(permissions),
         };
         for item in &program.items {
             if let Item::Var(v) = item {
@@ -149,6 +162,44 @@ impl Interpreter {
         Ok(match flow {
             Flow::Return(v) => v,
             Flow::Normal => Value::Void,
+        })
+    }
+
+    /// 调用 symbiosis 宿主函数：参数/返回值在 v0.1 用标量类型承载。
+    fn call_symbiosis(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        pos: Position,
+    ) -> Result<Value, RuntimeError> {
+        let result: StdResult<Value> = match name {
+            "host::list" => injex_std::host_list(&self.host).map(|procs| {
+                let lines = procs.iter().map(ProcessInfo::to_line).collect::<Vec<_>>();
+                Value::Str(lines.join("\n"))
+            }),
+            "host::attach" => {
+                let pid = as_i32(args.first(), pos)?;
+                injex_std::host_attach(&mut self.host, pid as u32)
+                    .map(|h| Value::Int(self.host.insert_handle(h) as i64))
+            }
+            "mem::read" => {
+                let handle = as_i32(args.first(), pos)?;
+                let addr = as_i64(args.get(1), pos)? as u64;
+                let len = as_i32(args.get(2), pos)? as usize;
+                injex_std::mem_read(&self.host, handle, addr, len)
+                    .map(|bytes| Value::Str(injex_std::to_hex(&bytes)))
+            }
+            "mem::write" => injex_std::mem_write(&self.host).map(|_| Value::Void),
+            "inject::library" => injex_std::inject_library(&self.host).map(|_| Value::Void),
+            "net::request" => injex_std::net_request(&self.host).map(|_| Value::Void),
+            _ => Err(injex_std::Error::InvalidArgument(format!(
+                "未知的 symbiosis API '{}'",
+                name
+            ))),
+        };
+        result.map_err(|e| RuntimeError {
+            pos,
+            message: e.to_string(),
         })
     }
 
@@ -310,6 +361,9 @@ impl Interpreter {
                     self.output.push(line);
                     return Ok(Value::Void);
                 }
+                if injex_std::is_symbiosis_api(name) {
+                    return self.call_symbiosis(name, &values, expr.pos);
+                }
                 let f = self.funcs.get(name).cloned().ok_or_else(|| RuntimeError {
                     pos: expr.pos,
                     message: format!("调用未定义的函数 '{}'", name),
@@ -326,6 +380,34 @@ fn as_bool(v: &Value, pos: Position) -> Result<bool, RuntimeError> {
         other => Err(RuntimeError {
             pos,
             message: format!("此处需要 bool，发现 {}", other.type_name()),
+        }),
+    }
+}
+
+fn as_i32(v: Option<&Value>, pos: Position) -> Result<i32, RuntimeError> {
+    match v {
+        Some(Value::Int(n)) => Ok(*n as i32),
+        Some(other) => Err(RuntimeError {
+            pos,
+            message: format!("此处需要 i32 参数，发现 {}", other.type_name()),
+        }),
+        None => Err(RuntimeError {
+            pos,
+            message: "symbiosis 函数缺少必需参数".to_owned(),
+        }),
+    }
+}
+
+fn as_i64(v: Option<&Value>, pos: Position) -> Result<i64, RuntimeError> {
+    match v {
+        Some(Value::Int(n)) => Ok(*n),
+        Some(other) => Err(RuntimeError {
+            pos,
+            message: format!("此处需要 i32 参数，发现 {}", other.type_name()),
+        }),
+        None => Err(RuntimeError {
+            pos,
+            message: "symbiosis 函数缺少必需参数".to_owned(),
         }),
     }
 }

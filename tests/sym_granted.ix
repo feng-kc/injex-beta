@@ -1,0 +1,9 @@
+// symbiosis 验收：process_read=true 时 list → attach → read 全链路。
+fn main() {
+    let procs: string = host::list();
+    print(procs);
+    let h: i32 = host::attach(1);
+    print(h);
+    let data: string = mem::read(h, 0, 16);
+    print(data);
+}

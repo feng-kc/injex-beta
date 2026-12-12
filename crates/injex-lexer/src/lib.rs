@@ -115,6 +115,8 @@ pub enum TokenKind {
     Semicolon,
     /// `:`
     Colon,
+    /// `::`（路径分隔符，如 host::list）
+    ColonColon,
 }
 
 impl fmt::Display for TokenKind {
@@ -161,6 +163,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Comma => write!(f, "`,`"),
             TokenKind::Semicolon => write!(f, "`;`"),
             TokenKind::Colon => write!(f, "`:`"),
+            TokenKind::ColonColon => write!(f, "`::`"),
         }
     }
 }
@@ -431,7 +434,14 @@ impl Lexer {
             '}' => TokenKind::RBrace,
             ',' => TokenKind::Comma,
             ';' => TokenKind::Semicolon,
-            ':' => TokenKind::Colon,
+            ':' => {
+                if self.peek() == Some(':') {
+                    self.bump();
+                    TokenKind::ColonColon
+                } else {
+                    TokenKind::Colon
+                }
+            }
             other => {
                 return Err(LexError {
                     pos,

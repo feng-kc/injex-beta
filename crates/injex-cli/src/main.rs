@@ -8,6 +8,7 @@ use injex_codegen::{self as codegen, CodegenError, CodegenTarget};
 use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
+use injex_std::PermissionSet;
 use injex_parser::{ParseError, Parser as IxParser};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,10 @@ enum Command {
         /// 输出文件路径（默认与源文件同目录、同名）
         #[arg(short = 'o', long = "output", value_name = "OUT")]
         output: Option<PathBuf>,
+
+        /// 授予的权限（可多次指定；默认全部拒绝）
+        #[arg(long = "allow", value_enum, value_name = "PERM")]
+        allow: Vec<PermissionArg>,
     },
 
     /// 解释执行 Injex 源文件
@@ -45,7 +50,40 @@ enum Command {
         /// 要运行的 .ix 源文件路径
         #[arg(value_name = "FILE")]
         file: PathBuf,
+
+        /// 授予的权限（可多次指定；默认全部拒绝）
+        #[arg(long = "allow", value_enum, value_name = "PERM")]
+        allow: Vec<PermissionArg>,
     },
+}
+
+/// symbiosis 权限（CLI `--allow` 参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum PermissionArg {
+    /// 进程读取（host::list / host::attach / mem::read）
+    ProcessRead,
+    /// 注入/写入（本阶段占位）
+    Inject,
+    /// 网络（本阶段占位）
+    Network,
+}
+
+impl PermissionArg {
+    fn apply(self, set: &mut PermissionSet) {
+        match self {
+            PermissionArg::ProcessRead => set.process_read = true,
+            PermissionArg::Inject => set.inject = true,
+            PermissionArg::Network => set.network = true,
+        }
+    }
+}
+
+fn permissions_from(args: &[PermissionArg]) -> PermissionSet {
+    let mut set = PermissionSet::deny_all();
+    for arg in args {
+        arg.apply(&mut set);
+    }
+    set
 }
 
 /// `injex build` 的输出模式
@@ -146,18 +184,24 @@ fn ensure_file_exists(path: &Path) -> Result<(), AppError> {
 }
 
 /// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
-fn run_file(file: &Path) -> Result<Vec<String>, AppError> {
+fn run_file(file: &Path, permissions: PermissionSet) -> Result<Vec<String>, AppError> {
     ensure_file_exists(file)?;
     let source = std::fs::read_to_string(file)
         .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
     let tokens = Lexer::new(&source).tokenize().map_err(|e| AppError::from(e).with_file(file))?;
     let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
-    let mut interpreter = Interpreter::new(&program).map_err(|e| AppError::from(e).with_file(file))?;
+    let mut interpreter = Interpreter::with_permissions(&program, permissions)
+        .map_err(|e| AppError::from(e).with_file(file))?;
     interpreter.run().map_err(|e| AppError::from(e).with_file(file))
 }
 
 /// 编译 `.ix` 源文件为可执行文件。
-fn build_file(file: &Path, mode: BuildMode, output: Option<PathBuf>) -> Result<(), AppError> {
+fn build_file(
+    file: &Path,
+    mode: BuildMode,
+    output: Option<PathBuf>,
+    permissions: PermissionSet,
+) -> Result<(), AppError> {
     let module = lower_file(file)?;
 
     if mode == BuildMode::Pkg {
@@ -173,7 +217,7 @@ fn build_file(file: &Path, mode: BuildMode, output: Option<PathBuf>) -> Result<(
             .map(|f| f.name.clone())
             .ok_or_else(|| AppError::Plain("源文件没有可导出的函数".to_owned()))?;
         let name = file.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        codegen::write_package(&module, &name, &entry, &out)
+        codegen::write_package(&module, &name, &entry, &permissions, &out)
             .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
         println!("injex: 已生成 {}", out.display());
         return Ok(());
@@ -207,8 +251,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let result: Result<(), AppError> = match cli.command {
-        Command::Build { file, mode, output } => build_file(&file, mode, output),
-        Command::Run { file } => match run_file(&file) {
+        Command::Build { file, mode, output, allow } => {
+            build_file(&file, mode, output, permissions_from(&allow))
+        }
+        Command::Run { file, allow } => match run_file(&file, permissions_from(&allow)) {
             Ok(lines) => {
                 for line in lines {
                     println!("{}", line);

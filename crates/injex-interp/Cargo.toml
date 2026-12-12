@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 injex-lexer = { path = "../injex-lexer" }
 injex-parser = { path = "../injex-parser" }
+injex-std = { path = "../injex-std" }

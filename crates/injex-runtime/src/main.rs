@@ -1,29 +1,48 @@
 //! injex-runtime —— `.injx` 包运行时（基于 wasmtime + WASI preview1）。
 //!
-//! 读取 ZIP 包，提取 `main.wasm` 与 `manifest.json`，用 WASI 提供 stdout，
+//! 读取 ZIP 包，提取 `main.wasm` 与 `manifest.toml`，用 WASI 提供 stdout，
 //! 调用清单中 `entry` 指定的导出函数（默认 `main`）。
+//! symbiosis 宿主函数在此注册，权限由 manifest `[permissions]` 决定。
 
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{anyhow, Context, Result};
-use wasmtime::{Engine, Linker, Module, Store};
+use wasmtime::{Caller, Engine, Linker, Memory, Module, Store};
 use wasmtime_wasi::p1::{add_to_linker_sync, WasiP1Ctx};
 use wasmtime_wasi::WasiCtxBuilder;
 use zip::ZipArchive;
 
+use injex_std::{
+    host_attach, host_list, inject_library, mem_read, mem_write, net_request, Error as IxError,
+    HostContext, PermissionSet, ProcessInfo,
+};
+
 const MANIFEST_NAME: &str = "manifest.toml";
 const WASM_NAME: &str = "code/main.wasm";
+/// 与 codegen 约定一致：symbiosis 字符串槽的内容容量（长度字段偏移）。
+const STR_LEN_OFFSET: i32 = 124;
 
 struct HostState {
     wasi: WasiP1Ctx,
+    /// 宿主上下文共享给各 host 函数闭包（Func::wrap 要求 'static + Send）。
+    symbiosis: Arc<Mutex<HostContext>>,
 }
 
-/// 将 wasmtime::Error（不实现 std::error::Error）转成 anyhow 错误。
-fn werr(context: impl std::fmt::Display, err: wasmtime::Error) -> anyhow::Error {
-    anyhow!("{}: {:#}", context, err)
+/// 轻量宿主消息错误，实现 std::error::Error 以便构造 wasmtime::Error。
+#[derive(Debug)]
+struct HostMsg(String);
+impl std::fmt::Display for HostMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+impl std::error::Error for HostMsg {}
+fn host_err(msg: impl Into<String>) -> wasmtime::Error {
+    wasmtime::Error::new(HostMsg(msg.into()))
 }
 
 fn main() -> ExitCode {
@@ -51,33 +70,79 @@ fn run() -> Result<ExitCode> {
     let manifest = read_entry(&mut archive, MANIFEST_NAME)?;
     let wasm_bytes = read_entry_bytes(&mut archive, WASM_NAME)?;
 
-    let entry = parse_entry(&manifest).unwrap_or_else(|| "main".to_owned());
+    let entry = parse_field(&manifest, "injex", "entry").unwrap_or_else(|| "main".to_owned());
+    let permissions = parse_permissions(&manifest);
 
     let engine = Engine::default();
     let module = Module::from_binary(&engine, &wasm_bytes)
-        .map_err(|e| werr("编译 wasm 模块失败", e))?;
+        .map_err(|e| anyhow!("编译 wasm 模块失败: {:#}", e))?;
 
     let mut linker = Linker::new(&engine);
     add_to_linker_sync(&mut linker, |state: &mut HostState| &mut state.wasi)
-        .map_err(|e| werr("注册 WASI 失败", e))?;
+        .map_err(|e| anyhow!("注册 WASI 失败: {:#}", e))?;
+    register_symbiosis(&mut linker)?;
 
     let mut builder = WasiCtxBuilder::new();
     builder.inherit_stdio().inherit_args();
     let wasi = builder.build_p1();
-    let mut store = Store::new(&engine, HostState { wasi });
+    let mut store = Store::new(
+        &engine,
+        HostState {
+            wasi,
+            symbiosis: Arc::new(Mutex::new(HostContext::new(permissions))),
+        },
+    );
 
     let instance = linker
         .instantiate(&mut store, &module)
-        .map_err(|e| werr("实例化 wasm 模块失败", e))?;
+        .map_err(|e| anyhow!("实例化 wasm 模块失败: {:#}", e))?;
 
     let func = instance
         .get_typed_func::<(), i32>(&mut store, &entry)
-        .map_err(|e| werr(format!("找不到入口函数 '{}'（应为 () -> i32）", entry), e))?;
+        .map_err(|e| anyhow!("找不到入口函数 '{}'（应为 () -> i32）: {:#}", entry, e))?;
 
-    let _ = func
-        .call(&mut store, ())
-        .map_err(|e| werr("执行入口函数失败", e))?;
+    func.call(&mut store, ())
+        .map_err(|e| anyhow!("执行入口函数失败: {:#}", e))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// 从某 TOML 段读取字符串字段（手写解析，避免 toml 依赖）。
+fn parse_field(manifest: &str, section: &str, key: &str) -> Option<String> {
+    let header = format!("[{}]", section);
+    let body = manifest.split(&header).nth(1)?.split("\n[").next()?;
+    for line in body.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix(key) {
+            let value = value.trim_start().strip_prefix('=')?.trim_start();
+            let value = value.strip_prefix('"')?;
+            let end = value.find('"')?;
+            return Some(value[..end].to_owned());
+        }
+    }
+    None
+}
+
+/// 从 manifest `[permissions]` 解析权限。缺失字段默认 false（拒绝）。
+fn parse_permissions(manifest: &str) -> PermissionSet {
+    fn read_bool(manifest: &str, key: &str) -> bool {
+        if let Some(body) = manifest.split("[permissions]").nth(1) {
+            let body = body.split("\n[").next().unwrap_or(body);
+            for line in body.lines() {
+                let line = line.trim();
+                if let Some(value) = line.strip_prefix(key) {
+                    if let Some(value) = value.trim_start().strip_prefix('=') {
+                        return value.trim().starts_with("true");
+                    }
+                }
+            }
+        }
+        false
+    }
+    PermissionSet {
+        process_read: read_bool(manifest, "process_read"),
+        inject: read_bool(manifest, "inject"),
+        network: read_bool(manifest, "network"),
+    }
 }
 
 fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<String> {
@@ -100,18 +165,124 @@ fn read_entry_bytes(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// 从 manifest.toml 的 `[injex]` 段提取 `entry = "..."`（手写解析，避免 toml 依赖）。
-fn parse_entry(manifest: &str) -> Option<String> {
-    let section = manifest.split("[injex]").nth(1)?;
-    let section = section.split("\n[").next().unwrap_or(section);
-    for line in section.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("entry") {
-            let value = value.trim_start().strip_prefix('=')?.trim_start();
-            let value = value.strip_prefix('"')?;
-            let end = value.find('"')?;
-            return Some(value[..end].to_owned());
-        }
+/// 把 symbiosis 错误转成 wasmtime 错误（经 trap 传递，禁止 panic）。
+fn wtrap(e: IxError) -> wasmtime::Error {
+    wasmtime::Error::new(e)
+}
+
+/// 锁定宿主上下文，锁被污染时返回 wasmtime 错误（禁止 panic）。
+fn lock_ctx<'a>(caller: &'a Caller<'_, HostState>) -> Result<MutexGuard<'a, HostContext>, wasmtime::Error> {
+    caller
+        .data()
+        .symbiosis
+        .lock()
+        .map_err(|e| host_err(format!("宿主上下文锁被污染: {}", e)))
+}
+
+/// 将字符串写入 wasm 线性内存的字符串槽（内容 + 长度字段）。
+fn write_string_slot(
+    caller: &mut Caller<'_, HostState>,
+    memory: &Memory,
+    slot: i32,
+    cap: i32,
+    data: &[u8],
+) -> Result<(), wasmtime::Error> {
+    let len = data.len().min(cap.max(0) as usize).min(STR_LEN_OFFSET as usize);
+    write_bytes(caller, memory, slot as usize, &data[..len])?;
+    write_bytes(
+        caller,
+        memory,
+        (slot + STR_LEN_OFFSET) as usize,
+        &(len as u32).to_le_bytes(),
+    )
+}
+
+fn write_bytes(
+    caller: &mut Caller<'_, HostState>,
+    memory: &Memory,
+    offset: usize,
+    data: &[u8],
+) -> Result<(), wasmtime::Error> {
+    let end = offset
+        .checked_add(data.len())
+        .ok_or_else(|| host_err("内存偏移溢出"))?;
+    if end > memory.data(&*caller).len() {
+        return Err(host_err("symbiosis 字符串槽越界"));
     }
-    None
+    memory.data_mut(caller)[offset..end].copy_from_slice(data);
+    Ok(())
+}
+
+/// 从 caller 获取导出的 memory。
+fn get_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, wasmtime::Error> {
+    caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| host_err("wasm 模块未导出 memory"))
+}
+
+/// 注册 symbiosis host 函数。所有权限错误经 wasmtime::Error 转为 wasm trap，
+/// 不使用 panic。
+fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
+    // host_list(slot, cap, _, _) -> slot_ptr
+    linker.func_wrap(
+        "symbiosis",
+        "host_list",
+        |mut caller: Caller<'_, HostState>, slot: i32, cap: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+            let procs: Vec<ProcessInfo> = {
+                let ctx = lock_ctx(&caller)?;
+                host_list(&ctx).map_err(wtrap)?
+            };
+            let text = procs.iter().map(ProcessInfo::to_line).collect::<Vec<_>>().join("\n");
+            let memory = get_memory(&mut caller)?;
+            write_string_slot(&mut caller, &memory, slot, cap, text.as_bytes())?;
+            Ok(slot)
+        },
+    )?;
+
+    // host_attach(pid, _, _, _) -> handle
+    linker.func_wrap(
+        "symbiosis",
+        "host_attach",
+        |caller: Caller<'_, HostState>, pid: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+            let mut ctx = lock_ctx(&caller)?;
+            let handle = host_attach(&mut ctx, pid as u32).map_err(wtrap)?;
+            Ok(ctx.insert_handle(handle))
+        },
+    )?;
+
+    // mem_read(handle, addr, len, slot) -> slot_ptr
+    linker.func_wrap(
+        "symbiosis",
+        "mem_read",
+        |mut caller: Caller<'_, HostState>, handle: i32, addr: i32, len: i32, slot: i32| -> wasmtime::Result<i32> {
+            let bytes = {
+                let ctx = lock_ctx(&caller)?;
+                mem_read(&ctx, handle, addr as u64, len as usize).map_err(wtrap)?
+            };
+            let hex = injex_std::to_hex(&bytes);
+            let memory = get_memory(&mut caller)?;
+            write_string_slot(&mut caller, &memory, slot, STR_LEN_OFFSET, hex.as_bytes())?;
+            Ok(slot)
+        },
+    )?;
+
+    // 占位 API：权限检查后返回 NotImplemented 错误（经 trap 传递）。
+    macro_rules! placeholder {
+        ($name:literal, $path:path) => {
+            linker.func_wrap(
+                "symbiosis",
+                $name,
+                |caller: Caller<'_, HostState>, _a: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+                    let ctx = lock_ctx(&caller)?;
+                    $path(&ctx).map_err(wtrap)?;
+                    Ok(0)
+                },
+            )?;
+        };
+    }
+    placeholder!("mem_write", mem_write);
+    placeholder!("inject_library", inject_library);
+    placeholder!("net_request", net_request);
+    Ok(())
 }

@@ -4,6 +4,7 @@
 //! （基于 libc `printf`），因此产物只需标准 C 运行库即可链接。
 
 mod pkg;
+#[cfg(target_os = "windows")]
 mod stubs;
 mod wasm;
 

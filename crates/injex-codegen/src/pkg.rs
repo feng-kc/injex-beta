@@ -10,6 +10,7 @@ use zip::write::{FileOptions, ZipWriter};
 use zip::{CompressionMethod, DateTime};
 
 use injex_ir::Module as IxModule;
+use injex_std::PermissionSet;
 
 use crate::{emit_wasm, CodegenError};
 
@@ -27,19 +28,29 @@ fn err(msg: impl Into<String>) -> CodegenError {
 /// 生成符合 INJX_FORMAT.md 的 manifest.toml。
 ///
 /// 权限默认全部 false（阶段 4 symbiosis 模块接入时使用）。
-pub fn make_manifest(name: &str, entry: &str) -> String {
+pub fn make_manifest(name: &str, entry: &str, permissions: &PermissionSet) -> String {
     format!(
         "[injex]\nversion = \"{}\"\nentry = \"{}\"\n\n\
          [package]\nname = \"{}\"\nauthors = []\n\n\
-         [permissions]\nprocess_read = false\ninject = false\nnetwork = false\n",
-        FORMAT_VERSION, entry, name
+         [permissions]\nprocess_read = {}\ninject = {}\nnetwork = {}\n",
+        FORMAT_VERSION,
+        entry,
+        name,
+        permissions.process_read,
+        permissions.inject,
+        permissions.network
     )
 }
 
 /// 将 IxIR 模块打包为 `.injx` 字节。
-pub fn build_package(ix: &IxModule, name: &str, entry: &str) -> Result<Vec<u8>, CodegenError> {
+pub fn build_package(
+    ix: &IxModule,
+    name: &str,
+    entry: &str,
+    permissions: &PermissionSet,
+) -> Result<Vec<u8>, CodegenError> {
     let wasm = emit_wasm(ix)?;
-    let manifest = make_manifest(name, entry);
+    let manifest = make_manifest(name, entry, permissions);
 
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -69,9 +80,10 @@ pub fn write_package(
     ix: &IxModule,
     name: &str,
     entry: &str,
+    permissions: &PermissionSet,
     path: &std::path::Path,
 ) -> Result<(), CodegenError> {
-    let bytes = build_package(ix, name, entry)?;
+    let bytes = build_package(ix, name, entry, permissions)?;
     std::fs::write(path, bytes)
         .map_err(|e| err(format!("写入包文件 '{}' 失败: {}", path.display(), e)))
 }

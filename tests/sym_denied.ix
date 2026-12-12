@@ -1,0 +1,5 @@
+// symbiosis 验收：process_read 默认拒绝时调用 host::list 应报 PermissionDenied。
+fn main() {
+    let procs: string = host::list();
+    print(procs);
+}

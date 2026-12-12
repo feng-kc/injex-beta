@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  LLVM_VERSION: '19'
+
+jobs:
+  # ---------------------------------------------------------------- 构建与静态检查
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 LLVM 19（C API + clang）
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+
+      - name: 安装 Rust stable（含 clippy/rustfmt）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: 缓存 Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: 构建
+        run: cargo build --workspace
+
+      - name: 单元测试
+        run: cargo test --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+  # ---------------------------------------------------------------- 阶段 2：IR + LLVM 原生后端
+  native-backends:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 LLVM 19
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 CLI
+        run: cargo build -p injex-cli
+
+      - name: ELF 端到端（生成目标文件 → gcc 链接 → 运行）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          "$CLI" build tests/hello.ix -m elf -o /tmp/hello_elf
+          gcc -no-pie /tmp/hello_elf.o -o /tmp/hello_elf
+          out=$(/tmp/hello_elf)
+          echo "$out"
+          test "$out" = $'big\n45'
+
+  # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
+  wasm-backend:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 LLVM 19
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 CLI 与 runtime
+        run: cargo build -p injex-cli -p injex-runtime
+
+      - name: WASM 端到端（hello）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/hello.ix -m pkg -o /tmp/hello.injx
+          out=$("$RT" /tmp/hello.injx)
+          echo "$out"
+          test "$out" = $'big\n45'
+
+  # ---------------------------------------------------------------- 阶段 4：symbiosis 权限与 API
+  symbiosis:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 LLVM 19
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 CLI 与 runtime
+        run: cargo build -p injex-cli -p injex-runtime
+
+      - name: 验收 1a：解释器 process_read=false → PermissionDenied
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          if "$CLI" run tests/sym_denied.ix > /tmp/denied.out 2>&1; then
+            echo "预期失败却成功"; cat /tmp/denied.out; exit 1
+          fi
+          cat /tmp/denied.out
+          grep -q "PermissionDenied" /tmp/denied.out
+          grep -q "process_read" /tmp/denied.out
+
+      - name: 验收 1b：WASM process_read=false → PermissionDenied
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/sym_denied.ix -m pkg -o /tmp/denied.injx
+          if "$RT" /tmp/denied.injx > /tmp/denied-wasm.out 2>&1; then
+            echo "预期失败却成功"; cat /tmp/denied-wasm.out; exit 1
+          fi
+          cat /tmp/denied-wasm.out
+          grep -q "PermissionDenied" /tmp/denied-wasm.out
+          grep -q "process_read" /tmp/denied-wasm.out
+
+      - name: 验收 2a：解释器 process_read=true → list/attach/read 成功
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          out=$("$CLI" run tests/sym_granted.ix --allow process-read)
+          echo "$out"
+          # 第一行是进程列表（非空），第二行是句柄（整数），第三行是 hex（至少 2 字符）
+          lines=$(printf '%s\n' "$out" | wc -l)
+          test "$lines" -ge 3
+          echo "$out" | sed -n '3p' | grep -Eq '^[0-9a-f]{2,}'
+
+      - name: 验收 2b：WASM process_read=true → list/attach/read 成功
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/sym_granted.ix -m pkg --allow process-read -o /tmp/granted.injx
+          out=$("$RT" /tmp/granted.injx)
+          echo "$out"
+          lines=$(printf '%s\n' "$out" | wc -l)
+          test "$lines" -ge 3
+          echo "$out" | sed -n '3p' | grep -Eq '^[0-9a-f]{2,}'
+
+      - name: 验收 3：解释器与 WASM 输出一致
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" run tests/sym_granted.ix --allow process-read > /tmp/interp.out
+          "$CLI" build tests/sym_granted.ix -m pkg --allow process-read -o /tmp/g.injx
+          "$RT" /tmp/g.injx > /tmp/wasm.out
+          diff -u /tmp/interp.out /tmp/wasm.out
+
+      - name: 验收 4：占位 API 权限检查（inject=false → PermissionDenied）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          cat > /tmp/placeholder.ix <<'EOF'
+          fn main() {
+              inject::library("libtest.so");
+          }
+          EOF
+          if "$CLI" run /tmp/placeholder.ix > /tmp/ph.out 2>&1; then
+            echo "预期失败却成功"; cat /tmp/ph.out; exit 1
+          fi
+          cat /tmp/ph.out
+          grep -q "PermissionDenied" /tmp/ph.out
+          grep -q "inject" /tmp/ph.out

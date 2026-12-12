@@ -643,14 +643,18 @@ impl<'a> FnLowerer<'a> {
                 if name == "print" {
                     return self.lower_print(args, expr.pos);
                 }
-                let (param_types, ret) = self
-                    .sigs
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| LowerError {
-                        pos: expr.pos,
-                        message: format!("调用未定义的函数 '{}'", name),
-                    })?;
+                // symbiosis 宿主 API：签名在此定型，权限由后端/runtime 检查。
+                let (param_types, ret) = match symbiosis_signature(name) {
+                    Some(sig) => sig,
+                    None => self
+                        .sigs
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| LowerError {
+                            pos: expr.pos,
+                            message: format!("调用未定义的函数 '{}'", name),
+                        })?,
+                };
                 if param_types.len() != args.len() {
                     return Err(LowerError {
                         pos: expr.pos,
@@ -728,6 +732,29 @@ impl<'a> FnLowerer<'a> {
     fn slot_type(&self, slot: VarId) -> IrType {
         *self.types.get(&slot).unwrap_or(&IrType::I32)
     }
+}
+
+/// symbiosis 宿主 API 的签名表（与 injex-std 的 API_PERMISSIONS 对应）。
+///
+/// 返回 `(参数类型列表, 返回类型)`。v0.1 用 i32/string 标量承载宿主数据：
+/// - `host::list() -> string`：序列化的进程列表
+/// - `host::attach(i32) -> i32`：句柄
+/// - `mem::read(i32,i32,i32) -> string`：十六进制字节串
+/// - 占位 API：`mem::write` / `inject::library` / `net::request` 无返回值
+pub fn symbiosis_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
+    let sig = match name {
+        "host::list" => (vec![], IrType::Str),
+        "host::attach" => (vec![IrType::I32], IrType::I32),
+        "mem::read" => (
+            vec![IrType::I32, IrType::I32, IrType::I32],
+            IrType::Str,
+        ),
+        "mem::write" => (vec![IrType::I32, IrType::I32, IrType::I32], IrType::Void),
+        "inject::library" => (vec![IrType::Str], IrType::Void),
+        "net::request" => (vec![IrType::Str], IrType::Void),
+        _ => return None,
+    };
+    Some(sig)
 }
 
 fn lower_binop(op: AstBinOp, pos: Position) -> Result<(BinOp, IrType), LowerError> {

@@ -16,14 +16,25 @@ use wasm_encoder::{
 };
 
 use injex_ir::{
-    BinOp, BlockId, Function as IxFunction, Global, Instr, IrType, Module as IxModule, Operand,
-    Terminator, UnOp, VarId,
+    symbiosis_signature, BinOp, BlockId, Function as IxFunction, Global, Instr, IrType,
+    Module as IxModule, Operand, Terminator, UnOp, VarId,
 };
 
 use crate::CodegenError;
 
 const FD_WRITE_INDEX: u32 = 0;
 const MEMORY_PAGES: u64 = 2;
+
+// symbiosis host function import 索引（紧跟 fd_write 之后）。
+const SYMBIOSIS_MODULE: &str = "symbiosis";
+const HOST_LIST_INDEX: u32 = 1;
+const HOST_ATTACH_INDEX: u32 = 2;
+const MEM_READ_INDEX: u32 = 3;
+const MEM_WRITE_INDEX: u32 = 4;
+const INJECT_LIBRARY_INDEX: u32 = 5;
+const NET_REQUEST_INDEX: u32 = 6;
+/// Injex 函数的起始索引 = import 数量（1 个 WASI + 6 个 symbiosis）。
+const INJEX_FUNC_BASE: u32 = 7;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
 const STR_BASE: i32 = 0;
@@ -33,6 +44,8 @@ const NUM_BUF: i32 = 16384;
 const NUM_BUF_END: i32 = NUM_BUF + 16;
 const IOV_BASE: i32 = 24576;
 const NWRITTEN: i32 = 32768;
+/// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
+const HOST_STR_SLOT: i32 = 40960;
 
 fn memarg(align: u32, offset: u64) -> MemArg {
     MemArg {
@@ -56,9 +69,10 @@ fn returns_i32(f: &IxFunction) -> bool {
 pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     let mut module = WasmModule::new();
 
-    // 类型段：type 0 为 WASI fd_write，其余每个 Injex 函数一条。
+    // 类型段：type 0 为 WASI fd_write，type 1 为 symbiosis host 函数，其余为 Injex 函数。
     let mut types = TypeSection::new();
-    types.ty().function([ValType::I32; 4], [ValType::I32]);
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // fd_write
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // symbiosis 统一签名
     for f in &ix.functions {
         let params = vec![ValType::I32; f.params.len()];
         let results: Vec<ValType> = if returns_i32(f) {
@@ -72,11 +86,22 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
 
     let mut imports = ImportSection::new();
     imports.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(0));
+    for name in [
+        "host_list",
+        "host_attach",
+        "mem_read",
+        "mem_write",
+        "inject_library",
+        "net_request",
+    ] {
+        imports.import(SYMBIOSIS_MODULE, name, EntityType::Function(1));
+    }
     module.section(&imports);
 
     let mut func_section = FunctionSection::new();
     for i in 0..ix.functions.len() {
-        func_section.function((i + 1) as u32);
+        // Injex 函数类型索引 = 2 + 函数序号（前面有 fd_write + symbiosis 两个类型）。
+        func_section.function(2 + i as u32);
     }
     module.section(&func_section);
 
@@ -92,7 +117,7 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
 
     let mut exports = ExportSection::new();
     for (i, f) in ix.functions.iter().enumerate() {
-        exports.export(&f.name, ExportKind::Func, (i + 1) as u32);
+        exports.export(&f.name, ExportKind::Func, INJEX_FUNC_BASE + i as u32);
     }
     // WASI preview1 要求线性内存以 "memory" 导出。
     exports.export("memory", ExportKind::Memory, 0);
@@ -126,7 +151,7 @@ fn function_indices(ix: &IxModule) -> HashMap<String, u32> {
     ix.functions
         .iter()
         .enumerate()
-        .map(|(i, f)| (f.name.clone(), (i + 1) as u32))
+        .map(|(i, f)| (f.name.clone(), INJEX_FUNC_BASE + i as u32))
         .collect()
 }
 
@@ -445,6 +470,10 @@ fn encode_instr(
                 encode_print(callee, args, locals, sink)?;
                 return Ok(());
             }
+            if symbiosis_signature(callee).is_some() {
+                encode_symbiosis_call(callee, args, id, locals, sink)?;
+                return Ok(());
+            }
             for a in args {
                 lower_operand(a, locals, sink)?;
             }
@@ -456,6 +485,52 @@ fn encode_instr(
                 sink.local_set(locals.get(*id)?);
             }
         }
+    }
+    Ok(())
+}
+
+/// symbiosis host 调用。host ABI 统一为 (a, b, c, d) → i32；
+/// 字符串结果由 host 写入 HOST_STR_SLOT（布局同静态字符串槽）并返回该地址。
+/// - `host_list(slot, cap, _, _) -> slot_ptr`
+/// - `host_attach(pid, _, _, _) -> handle`
+/// - `mem_read(handle, addr, len, slot) -> slot_ptr`
+/// - 占位 API 参数忽略，返回 0
+fn encode_symbiosis_call(
+    callee: &str,
+    args: &[Operand],
+    id: &Option<VarId>,
+    locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+) -> Result<(), CodegenError> {
+    let func_index: u32 = match callee {
+        "host::list" => HOST_LIST_INDEX,
+        "host::attach" => HOST_ATTACH_INDEX,
+        "mem::read" => MEM_READ_INDEX,
+        "mem::write" => MEM_WRITE_INDEX,
+        "inject::library" => INJECT_LIBRARY_INDEX,
+        "net::request" => NET_REQUEST_INDEX,
+        _ => return Err(err(format!("未知的 symbiosis API {}", callee))),
+    };
+
+    // 压入 4 个 i32 参数：先实际参数，再补字符串槽地址/容量，最后补 0。
+    for a in args.iter().take(4) {
+        lower_operand(a, locals, sink)?;
+    }
+    let pushed = args.len().min(4);
+    // 字符串返回类 API 需要额外传入结果槽与容量。
+    if callee == "host::list" && pushed < 2 {
+        sink.i32_const(HOST_STR_SLOT);
+        sink.i32_const(STR_LEN_OFFSET);
+    } else if callee == "mem::read" && pushed < 4 {
+        sink.i32_const(HOST_STR_SLOT);
+    }
+    for _ in pushed..4 {
+        sink.i32_const(0);
+    }
+    sink.call(func_index);
+    if let Some(id) = id {
+        // host 返回的值（句柄或字符串指针）存入结果 local。
+        sink.local_set(locals.get(*id)?);
     }
     Ok(())
 }
