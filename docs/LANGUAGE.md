@@ -87,16 +87,25 @@ fn main() {
 }
 ```
 
-## 9. 预留：symbiosis 注入模块（设计章节，v0.1 不实现）
+## 9. symbiosis 注入模块（阶段 4 已实现最小可行版本）
 
 > **合法用途声明**：symbiosis 模块仅面向软件调试、自动化测试、热更新与逆向学习等合法场景。所有 API 必须经过声明式权限检查，禁止用于未授权访问。
 
-symbiosis 是 Injex 标准库中一等公民的注入/操控模块，规划 API：
+symbiosis 是 Injex 标准库中一等公民的注入/操控模块。当前已冻结的 API：
 
-- `host::list()` —— 列出当前系统进程
-- `host::attach(pid)` —— 附加到目标进程（调试用途）
-- `mem::read(addr)` —— 读取目标进程内存
+| API | 签名 | 所需 permission |
+| --- | --- | --- |
+| `host::list()` | `() -> string` | `process_read` |
+| `host::attach(pid)` | `(i32) -> i32`（句柄） | `process_read` |
+| `mem::read(handle, addr, len)` | `(i32, i32, i32) -> string`（hex） | `process_read` |
+| `mem::write` / `inject::library` / `net::request` | 占位 | `inject` / `network` |
 
-在原生模式下，这些 API 由 Rust 标准库运行时封装 `ptrace` / `dlopen` 实现；在包模式（`.injx`）下，通过 wasmtime host function 桥接，并受 `manifest.toml` 中 `[permissions]` 段的权限控制。无权限调用将在运行时报错。
+占位 API 在权限检查通过后返回 `NotImplemented`（本阶段不实现实际写入/注入/网络）。
+`mem::read(addr=0)` 约定读取目标进程 `/proc/<pid>/stat`（便于无地址信息的调试与测试）。
 
-具体设计将在阶段 4 确定并实现最小可行版本。
+调用方式：源码中写 `host::list()` 这类路径调用；解释器用 `injex run <file> --allow process-read`
+授权，包模式用 `injex build -m pkg --allow process-read` 写入 manifest。无权限调用产生
+`PermissionDenied` 运行时错误（消息明确指出缺失的 permission 字段，禁止裸 panic）。
+
+原生模式由 `injex-std` 提供宿主实现；包模式（`.injx`）经 wasmtime host function 桥接，
+权限来自 `manifest.toml` 的 `[permissions]` 段。两种模式行为一致。

@@ -1,0 +1,72 @@
+# Changelog
+
+Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+_尚无变更。_
+
+## [0.1.0] - 2026-12-12
+
+首个可用版本：实现 v0.1 全部四个阶段——词法/语法/解释器、IxIR + LLVM 原生后端、
+WASM 后端 + `.injx` 包、带权限门控的 symbiosis 标准库模块。GitHub Actions CI 全绿。
+
+### Added
+
+- **阶段 0：项目骨架**
+  - Rust workspace（8 个 crate）：`injex-lexer`、`injex-parser`、`injex-interp`、`injex-ir`、
+    `injex-codegen`、`injex-cli`、`injex-runtime`、`injex-std`
+  - CLI 子命令 `injex build <file> -m <elf|exe|pkg> [-o OUT]` 与 `injex run <file>`
+  - 文档骨架 `docs/LANGUAGE.md`、`docs/INJX_FORMAT.md`
+
+- **阶段 1：词法 + 语法 + 解释器**
+  - 词法器：Token 类型、行列位置、行注释、字符串转义、带位置的词法错误
+  - 解析器：AST、递归下降、运算符优先级、带行列号的语法错误
+  - 树遍历解释器：变量、函数、参数与返回值、`if/else`、`while`、`print`、全部运算符；
+    赋值 `=` 作为低优先级表达式以支持 `while`
+  - 统一错误格式 `文件:行:列: 类别: 描述`
+
+- **阶段 2：IxIR + LLVM 原生后端**
+  - IxIR：SSA 风格虚拟寄存器 + 基本块 + 显式 `Br`/`CondBr`/`Ret`；AST→IR lowering
+  - LLVM 后端（inkwell 0.11 / LLVM 19）：IR→LLVM IR→目标文件→clang 链接
+  - `-m exe`：Windows PE 端到端；`main` 特判为 `i32 ()`，退出码正确
+  - `-m elf`：Linux 上一键生成并运行（clang→gcc→cc + `-no-pie`）；Windows 上生成合法
+    ELF 目标文件并给出链接指引；已在 Debian 12 实机验证
+
+- **阶段 3：WASM 后端 + `.injx` 包**
+  - IxIR→wasm32-wasi：结构化控制流重建（`if` 菱形 / `while` 回边）、虚拟寄存器映射为 WASM local
+  - `print` 经 WASI `fd_write`：整数逐位转换（含负数/i32::MIN）、字符串数据段、bool 输出 `true`/`false`
+  - `.injx` 包：ZIP(`manifest.toml` + `code/main.wasm`)，符合 `docs/INJX_FORMAT.md`
+  - `injex-runtime`：wasmtime 51 + WASI preview1，读包→实例化→调用 `entry`
+  - 端到端：解释器、原生、WASM 三种模式输出一致
+
+- **阶段 4：symbiosis 标准库模块**
+  - 冻结 API：`host::list()` / `host::attach(pid)` / `mem::read(handle,addr,len)`；
+    占位 `mem::write` / `inject::library` / `net::request`（权限检查通过后返回 `NotImplemented`）
+  - 统一错误类别 `Error::PermissionDenied`，消息指明缺失的 permission 字段，禁止裸 panic
+  - 权限映射一次定型：`process_read`→list/attach/read，`inject`→write/library，`network`→request
+  - 语法层：`a::b()` 路径调用；CLI `--allow <perm>`，写入 manifest `[permissions]`
+  - WASM 后端把 6 个 host 函数作为 import；runtime 注册并按 manifest 鉴权，错误经 trap 传递
+  - 解释器与 WASM 行为一致（CI 结构性验收）
+
+- **CI**：`.github/workflows/ci.yml`（ubuntu-24.04）——build/test/clippy + 原生 ELF 端到端 +
+  WASM 端到端 + symbiosis 四项验收，全部 job success
+
+### Changed
+
+- 构建产物默认输出到 D 盘（`.cargo/config.toml`），避免占用紧张的 C 盘；
+  CI 用 `CARGO_TARGET_DIR=target` 覆盖 Windows 路径
+
+### Fixed
+
+- `.injx` 格式对齐规范：`manifest.json`→`manifest.toml`，`main.wasm`→`code/main.wasm`
+- wasm-encoder 0.263 适配：类型段、MemArg、section 顺序、导出 `memory`
+- WASM 整数/字符串/负数/bool 打印、函数签名、全局 slot 类型等多处后端缺陷
+- Windows `main` 退出码错误、`ix_print_bool` LLVM verify 失败
+- Linux ELF 链接（gcc/clang + `-no-pie`）、`link_executable` 跨平台选择
+- CI：LLVM 19 安装源、LD_LIBRARY_PATH 空段、target-dir 跨平台、ELF 一键链接步骤
+- WASM host 调用补参溢出破坏栈导致句柄错乱——精确补 4 个参数
+
+[Unreleased]: https://github.com/feng-kc/injex-beta/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/feng-kc/injex-beta/releases/tag/v0.1.0
