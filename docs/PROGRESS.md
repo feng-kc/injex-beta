@@ -65,6 +65,28 @@
 - [x] 端到端：`injex build tests/hello.ix -m pkg` → `injex-runtime hello.injx` 输出 `big`/`45`，与解释器一致
 - [x] 端到端：while 循环/算术/逻辑非/字符串/负数打印，`injex run` 与 `.injx` 运行时输出逐行一致
 
-## 阶段 4：标准库与注入模块（未开始）
+## 阶段 4：标准库 symbiosis 模块（已完成，CI 全绿）
+
+- [x] `injex-std`：API 签名冻结
+  - `host::list() -> string`、`host::attach(pid) -> i32`、`mem::read(handle,addr,len) -> string`
+  - 统一错误类别 `Error::PermissionDenied`（消息指明缺失哪个 permission 字段），禁止裸 panic
+  - 占位 API `mem::write` / `inject::library` / `net::request`：权限检查通过但返回 `NotImplemented`
+  - 权限映射表一次定型：`process_read`→list/attach/read，`inject`→write/library，`network`→request
+  - `mem::read(addr=0)` 约定读取目标进程 `/proc/<pid>/stat`（便于无地址信息测试）
+- [x] 语法层支持 `a::b()` 路径调用（lexer `::` + parser 拼接名称）
+- [x] 解释器 `Interpreter::with_permissions(program, PermissionSet)`；CLI `run --allow <perm>`（process-read/inject/network）
+- [x] IR lowering 识别 symbiosis 签名表；WASM 后端把 6 个 host 函数作为 import（统一 (a,b,c,d)->i32 ABI，字符串结果写 HOST_STR_SLOT）
+- [x] runtime 注册 6 个 host 函数，权限来自 manifest `[permissions]`，错误经 wasmtime trap 传递（含 PermissionDenied 消息）
+- [x] CLI `build -m pkg --allow <perm>` 把权限写入 manifest.toml
+- [x] `.cargo/config.toml` 跨平台：Windows 产物走 D 盘，CI 用 `CARGO_TARGET_DIR=target` 覆盖
+- [x] GitHub Actions CI（`.github/workflows/ci.yml`，ubuntu-24.04）：build/test/clippy + 原生 ELF 端到端 + WASM 端到端 + symbiosis 四项验收
+  - 期间修复：apt.llvm.org 无 26.04 仓库→固定 24.04；llvm.sh 的 LD_LIBRARY_PATH 空段→覆盖；Windows target-dir 误入 Linux→CI 覆盖；WASM host 调用补参溢出破坏栈→精确补 4 个
+  - **全部 4 个 job success**：build / native-backends / wasm-backend / symbiosis
+  - 验收 1：process_read=false 时解释器与 WASM 均报 PermissionDenied（含 process_read 字段）
+  - 验收 2：process_read=true 时 list→attach(1)→read 输出真实进程列表、句柄与 PID1 stat 的 hex
+  - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
+- [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
+
+## 后续阶段（未开始）
 
 ## 阶段 5：打磨（未开始）
