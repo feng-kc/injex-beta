@@ -10,7 +10,7 @@ use zip::write::{FileOptions, ZipWriter};
 use zip::{CompressionMethod, DateTime};
 
 use injex_ir::Module as IxModule;
-use injex_std::PermissionSet;
+use injex_std::{PermissionSet, TargetOs};
 
 use crate::{emit_wasm, CodegenError};
 
@@ -27,15 +27,22 @@ fn err(msg: impl Into<String>) -> CodegenError {
 
 /// 生成符合 INJX_FORMAT.md 的 manifest.toml。
 ///
-/// 权限默认全部 false（阶段 4 symbiosis 模块接入时使用）。
-pub fn make_manifest(name: &str, entry: &str, permissions: &PermissionSet) -> String {
+/// 权限默认全部 false；`target_os` 写入 `[target] os`，`any` 表示不限制。
+pub fn make_manifest(
+    name: &str,
+    entry: &str,
+    permissions: &PermissionSet,
+    target_os: TargetOs,
+) -> String {
     format!(
         "[injex]\nversion = \"{}\"\nentry = \"{}\"\n\n\
          [package]\nname = \"{}\"\nauthors = []\n\n\
+         [target]\nos = \"{}\"\n\n\
          [permissions]\nprocess_read = {}\ninject = {}\nnetwork = {}\n",
         FORMAT_VERSION,
         entry,
         name,
+        target_os.as_str(),
         permissions.process_read,
         permissions.inject,
         permissions.network
@@ -48,9 +55,10 @@ pub fn build_package(
     name: &str,
     entry: &str,
     permissions: &PermissionSet,
+    target_os: TargetOs,
 ) -> Result<Vec<u8>, CodegenError> {
     let wasm = emit_wasm(ix)?;
-    let manifest = make_manifest(name, entry, permissions);
+    let manifest = make_manifest(name, entry, permissions, target_os);
 
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -81,9 +89,28 @@ pub fn write_package(
     name: &str,
     entry: &str,
     permissions: &PermissionSet,
+    target_os: TargetOs,
     path: &std::path::Path,
 ) -> Result<(), CodegenError> {
-    let bytes = build_package(ix, name, entry, permissions)?;
+    let bytes = build_package(ix, name, entry, permissions, target_os)?;
     std::fs::write(path, bytes)
         .map_err(|e| err(format!("写入包文件 '{}' 失败: {}", path.display(), e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_contains_target_os() {
+        let m = make_manifest("demo", "main", &PermissionSet::deny_all(), TargetOs::Windows);
+        assert!(m.contains("[target]\nos = \"windows\""), "{}", m);
+        assert!(m.contains("[permissions]\nprocess_read = false"), "{}", m);
+    }
+
+    #[test]
+    fn manifest_defaults_to_any_os() {
+        let m = make_manifest("demo", "main", &PermissionSet::deny_all(), TargetOs::Any);
+        assert!(m.contains("os = \"any\""), "{}", m);
+    }
 }

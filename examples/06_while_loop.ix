@@ -1,0 +1,17 @@
+// 示例 06：while 循环与累加
+// 运行：injex run examples/06_while_loop.ix
+// 用 while 与赋值表达式求 1..n 的和。
+
+fn sum_to(n: i32) -> i32 {
+    let i: i32 = 1;
+    let sum: i32 = 0;
+    while i <= n {
+        sum = sum + i;
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn main() {
+    print("1+..+10 =", sum_to(10));
+}

@@ -1,0 +1,7 @@
+// 示例 01：Hello, Injex
+// 运行：injex run examples/01_hello.ix
+// 预期输出：Hello, Injex!
+
+fn main() {
+    print("Hello, Injex!");
+}

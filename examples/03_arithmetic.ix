@@ -1,0 +1,16 @@
+// 示例 03：算术与比较运算
+// 运行：injex run examples/03_arithmetic.ix
+// 覆盖 + - * / % 与比较、逻辑运算。
+
+fn main() {
+    let a: i32 = 17;
+    let b: i32 = 5;
+
+    print(a + b);
+    print(a - b);
+    print(a * b);
+    print(a / b);
+    print(a % b);
+    print(a > b && b > 0);
+    print(a == b || a != b);
+}

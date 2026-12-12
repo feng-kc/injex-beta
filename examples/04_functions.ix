@@ -1,0 +1,15 @@
+// 示例 04：函数、参数与递归
+// 运行：injex run examples/04_functions.ix
+// 覆盖函数声明、返回值与递归调用（阶乘）。
+
+fn factorial(n: i32) -> i32 {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+fn main() {
+    print("5! =", factorial(5));
+    print("0! =", factorial(0));
+}

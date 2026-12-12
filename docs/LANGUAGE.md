@@ -98,9 +98,10 @@ symbiosis 是 Injex 标准库中一等公民的注入/操控模块。当前已�
 | `host::list()` | `() -> string` | `process_read` |
 | `host::attach(pid)` | `(i32) -> i32`（句柄） | `process_read` |
 | `mem::read(handle, addr, len)` | `(i32, i32, i32) -> string`（hex） | `process_read` |
-| `mem::write` / `inject::library` / `net::request` | 占位 | `inject` / `network` |
+| `mem::write` / `inject::library` / `host::spawn(path)` / `net::request` | 占位 | `inject` / `network` |
 
-占位 API 在权限检查通过后返回 `NotImplemented`（本阶段不实现实际写入/注入/网络）。
+占位 API 在权限检查通过后返回 `NotImplemented`（本阶段不实现实际写入/启动进程/注入/网络）。
+`host::spawn(path)` 为启动进程的占位（v0.1 不创建真实进程），仅供合法调试/自动化场景表达调用意图。
 `mem::read(addr=0)` 约定读取目标进程 `/proc/<pid>/stat`（便于无地址信息的调试与测试）。
 
 调用方式：源码中写 `host::list()` 这类路径调用；解释器用 `injex run <file> --allow process-read`

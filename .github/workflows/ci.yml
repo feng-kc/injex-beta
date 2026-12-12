@@ -97,6 +97,27 @@ jobs:
           echo "$out"
           test "$out" = $'big\n45'
 
+      - name: OS 限制（--target-os 写入 manifest；不匹配时拒绝运行）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          # any（默认）：可运行
+          "$CLI" build tests/hello.ix -m pkg --target-os any -o /tmp/any.injx
+          test "$("$RT" /tmp/any.injx)" = $'big\n45'
+          # linux：CI 为 Linux，可运行
+          "$CLI" build tests/hello.ix -m pkg --target-os linux -o /tmp/linux.injx
+          test "$("$RT" /tmp/linux.injx)" = $'big\n45'
+          # windows：在 Linux 上应被拒绝
+          "$CLI" build tests/hello.ix -m pkg --target-os windows -o /tmp/windows.injx
+          if "$RT" /tmp/windows.injx > /tmp/os.out 2>&1; then
+            echo "预期因 OS 不匹配失败却成功"; exit 1
+          fi
+          cat /tmp/os.out
+          grep -q "仅限 windows" /tmp/os.out
+          # manifest 应含 [target] os = "windows"
+          unzip -p /tmp/windows.injx manifest.toml | grep -q 'os = "windows"'
+
   # ---------------------------------------------------------------- 阶段 4：symbiosis 权限与 API
   symbiosis:
     runs-on: ubuntu-24.04

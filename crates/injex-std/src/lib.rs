@@ -104,6 +104,7 @@ pub const API_PERMISSIONS: &[(&str, Permission)] = &[
     ("mem::read", Permission::ProcessRead),
     ("mem::write", Permission::Inject),
     ("inject::library", Permission::Inject),
+    ("host::spawn", Permission::Inject),
     ("net::request", Permission::Network),
 ];
 
@@ -166,6 +167,75 @@ impl PermissionSet {
         } else {
             Err(Error::PermissionDenied { api, permission })
         }
+    }
+}
+
+/// `.injx` 包的目标操作系统限制（对应 manifest 的 `[target] os`）。
+///
+/// 默认 `Any` 表示不限制；其余取值在 runtime 加载包时与当前系统比对，
+/// 不匹配则拒绝运行（返回清晰错误，不 panic）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TargetOs {
+    /// 任何系统均可运行（默认）。
+    #[default]
+    Any,
+    /// 仅限 Windows。
+    Windows,
+    /// 仅限 Linux。
+    Linux,
+    /// 仅限 macOS。
+    MacOS,
+}
+
+impl TargetOs {
+    /// manifest 中写入的规范取值。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TargetOs::Any => "any",
+            TargetOs::Windows => "windows",
+            TargetOs::Linux => "linux",
+            TargetOs::MacOS => "macos",
+        }
+    }
+
+    /// 解析 manifest 取值，接受别名，未知值返回 `None`。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "any" | "*" | "" => Some(TargetOs::Any),
+            "windows" | "win" => Some(TargetOs::Windows),
+            "linux" => Some(TargetOs::Linux),
+            "macos" | "macosx" | "osx" | "darwin" | "mac" => Some(TargetOs::MacOS),
+            _ => None,
+        }
+    }
+
+    /// 当前运行系统是否满足该限制。
+    pub fn matches_current(self) -> bool {
+        match self {
+            TargetOs::Any => true,
+            TargetOs::Windows => cfg!(target_os = "windows"),
+            TargetOs::Linux => cfg!(target_os = "linux"),
+            TargetOs::MacOS => cfg!(target_os = "macos"),
+        }
+    }
+
+    /// 当前系统的规范名称（用于错误信息）。
+    pub fn current() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            std::env::consts::OS
+        }
+    }
+}
+
+impl fmt::Display for TargetOs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
     }
 }
 
@@ -334,6 +404,16 @@ pub fn inject_library(ctx: &HostContext) -> Result<()> {
     Err(Error::NotImplemented { api: "inject::library" })
 }
 
+/// `host::spawn(...)`：启动目标进程。**本阶段为占位 API**：仅做 `inject` 权限检查，
+/// 不创建任何进程，权限通过后返回 `NotImplemented`。
+///
+/// 该占位保留给合法的调试/自动化测试场景（例如在隔离环境中启动自有进程再注入探针），
+/// 实际进程创建与注入均未实现，且必须经显式授权。
+pub fn host_spawn(ctx: &HostContext) -> Result<()> {
+    ctx.permissions.check("host::spawn")?;
+    Err(Error::NotImplemented { api: "host::spawn" })
+}
+
 /// `net::request(...)`：权限检查通过，但本阶段不实现（占位）。
 pub fn net_request(ctx: &HostContext) -> Result<()> {
     ctx.permissions.check("net::request")?;
@@ -427,5 +507,19 @@ mod tests {
     fn host_list_denied_without_permission() {
         let ctx = HostContext::new(denied());
         assert!(matches!(host_list(&ctx), Err(Error::PermissionDenied { .. })));
+    }
+
+    #[test]
+    fn target_os_parse_and_display() {
+        assert_eq!(TargetOs::parse("windows"), Some(TargetOs::Windows));
+        assert_eq!(TargetOs::parse("WIN"), Some(TargetOs::Windows));
+        assert_eq!(TargetOs::parse("linux"), Some(TargetOs::Linux));
+        assert_eq!(TargetOs::parse("darwin"), Some(TargetOs::MacOS));
+        assert_eq!(TargetOs::parse("any"), Some(TargetOs::Any));
+        assert_eq!(TargetOs::parse("*"), Some(TargetOs::Any));
+        assert_eq!(TargetOs::parse("plan9"), None);
+        assert_eq!(TargetOs::Windows.as_str(), "windows");
+        assert_eq!(TargetOs::MacOS.to_string(), "macos");
+        assert!(TargetOs::Any.matches_current());
     }
 }

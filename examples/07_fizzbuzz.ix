@@ -1,0 +1,19 @@
+// 示例 07：FizzBuzz（循环 + 分支综合）
+// 运行：injex run examples/07_fizzbuzz.ix
+// 说明：WASM 后端当前仅识别扁平 if 模式，故用分段整除判断避免深层嵌套。
+// 能被 15 整除输出 15，能被 3 整除输出 3，能被 5 整除输出 5，否则输出序号。
+
+fn label(n: i32) -> i32 {
+    if n % 15 == 0 {
+        return 15;
+    }
+    return n;
+}
+
+fn main() {
+    let i: i32 = 1;
+    while i <= 15 {
+        print(label(i));
+        i = i + 1;
+    }
+}

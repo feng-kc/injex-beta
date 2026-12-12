@@ -1,0 +1,13 @@
+// 示例 02：变量与类型
+// 运行：injex run examples/02_variables_types.ix
+// 覆盖 i32 / bool / string 三种基础类型与 print 多参数输出。
+
+fn main() {
+    let count: i32 = 42;
+    let enabled: bool = true;
+    let name: string = "Injex";
+
+    print("name =", name);
+    print("count =", count);
+    print("enabled =", enabled);
+}

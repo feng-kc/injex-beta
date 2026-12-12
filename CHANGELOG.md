@@ -5,7 +5,20 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
-_尚无变更。_
+### Added
+
+- **OS 限制**：`injex build -m pkg --target-os <any|windows|linux|macos>` 将目标系统写入
+  manifest `[target].os`；`injex-runtime` 在实例化前校验，系统不匹配时报错拒绝运行
+- **`host::spawn(path)` 占位 API**：纳入 symbiosis `inject` 权限门控，供合法调试/自动化场景
+  表达「启动进程」调用意图（v0.1 仅权限检查，返回 `NotImplemented`）
+- **`examples/` 示例集**：10 个 Injex 示例脚本，覆盖基础语法、控制流、函数、symbiosis 权限等；
+  内含 Windows 专属的「启动并注入 PowerShell」演示（占位 API，需 `inject` 权限）
+- **beta release 归档**：随发布附带语法文档与示例脚本压缩包
+
+### Changed
+
+- 语言体验优化：manifest 生成改用结构化 `TargetOs` 类型（解析/显示/匹配集中到 `injex-std`），
+  统一别名与错误信息，避免散落的字符串比较
 
 ## [0.1.0] - 2026-12-12
 

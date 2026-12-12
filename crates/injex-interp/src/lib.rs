@@ -191,6 +191,7 @@ impl Interpreter {
             }
             "mem::write" => injex_std::mem_write(&self.host).map(|_| Value::Void),
             "inject::library" => injex_std::inject_library(&self.host).map(|_| Value::Void),
+            "host::spawn" => injex_std::host_spawn(&self.host).map(|_| Value::Void),
             "net::request" => injex_std::net_request(&self.host).map(|_| Value::Void),
             _ => Err(injex_std::Error::InvalidArgument(format!(
                 "未知的 symbiosis API '{}'",

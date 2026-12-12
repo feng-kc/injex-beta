@@ -17,8 +17,8 @@ use wasmtime_wasi::WasiCtxBuilder;
 use zip::ZipArchive;
 
 use injex_std::{
-    host_attach, host_list, inject_library, mem_read, mem_write, net_request, Error as IxError,
-    HostContext, PermissionSet, ProcessInfo,
+    host_attach, host_list, host_spawn, inject_library, mem_read, mem_write, net_request,
+    Error as IxError, HostContext, PermissionSet, ProcessInfo, TargetOs,
 };
 
 const MANIFEST_NAME: &str = "manifest.toml";
@@ -72,6 +72,24 @@ fn run() -> Result<ExitCode> {
 
     let entry = parse_field(&manifest, "injex", "entry").unwrap_or_else(|| "main".to_owned());
     let permissions = parse_permissions(&manifest);
+
+    // OS 限制：manifest [target].os 缺省为 any（不限制）。
+    let target_os = match parse_field(&manifest, "target", "os") {
+        Some(value) => TargetOs::parse(&value).ok_or_else(|| {
+            anyhow!(
+                "包声明了无法识别的目标系统 '{}'（可用: any/windows/linux/macos）",
+                value
+            )
+        })?,
+        None => TargetOs::Any,
+    };
+    if !target_os.matches_current() {
+        return Err(anyhow!(
+            "该包仅限 {} 系统运行，当前系统为 {}",
+            target_os,
+            TargetOs::current()
+        ));
+    }
 
     let engine = Engine::default();
     let module = Module::from_binary(&engine, &wasm_bytes)
@@ -284,5 +302,6 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
     placeholder!("mem_write", mem_write);
     placeholder!("inject_library", inject_library);
     placeholder!("net_request", net_request);
+    placeholder!("host_spawn", host_spawn);
     Ok(())
 }

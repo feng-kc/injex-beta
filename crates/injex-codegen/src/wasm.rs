@@ -33,8 +33,9 @@ const MEM_READ_INDEX: u32 = 3;
 const MEM_WRITE_INDEX: u32 = 4;
 const INJECT_LIBRARY_INDEX: u32 = 5;
 const NET_REQUEST_INDEX: u32 = 6;
-/// Injex 函数的起始索引 = import 数量（1 个 WASI + 6 个 symbiosis）。
-const INJEX_FUNC_BASE: u32 = 7;
+const HOST_SPAWN_INDEX: u32 = 7;
+/// Injex 函数的起始索引 = import 数量（1 个 WASI + 7 个 symbiosis）。
+const INJEX_FUNC_BASE: u32 = 8;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
 const STR_BASE: i32 = 0;
@@ -93,6 +94,7 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
         "mem_write",
         "inject_library",
         "net_request",
+        "host_spawn",
     ] {
         imports.import(SYMBIOSIS_MODULE, name, EntityType::Function(1));
     }
@@ -509,6 +511,7 @@ fn encode_symbiosis_call(
         "mem::write" => MEM_WRITE_INDEX,
         "inject::library" => INJECT_LIBRARY_INDEX,
         "net::request" => NET_REQUEST_INDEX,
+        "host::spawn" => HOST_SPAWN_INDEX,
         _ => return Err(err(format!("未知的 symbiosis API {}", callee))),
     };
 

@@ -87,6 +87,12 @@
   - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
 - [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
 
-## 后续阶段（未开始）
+## 阶段 5：打磨（进行中）
 
-## 阶段 5：打磨（未开始）
+- [x] `.injx` 包 OS 限制：`TargetOs` 类型（injex-std）集中解析/显示/匹配，manifest 增加 `[target] os` 段；
+  CLI `build -m pkg --target-os <any|windows|linux|macos>`；runtime 实例化前校验，不匹配报错拒绝运行
+- [ ] `examples/` 10 个示例脚本（含 Windows 启动并注入 PowerShell 演示）
+- [ ] beta release 上传（语法文档 + 示例压缩包）
+- [ ] 全量编译/测试/clippy 验证（本机）
+
+## 后续阶段（未开始）

@@ -8,7 +8,7 @@ use injex_codegen::{self as codegen, CodegenError, CodegenTarget};
 use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
-use injex_std::PermissionSet;
+use injex_std::{PermissionSet, TargetOs};
 use injex_parser::{ParseError, Parser as IxParser};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,10 @@ enum Command {
         /// 授予的权限（可多次指定；默认全部拒绝）
         #[arg(long = "allow", value_enum, value_name = "PERM")]
         allow: Vec<PermissionArg>,
+
+        /// .injx 包仅限运行的系统（默认 any 不限制；仅 -m pkg 有效）
+        #[arg(long = "target-os", value_enum, value_name = "OS", default_value = "any")]
+        target_os: TargetOsArg,
     },
 
     /// 解释执行 Injex 源文件
@@ -84,6 +88,30 @@ fn permissions_from(args: &[PermissionArg]) -> PermissionSet {
         arg.apply(&mut set);
     }
     set
+}
+
+/// `injex build -m pkg --target-os` 的目标系统限制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TargetOsArg {
+    /// 不限制（默认）
+    Any,
+    /// 仅限 Windows
+    Windows,
+    /// 仅限 Linux
+    Linux,
+    /// 仅限 macOS
+    Macos,
+}
+
+impl TargetOsArg {
+    fn to_target_os(self) -> TargetOs {
+        match self {
+            TargetOsArg::Any => TargetOs::Any,
+            TargetOsArg::Windows => TargetOs::Windows,
+            TargetOsArg::Linux => TargetOs::Linux,
+            TargetOsArg::Macos => TargetOs::MacOS,
+        }
+    }
 }
 
 /// `injex build` 的输出模式
@@ -201,6 +229,7 @@ fn build_file(
     mode: BuildMode,
     output: Option<PathBuf>,
     permissions: PermissionSet,
+    target_os: TargetOs,
 ) -> Result<(), AppError> {
     let module = lower_file(file)?;
 
@@ -217,7 +246,7 @@ fn build_file(
             .map(|f| f.name.clone())
             .ok_or_else(|| AppError::Plain("源文件没有可导出的函数".to_owned()))?;
         let name = file.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        codegen::write_package(&module, &name, &entry, &permissions, &out)
+        codegen::write_package(&module, &name, &entry, &permissions, target_os, &out)
             .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
         println!("injex: 已生成 {}", out.display());
         return Ok(());
@@ -251,8 +280,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let result: Result<(), AppError> = match cli.command {
-        Command::Build { file, mode, output, allow } => {
-            build_file(&file, mode, output, permissions_from(&allow))
+        Command::Build { file, mode, output, allow, target_os } => {
+            build_file(&file, mode, output, permissions_from(&allow), target_os.to_target_os())
         }
         Command::Run { file, allow } => match run_file(&file, permissions_from(&allow)) {
             Ok(lines) => {

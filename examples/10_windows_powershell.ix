@@ -1,0 +1,30 @@
+// 示例 10：Windows 专属 —— 启动并注入 PowerShell（symbiosis 演示）
+//
+// 【合法用途声明】
+// 本示例仅用于软件调试、自动化测试、热更新与逆向学习等合法场景，
+// 且只能在你拥有或已获明确授权的进程/主机上运行。禁止用于未授权访问。
+//
+// 【v0.1 现状】
+// host::spawn 与 inject::library 均为占位 API：通过权限检查后返回
+// NotImplemented（本阶段不创建进程、不写入内存、不加载任何库）。
+// 示例展示的是调用语法与权限模型，不是可用的注入工具。
+//
+// 【运行方式】（在 Windows 上，需显式授予 inject 权限）
+//   injex run examples/10_windows_powershell.ix --allow inject
+// 【打包为仅限 Windows 的 .injx】
+//   injex build examples/10_windows_powershell.ix -m pkg --allow inject --target-os windows -o power.injx
+//   injex-runtime power.injx        # 在 Linux 上会因 OS 限制被拒绝运行
+
+use symbiosis;
+
+fn main() {
+    // 步骤 1：启动目标进程（占位：不实际创建进程）
+    // 参数为目标可执行文件路径；真实实现需按授权策略校验。
+    host::spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    print("spawn requested");
+
+    // 步骤 2：注入自有探针库（占位：不实际注入）
+    // 参数为已被授权的自有 DLL 路径。
+    inject::library("C:\\temp\\my_probe.dll");
+    print("inject requested");
+}

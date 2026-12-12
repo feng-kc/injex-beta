@@ -1,0 +1,19 @@
+// 示例 05：if / else 控制流与提前返回
+// 运行：injex run examples/05_control_flow.ix
+// 用 guard clause（提前返回）替代深层嵌套，避免 WASM 后端的嵌套 if 限制。
+
+fn classify(score: i32) -> i32 {
+    if score >= 90 {
+        return 3;
+    }
+    if score >= 60 {
+        return 2;
+    }
+    return 1;
+}
+
+fn main() {
+    print(classify(95));
+    print(classify(75));
+    print(classify(40));
+}
