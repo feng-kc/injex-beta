@@ -67,6 +67,7 @@ WASM 后端 + `.injx` 包、带权限门控的 symbiosis 标准库模块。GitHu
 - Linux ELF 链接（gcc/clang + `-no-pie`）、`link_executable` 跨平台选择
 - CI：LLVM 19 安装源、LD_LIBRARY_PATH 空段、target-dir 跨平台、ELF 一键链接步骤
 - WASM host 调用补参溢出破坏栈导致句柄错乱——精确补 4 个参数
+- Windows 上 direct 运行 target 内 exe 报缺 `LLVM-C.dll`（0xC0000135）：将 LLVM bin 加入用户 PATH，并将该 DLL 复制到 target 目录作为双保险
 
 [Unreleased]: https://github.com/feng-kc/injex-beta/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/feng-kc/injex-beta/releases/tag/v0.1.0
