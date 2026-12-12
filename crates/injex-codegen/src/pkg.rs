@@ -1,8 +1,8 @@
-//! `.injx` 包格式：一个 ZIP 归档，包含：
-//!   - `manifest.json`：包元数据（格式版本、目标、入口）
-//!   - `main.wasm`：由 WASM 后端生成的 wasm32-wasi 模块
+//! `.injx` 包格式（见 docs/INJX_FORMAT.md）：ZIP 容器，包含
+//!   - `manifest.toml`：包元数据与声明式权限（[injex]/[package]/[permissions]）
+//!   - `code/main.wasm`：由 WASM 后端生成的 wasm32-wasi 模块
 //!
-//! manifest 使用手写 JSON（避免为两个 crate 引入 serde 依赖）。
+//! manifest 手写 TOML，避免为两个 crate 引入 toml/serde 依赖。
 
 use std::io::{Cursor, Write};
 
@@ -14,28 +14,32 @@ use injex_ir::Module as IxModule;
 use crate::{emit_wasm, CodegenError};
 
 /// 包内 manifest 文件名。
-pub const MANIFEST_NAME: &str = "manifest.json";
-/// 包内 WASM 模块文件名。
-pub const WASM_NAME: &str = "main.wasm";
-/// 当前包格式版本。
-pub const FORMAT_VERSION: u32 = 1;
+pub const MANIFEST_NAME: &str = "manifest.toml";
+/// 包内 WASM 模块路径。
+pub const WASM_NAME: &str = "code/main.wasm";
+/// manifest 格式版本（对应 docs/INJX_FORMAT.md 的 `[injex].version`）。
+pub const FORMAT_VERSION: &str = "0.1";
 
 fn err(msg: impl Into<String>) -> CodegenError {
     CodegenError { message: msg.into() }
 }
 
-/// 生成 `.injx` 清单 JSON。
-pub fn make_manifest(entry: &str) -> String {
+/// 生成符合 INJX_FORMAT.md 的 manifest.toml。
+///
+/// 权限默认全部 false（阶段 4 symbiosis 模块接入时使用）。
+pub fn make_manifest(name: &str, entry: &str) -> String {
     format!(
-        "{{\n  \"format\": \"injx\",\n  \"version\": {},\n  \"target\": \"wasm32-wasi\",\n  \"entry\": \"{}\"\n}}\n",
-        FORMAT_VERSION, entry
+        "[injex]\nversion = \"{}\"\nentry = \"{}\"\n\n\
+         [package]\nname = \"{}\"\nauthors = []\n\n\
+         [permissions]\nprocess_read = false\ninject = false\nnetwork = false\n",
+        FORMAT_VERSION, entry, name
     )
 }
 
 /// 将 IxIR 模块打包为 `.injx` 字节。
-pub fn build_package(ix: &IxModule, entry: &str) -> Result<Vec<u8>, CodegenError> {
+pub fn build_package(ix: &IxModule, name: &str, entry: &str) -> Result<Vec<u8>, CodegenError> {
     let wasm = emit_wasm(ix)?;
-    let manifest = make_manifest(entry);
+    let manifest = make_manifest(name, entry);
 
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -61,8 +65,13 @@ pub fn build_package(ix: &IxModule, entry: &str) -> Result<Vec<u8>, CodegenError
 }
 
 /// 将 IxIR 模块打包写入文件。
-pub fn write_package(ix: &IxModule, entry: &str, path: &std::path::Path) -> Result<(), CodegenError> {
-    let bytes = build_package(ix, entry)?;
+pub fn write_package(
+    ix: &IxModule,
+    name: &str,
+    entry: &str,
+    path: &std::path::Path,
+) -> Result<(), CodegenError> {
+    let bytes = build_package(ix, name, entry)?;
     std::fs::write(path, bytes)
         .map_err(|e| err(format!("写入包文件 '{}' 失败: {}", path.display(), e)))
 }

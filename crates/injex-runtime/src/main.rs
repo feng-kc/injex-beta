@@ -14,8 +14,8 @@ use wasmtime_wasi::p1::{add_to_linker_sync, WasiP1Ctx};
 use wasmtime_wasi::WasiCtxBuilder;
 use zip::ZipArchive;
 
-const MANIFEST_NAME: &str = "manifest.json";
-const WASM_NAME: &str = "main.wasm";
+const MANIFEST_NAME: &str = "manifest.toml";
+const WASM_NAME: &str = "code/main.wasm";
 
 struct HostState {
     wasi: WasiP1Ctx,
@@ -100,16 +100,18 @@ fn read_entry_bytes(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// 从 manifest JSON 中提取 `entry` 字段（简单字符串解析，避免 serde 依赖）。
+/// 从 manifest.toml 的 `[injex]` 段提取 `entry = "..."`（手写解析，避免 toml 依赖）。
 fn parse_entry(manifest: &str) -> Option<String> {
-    let key = "\"entry\"";
-    let pos = manifest.find(key)?;
-    let rest = &manifest[pos + key.len()..];
-    let colon = rest.find(':')?;
-    let rest = rest[colon + 1..].trim_start();
-    if !rest.starts_with('"') {
-        return None;
+    let section = manifest.split("[injex]").nth(1)?;
+    let section = section.split("\n[").next().unwrap_or(section);
+    for line in section.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("entry") {
+            let value = value.trim_start().strip_prefix('=')?.trim_start();
+            let value = value.strip_prefix('"')?;
+            let end = value.find('"')?;
+            return Some(value[..end].to_owned());
+        }
     }
-    let end = rest[1..].find('"')? + 1;
-    Some(rest[1..end].to_owned())
+    None
 }

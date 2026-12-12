@@ -54,7 +54,7 @@
   - 基本块模式识别重建结构化控制流：`if`（菱形 CondBr）、`while`（回边 Br）
   - `print` 经 WASI `fd_write` 实现：整数循环逐位转换（支持负数与 i32::MIN），字符串从数据段读长度，bool 输出 `true`/`false`
   - wasm-encoder 0.263 适配：`TypeSection::ty().function()`、`MemArg{target,ordering}`、section 顺序（Code 在 Data 前）、导出 `memory`（WASI 必需）
-- [x] `injex-codegen/src/pkg.rs`：`.injx` = ZIP(`manifest.json` + `main.wasm`)，manifest 手写 JSON 免 serde 依赖
+- [x] `injex-codegen/src/pkg.rs`：`.injx` = ZIP(`manifest.toml` + `code/main.wasm`)，符合 INJX_FORMAT.md（[injex]/[package]/[permissions] 段，权限默认全 false），手写 TOML 免依赖
 - [x] `injex-runtime`：wasmtime 51 + WASI preview1，读包→提取→实例化→调用 `entry`（默认 `main`）
 - [x] CLI `injex build <file> -m pkg [-o OUT]` 接入；入口优先 `main`，否则首个函数
 - [x] `cargo build`、`cargo test`（全 workspace 通过）、`cargo clippy --workspace`（零 warning）

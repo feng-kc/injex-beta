@@ -172,7 +172,8 @@ fn build_file(file: &Path, mode: BuildMode, output: Option<PathBuf>) -> Result<(
             .or_else(|| module.functions.first())
             .map(|f| f.name.clone())
             .ok_or_else(|| AppError::Plain("源文件没有可导出的函数".to_owned()))?;
-        codegen::write_package(&module, &entry, &out)
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        codegen::write_package(&module, &name, &entry, &out)
             .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
         println!("injex: 已生成 {}", out.display());
         return Ok(());

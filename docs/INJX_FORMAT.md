@@ -42,4 +42,4 @@ network = false
 
 权限检查由 `injex-runtime` 在调用 host function 时执行；未声明的权限被调用将产生运行时错误。
 
-该格式的具体实现将在阶段 3 完成。
+该格式已在阶段 3 实现：`injex build <file> -m pkg` 生成符合上述结构的包，`injex-runtime` 读取 manifest 与 `code/main.wasm` 执行。当前 `[permissions]` 段已写入（默认全 false），权限检查将在阶段 4 引入 symbiosis 模块时接入运行时。
