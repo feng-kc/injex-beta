@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/injex-cli",
+    "crates/injex-lexer",
+    "crates/injex-parser",
+    "crates/injex-interp",
+    "crates/injex-ir",
+    "crates/injex-codegen",
+    "crates/injex-runtime",
+    "crates/injex-std",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

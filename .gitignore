@@ -1,0 +1,10 @@
+/target
+/injex-gnu-target
+*.o
+*.obj
+*.exe
+*.pdb
+*.dll
+Cargo.lock.bak
+tests/_*.py
+tests/_*.ix

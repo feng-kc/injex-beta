@@ -1,0 +1,19 @@
+// tests/hello.ix —— Injex v0.1 端到端测试程序
+// 阶段 1 实现解释器后，injex run tests/hello.ix 应输出：
+//   big
+//   45
+
+use symbiosis;
+
+let x: i32 = 42;
+
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn main() {
+    if x > 10 {
+        print("big");
+    }
+    print(add(x, 3));
+}

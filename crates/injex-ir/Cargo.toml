@@ -1,0 +1,8 @@
+[package]
+name = "injex-ir"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+injex-lexer = { path = "../injex-lexer" }
+injex-parser = { path = "../injex-parser" }

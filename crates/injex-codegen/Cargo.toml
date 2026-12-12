@@ -1,0 +1,8 @@
+[package]
+name = "injex-codegen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+injex-ir = { path = "../injex-ir" }
+inkwell = { version = "0.11", default-features = false, features = ["llvm19-1-no-llvm-linking", "target-x86"] }

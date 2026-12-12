@@ -1,0 +1,502 @@
+//! Injex 词法分析器。
+//!
+//! 将 `.ix` 源码转换为带位置（行/列）的 token 流，供 `injex-parser` 使用。
+
+use std::fmt;
+
+/// 源码位置，行号与列号均从 1 开始。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Position {
+    /// 行号，从 1 开始。
+    pub line: usize,
+    /// 列号，从 1 开始。
+    pub column: usize,
+}
+
+impl Position {
+    /// 构造一个位置。
+    pub fn new(line: usize, column: usize) -> Self {
+        Self { line, column }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.line, self.column)
+    }
+}
+
+/// Token 种类。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    /// 文件结束。
+    Eof,
+    /// 标识符。
+    Ident(String),
+    /// 整数字面量。
+    Int(i64),
+    /// 字符串字面量（已解码转义）。
+    Str(String),
+
+    /// `let`
+    Let,
+    /// `fn`
+    Fn,
+    /// `return`
+    Return,
+    /// `if`
+    If,
+    /// `else`
+    Else,
+    /// `while`
+    While,
+    /// `use`
+    Use,
+    /// `true`
+    True,
+    /// `false`
+    False,
+
+    /// `i32`
+    KwI32,
+    /// `i64`
+    KwI64,
+    /// `f64`
+    KwF64,
+    /// `bool`
+    KwBool,
+    /// `string`
+    KwString,
+
+    /// `+`
+    Plus,
+    /// `-`
+    Minus,
+    /// `*`
+    Star,
+    /// `/`
+    Slash,
+    /// `%`
+    Percent,
+    /// `==`
+    EqEq,
+    /// `!=`
+    NotEq,
+    /// `<`
+    Lt,
+    /// `>`
+    Gt,
+    /// `<=`
+    Le,
+    /// `>=`
+    Ge,
+    /// `&&`
+    AndAnd,
+    /// `||`
+    OrOr,
+    /// `!`
+    Bang,
+    /// `=`
+    Assign,
+    /// `->`
+    Arrow,
+
+    /// `(`
+    LParen,
+    /// `)`
+    RParen,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
+    /// `,`
+    Comma,
+    /// `;`
+    Semicolon,
+    /// `:`
+    Colon,
+}
+
+impl fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenKind::Eof => write!(f, "文件结束"),
+            TokenKind::Ident(s) => write!(f, "标识符 '{}'", s),
+            TokenKind::Int(v) => write!(f, "整数 '{}'", v),
+            TokenKind::Str(s) => write!(f, "字符串 \"{}\"", s),
+            TokenKind::Let => write!(f, "`let`"),
+            TokenKind::Fn => write!(f, "`fn`"),
+            TokenKind::Return => write!(f, "`return`"),
+            TokenKind::If => write!(f, "`if`"),
+            TokenKind::Else => write!(f, "`else`"),
+            TokenKind::While => write!(f, "`while`"),
+            TokenKind::Use => write!(f, "`use`"),
+            TokenKind::True => write!(f, "`true`"),
+            TokenKind::False => write!(f, "`false`"),
+            TokenKind::KwI32 => write!(f, "类型 `i32`"),
+            TokenKind::KwI64 => write!(f, "类型 `i64`"),
+            TokenKind::KwF64 => write!(f, "类型 `f64`"),
+            TokenKind::KwBool => write!(f, "类型 `bool`"),
+            TokenKind::KwString => write!(f, "类型 `string`"),
+            TokenKind::Plus => write!(f, "`+`"),
+            TokenKind::Minus => write!(f, "`-`"),
+            TokenKind::Star => write!(f, "`*`"),
+            TokenKind::Slash => write!(f, "`/`"),
+            TokenKind::Percent => write!(f, "`%`"),
+            TokenKind::EqEq => write!(f, "`==`"),
+            TokenKind::NotEq => write!(f, "`!=`"),
+            TokenKind::Lt => write!(f, "`<`"),
+            TokenKind::Gt => write!(f, "`>`"),
+            TokenKind::Le => write!(f, "`<=`"),
+            TokenKind::Ge => write!(f, "`>=`"),
+            TokenKind::AndAnd => write!(f, "`&&`"),
+            TokenKind::OrOr => write!(f, "`||`"),
+            TokenKind::Bang => write!(f, "`!`"),
+            TokenKind::Assign => write!(f, "`=`"),
+            TokenKind::Arrow => write!(f, "`->`"),
+            TokenKind::LParen => write!(f, "`(`"),
+            TokenKind::RParen => write!(f, "`)`"),
+            TokenKind::LBrace => write!(f, "`{{`"),
+            TokenKind::RBrace => write!(f, "`}}`"),
+            TokenKind::Comma => write!(f, "`,`"),
+            TokenKind::Semicolon => write!(f, "`;`"),
+            TokenKind::Colon => write!(f, "`:`"),
+        }
+    }
+}
+
+/// 一个带位置信息的 token。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    /// token 种类。
+    pub kind: TokenKind,
+    /// token 在源码中的位置。
+    pub pos: Position,
+}
+
+/// 词法错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexError {
+    /// 错误位置。
+    pub pos: Position,
+    /// 错误描述。
+    pub message: String,
+}
+
+impl fmt::Display for LexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "词法错误 at {}: {}", self.pos, self.message)
+    }
+}
+
+/// 词法分析器。
+pub struct Lexer {
+    chars: Vec<char>,
+    idx: usize,
+    line: usize,
+    col: usize,
+}
+
+impl Lexer {
+    /// 从源码字符串构造词法分析器。
+    pub fn new(src: &str) -> Self {
+        Self {
+            chars: src.chars().collect(),
+            idx: 0,
+            line: 1,
+            col: 1,
+        }
+    }
+
+    /// 将全部源码转换为 token 流（末尾始终包含一个 [`TokenKind::Eof`]）。
+    pub fn tokenize(&mut self) -> Result<Vec<Token>, LexError> {
+        let mut out = Vec::new();
+        loop {
+            self.skip_trivia();
+            let pos = Position::new(self.line, self.col);
+            let c = match self.peek() {
+                Some(c) => c,
+                None => {
+                    out.push(Token { kind: TokenKind::Eof, pos });
+                    break;
+                }
+            };
+
+            if c.is_ascii_digit() {
+                let value = self.lex_int(pos)?;
+                out.push(Token { kind: TokenKind::Int(value), pos });
+                continue;
+            }
+            if c.is_alphabetic() || c == '_' {
+                let ident = self.lex_ident();
+                let kind = keyword_kind(&ident).unwrap_or(TokenKind::Ident(ident));
+                out.push(Token { kind, pos });
+                continue;
+            }
+            if c == '"' {
+                let text = self.lex_string(pos)?;
+                out.push(Token { kind: TokenKind::Str(text), pos });
+                continue;
+            }
+
+            let kind = self.lex_symbol(pos)?;
+            out.push(Token { kind, pos });
+        }
+        Ok(out)
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.idx).copied()
+    }
+
+    fn peek2(&self) -> Option<char> {
+        self.chars.get(self.idx + 1).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.idx += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(c)
+    }
+
+    fn skip_trivia(&mut self) {
+        loop {
+            match (self.peek(), self.peek2()) {
+                (Some(c), _) if c.is_whitespace() => {
+                    self.bump();
+                }
+                (Some('/'), Some('/')) => {
+                    while let Some(c) = self.peek() {
+                        if c == '\n' {
+                            break;
+                        }
+                        self.bump();
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn lex_int(&mut self, pos: Position) -> Result<i64, LexError> {
+        let mut text = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                text.push(c);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        text.parse::<i64>().map_err(|_| LexError {
+            pos,
+            message: format!("整数字面量 '{}' 超出 i64 范围", text),
+        })
+    }
+
+    fn lex_ident(&mut self) -> String {
+        let mut s = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_alphanumeric() || c == '_' {
+                s.push(c);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        s
+    }
+
+    fn lex_string(&mut self, pos: Position) -> Result<String, LexError> {
+        self.bump();
+        let mut s = String::new();
+        loop {
+            match self.bump() {
+                None => {
+                    return Err(LexError {
+                        pos,
+                        message: "字符串字面量缺少结束引号".to_owned(),
+                    });
+                }
+                Some('"') => return Ok(s),
+                Some('\n') => {
+                    return Err(LexError {
+                        pos,
+                        message: "字符串字面量不能跨行".to_owned(),
+                    });
+                }
+                Some('\\') => {
+                    let esc_pos = Position::new(self.line, self.col);
+                    let esc = self.bump().ok_or_else(|| LexError {
+                        pos: esc_pos,
+                        message: "字符串转义不完整".to_owned(),
+                    })?;
+                    match esc {
+                        'n' => s.push('\n'),
+                        't' => s.push('\t'),
+                        'r' => s.push('\r'),
+                        '"' => s.push('"'),
+                        '\\' => s.push('\\'),
+                        other => {
+                            return Err(LexError {
+                                pos: esc_pos,
+                                message: format!("不支持的转义序列 '\\{}'", other),
+                            });
+                        }
+                    }
+                }
+                Some(c) => s.push(c),
+            }
+        }
+    }
+
+    fn lex_symbol(&mut self, pos: Position) -> Result<TokenKind, LexError> {
+        let c = self.bump().expect("peek 已确保有字符");
+        let kind = match c {
+            '+' => TokenKind::Plus,
+            '-' => {
+                if self.peek() == Some('>') {
+                    self.bump();
+                    TokenKind::Arrow
+                } else {
+                    TokenKind::Minus
+                }
+            }
+            '*' => TokenKind::Star,
+            '/' => TokenKind::Slash,
+            '%' => TokenKind::Percent,
+            '=' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::EqEq
+                } else {
+                    TokenKind::Assign
+                }
+            }
+            '!' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::NotEq
+                } else {
+                    TokenKind::Bang
+                }
+            }
+            '<' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::Le
+                } else {
+                    TokenKind::Lt
+                }
+            }
+            '>' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::Ge
+                } else {
+                    TokenKind::Gt
+                }
+            }
+            '&' => {
+                if self.peek() == Some('&') {
+                    self.bump();
+                    TokenKind::AndAnd
+                } else {
+                    return Err(LexError {
+                        pos,
+                        message: "单独一个 '&' 无效，逻辑与请使用 '&&'".to_owned(),
+                    });
+                }
+            }
+            '|' => {
+                if self.peek() == Some('|') {
+                    self.bump();
+                    TokenKind::OrOr
+                } else {
+                    return Err(LexError {
+                        pos,
+                        message: "单独一个 '|' 无效，逻辑或请使用 '||'".to_owned(),
+                    });
+                }
+            }
+            '(' => TokenKind::LParen,
+            ')' => TokenKind::RParen,
+            '{' => TokenKind::LBrace,
+            '}' => TokenKind::RBrace,
+            ',' => TokenKind::Comma,
+            ';' => TokenKind::Semicolon,
+            ':' => TokenKind::Colon,
+            other => {
+                return Err(LexError {
+                    pos,
+                    message: format!("无法识别的字符 '{}'", other),
+                });
+            }
+        };
+        Ok(kind)
+    }
+}
+
+fn keyword_kind(s: &str) -> Option<TokenKind> {
+    Some(match s {
+        "let" => TokenKind::Let,
+        "fn" => TokenKind::Fn,
+        "return" => TokenKind::Return,
+        "if" => TokenKind::If,
+        "else" => TokenKind::Else,
+        "while" => TokenKind::While,
+        "use" => TokenKind::Use,
+        "true" => TokenKind::True,
+        "false" => TokenKind::False,
+        "i32" => TokenKind::KwI32,
+        "i64" => TokenKind::KwI64,
+        "f64" => TokenKind::KwF64,
+        "bool" => TokenKind::KwBool,
+        "string" => TokenKind::KwString,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizes_simple_program() {
+        let tokens = Lexer::new("let x: i32 = 42;").tokenize().unwrap();
+        let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::Let,
+                TokenKind::Ident("x".into()),
+                TokenKind::Colon,
+                TokenKind::KwI32,
+                TokenKind::Assign,
+                TokenKind::Int(42),
+                TokenKind::Semicolon,
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn skips_comments_and_tracks_position() {
+        let tokens = Lexer::new("// hi\nx").tokenize().unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Ident("x".into()));
+        assert_eq!(tokens[0].pos, Position::new(2, 1));
+    }
+
+    #[test]
+    fn reports_unknown_character_position() {
+        let err = Lexer::new("a\n@").tokenize().unwrap_err();
+        assert_eq!(err.pos, Position::new(2, 1));
+        assert!(err.message.contains('@'));
+    }
+}

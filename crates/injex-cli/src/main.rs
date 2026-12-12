@@ -1,0 +1,213 @@
+//! injex —— Injex 语言编译器命令行入口。
+//!
+//! `run` 子命令使用树遍历解释器执行 `.ix` 源码；
+//! `build` 子命令走 IxIR → LLVM → 目标文件 → 可执行文件流程。
+
+use clap::{Parser, Subcommand, ValueEnum};
+use injex_codegen::{self as codegen, CodegenError, CodegenTarget};
+use injex_interp::{Interpreter, RuntimeError};
+use injex_ir::{self as ir, LowerError};
+use injex_lexer::{LexError, Lexer};
+use injex_parser::{ParseError, Parser as IxParser};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Injex 编译器与运行工具
+#[derive(Debug, Parser)]
+#[command(name = "injex", version, about, long_about = None)]
+struct Cli {
+    /// 要执行的子命令
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// injex 支持的子命令
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// 编译 Injex 源文件为可执行文件
+    Build {
+        /// 要编译的 .ix 源文件路径
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+
+        /// 输出模式
+        #[arg(short = 'm', long = "mode", value_enum, value_name = "MODE")]
+        mode: BuildMode,
+
+        /// 输出文件路径（默认与源文件同目录、同名）
+        #[arg(short = 'o', long = "output", value_name = "OUT")]
+        output: Option<PathBuf>,
+    },
+
+    /// 解释执行 Injex 源文件
+    Run {
+        /// 要运行的 .ix 源文件路径
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+}
+
+/// `injex build` 的输出模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum BuildMode {
+    /// Linux ELF 可执行文件
+    Elf,
+    /// Windows PE 可执行文件（支持交叉编译）
+    Exe,
+    /// 跨平台 .injx 包（WASM + manifest）
+    Pkg,
+}
+
+/// 用户可见的统一错误格式：文件:行:列: 错误描述。
+#[derive(Debug)]
+enum AppError {
+    /// 无位置的普通错误（如文件不存在）。
+    Plain(String),
+    /// 带位置的源码错误。
+    Located {
+        /// 源文件路径。
+        file: PathBuf,
+        /// 行列位置。
+        pos: injex_lexer::Position,
+        /// 错误类别。
+        category: &'static str,
+        /// 错误描述。
+        message: String,
+    },
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AppError::Plain(msg) => write!(f, "injex: 错误: {}", msg),
+            AppError::Located { file, pos, category, message } => write!(
+                f,
+                "{}:{}:{}: {}: {}",
+                file.display(), pos.line, pos.column, category, message
+            ),
+        }
+    }
+}
+
+impl From<LexError> for AppError {
+    fn from(err: LexError) -> Self {
+        AppError::Located { file: PathBuf::new(), pos: err.pos, category: "词法错误", message: err.message }
+    }
+}
+
+impl From<ParseError> for AppError {
+    fn from(err: ParseError) -> Self {
+        AppError::Located { file: PathBuf::new(), pos: err.pos, category: "语法错误", message: err.message }
+    }
+}
+
+impl From<RuntimeError> for AppError {
+    fn from(err: RuntimeError) -> Self {
+        AppError::Located { file: PathBuf::new(), pos: err.pos, category: "运行时错误", message: err.message }
+    }
+}
+
+impl AppError {
+    fn with_file(self, file: &Path) -> Self {
+        match self {
+            AppError::Located { pos, category, message, .. } => {
+                AppError::Located { file: file.to_path_buf(), pos, category, message }
+            }
+            other => other,
+        }
+    }
+}
+
+/// 读取源文件并降级为 IxIR。
+fn lower_file(file: &Path) -> Result<ir::Module, AppError> {
+    ensure_file_exists(file)?;
+    let source = std::fs::read_to_string(file)
+        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
+    let tokens = Lexer::new(&source).tokenize().map_err(|e| AppError::from(e).with_file(file))?;
+    let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
+    ir::lower_program(&program).map_err(|e: LowerError| AppError::Located {
+        file: file.to_path_buf(),
+        pos: e.pos,
+        category: "IR 错误",
+        message: e.message,
+    })
+}
+
+/// 检查源文件是否存在，若不存在则返回友好错误信息。
+fn ensure_file_exists(path: &Path) -> Result<(), AppError> {
+    if !path.exists() {
+        return Err(AppError::Plain(format!("源文件不存在: {}", path.display())));
+    }
+    if !path.is_file() {
+        return Err(AppError::Plain(format!("路径不是文件: {}", path.display())));
+    }
+    Ok(())
+}
+
+/// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
+fn run_file(file: &Path) -> Result<Vec<String>, AppError> {
+    ensure_file_exists(file)?;
+    let source = std::fs::read_to_string(file)
+        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
+    let tokens = Lexer::new(&source).tokenize().map_err(|e| AppError::from(e).with_file(file))?;
+    let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
+    let mut interpreter = Interpreter::new(&program).map_err(|e| AppError::from(e).with_file(file))?;
+    interpreter.run().map_err(|e| AppError::from(e).with_file(file))
+}
+
+/// 编译 `.ix` 源文件为可执行文件。
+fn build_file(file: &Path, mode: BuildMode, output: Option<PathBuf>) -> Result<(), AppError> {
+    if mode == BuildMode::Pkg {
+        return Err(AppError::Plain("pkg 模式将在阶段 3 实现（WASM + .injx 包）".to_owned()));
+    }
+
+    let module = lower_file(file)?;
+    let target = match mode {
+        BuildMode::Elf => CodegenTarget::Elf,
+        BuildMode::Exe => CodegenTarget::Exe,
+        BuildMode::Pkg => unreachable!(),
+    };
+
+    let out = output.unwrap_or_else(|| {
+        let stem = file.file_stem().unwrap_or_default();
+        let ext = if mode == BuildMode::Elf { "" } else { ".exe" };
+        file.with_file_name(format!("{}{}", stem.to_string_lossy(), ext))
+    });
+
+    let obj = out.with_extension(if mode == BuildMode::Elf { "o" } else { "obj" });
+
+    codegen::emit_object_file(&module, target, &obj)
+        .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+    codegen::link_executable(&obj, &out, target)
+        .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+
+    let _ = std::fs::remove_file(&obj);
+    println!("injex: 已生成 {}", out.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    let result: Result<(), AppError> = match cli.command {
+        Command::Build { file, mode, output } => build_file(&file, mode, output),
+        Command::Run { file } => match run_file(&file) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{}", line);
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        },
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{}", err);
+            ExitCode::FAILURE
+        }
+    }
+}

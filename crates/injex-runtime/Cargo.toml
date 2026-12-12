@@ -1,0 +1,10 @@
+[package]
+name = "injex-runtime"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "injex-runtime"
+path = "src/main.rs"
+
+[dependencies]

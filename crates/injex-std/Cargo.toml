@@ -1,0 +1,6 @@
+[package]
+name = "injex-std"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,16 @@
+[package]
+name = "injex-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "injex"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+injex-lexer = { path = "../injex-lexer" }
+injex-parser = { path = "../injex-parser" }
+injex-interp = { path = "../injex-interp" }
+injex-ir = { path = "../injex-ir" }
+injex-codegen = { path = "../injex-codegen" }

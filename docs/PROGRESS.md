@@ -1,0 +1,54 @@
+# Injex 开发进度
+
+本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
+
+## 阶段 0：项目骨架（已完成）
+
+- [x] 建立 workspace 结构（7 个 crate）
+- [x] `injex-cli` 使用 clap 实现 `injex build <file> -m <elf|exe|pkg>` 与 `injex run <file>`
+- [x] `-m elf/exe/pkg` 返回 "not implemented" 占位
+- [x] `injex run` 返回占位提示（解释器在阶段 1 实现）
+- [x] `injex-runtime` 二进制占位
+- [x] 文档骨架：`LANGUAGE.md`、`INJX_FORMAT.md`
+- [x] `cargo build` 成功并展示 `injex --help` 实际输出
+- 环境备注：Windows 上使用 MSVC 工具链（`stable-x86_64-pc-windows-msvc`），需 VS Build Tools（C++ 生成工具）。GNU 工具链因 rust-std 安装异常已弃用。
+
+## 阶段 1：词法 + 语法 + 树遍历解释器（已完成）
+
+- [x] `injex-lexer`：Token 类型、行列位置、行注释、字符串转义、词法错误
+- [x] `injex-parser`：AST 定义、递归下降解析、运算符优先级、语法错误带行列号
+- [x] `injex-interp`：新建独立 crate，树遍历解释器，支持 v0.1 全部要素
+  - 变量、函数、参数与返回值、`if/else`、`while`、`print`、全部运算符
+  - `use symbiosis;` 语法层接受、运行时忽略（按确认方案）
+  - 赋值 `=` 作为低优先级表达式实现，使 `while` 循环可用
+- [x] CLI `injex run` 接入解释器；`injex build` 仍为占位
+- [x] 统一错误格式 `文件:行:列: 类别: 描述`（词法/语法/运行时）
+- [x] 端到端测试：`injex run tests/hello.ix` 输出 `big` 与 `45`（预期一致）
+- [x] `cargo build`、`cargo test`（8 个单元测试全部通过）、`cargo clippy --all-targets`（零 warning）
+
+## 阶段 2：IR + LLVM 原生后端（已完成，待 Linux ELF 实机验证）
+
+- [x] `injex-ir`：IxIR SSA 风格 IR（虚拟寄存器 + 基本块 + 显式分支），AST→IR lowering
+  - 局部变量用 Alloca/Load/Store；`if/else`、`while` 降级为多基本块 + CondBr/Br
+  - `print(...)` 降级为类型分派的辅助函数调用
+- [x] `injex-codegen`：IR→LLVM IR（inkwell 0.11 / LLVM 19）
+  - LLVM 模块校验通过；生成打印辅助函数（基于 libc printf）
+  - `main` 特殊处理为 `i32 ()` 返回 0，进程退出码正确
+  - `-m exe`：LLVM 生成 obj → clang 链接为 PE，端到端通过
+- [x] CLI `injex build <file> -m elf|exe [-o OUT]` 接入完整流程
+- [x] `cargo build`、`cargo test`（9 个单元测试通过）、`cargo clippy --all-targets`（零 warning）
+- [x] 端到端：`injex build tests/hello.ix -m exe -o tests/hello_built.exe` 后运行输出 `big`/`45`，退出码 0
+
+### 环境备注（方案 A：LLVM 手动链接）
+- winget 的 LLVM 19 不含 `llvm-config.exe`（Windows 预编译包通病），llvm-sys 无法自动发现
+- 采用 `llvm19-1-no-llvm-linking` feature + `build.rs` 手动链接 `LLVM-C.lib`（DLL 导入库）
+- `src/stubs.rs` 为空实现若干 `LLVM_InitializeAll/Native*` 符号（DLL 未导出，codegen 不调用，仅满足链接）
+- 链接需 LLVM bin 在 PATH（供 clang 与 LLVM-C.dll）
+- `-m elf`：Windows 上能生成合法 ELF 目标文件，但缺 Linux CRT/sysroot 无法链接，给出清晰指引；
+  待 Linux 环境验证完整链接与运行（挂机宝 SSH 凭据已失效，认证失败）
+
+## 阶段 3：WASM 后端 + `.injx` 包（未开始）
+
+## 阶段 4：标准库与注入模块（未开始）
+
+## 阶段 5：打磨（未开始）

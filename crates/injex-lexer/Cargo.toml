@@ -1,0 +1,6 @@
+[package]
+name = "injex-lexer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
