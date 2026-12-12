@@ -101,8 +101,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const API_PERMISSIONS: &[(&str, Permission)] = &[
     ("host::list", Permission::ProcessRead),
     ("host::attach", Permission::ProcessRead),
-    ("mem::read", Permission::ProcessRead),
-    ("mem::write", Permission::Inject),
+    ("__handle_stat", Permission::ProcessRead),
+    ("__handle_read", Permission::ProcessRead),
+    ("__handle_write", Permission::Inject),
     ("inject::library", Permission::Inject),
     ("host::spawn", Permission::Inject),
     ("net::request", Permission::Network),
@@ -264,11 +265,13 @@ impl ProcessInfo {
     }
 }
 
-/// 附加到进程后返回的句柄。`token` 防止伪造句柄访问其它进程。
+/// 不透明进程句柄（语言层 `Handle { pid, id }`）。`id` 为句柄表键，`token` 防伪造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostHandle {
-    /// 目标进程 ID。
-    pub pid: u32,
+    /// 目标进程 ID（语言层 i64）。
+    pub pid: u64,
+    /// 句柄表键（语言层 id 字段）。
+    pub id: i64,
     /// 随机令牌（由宿主上下文分配）。
     pub token: u64,
 }
@@ -354,7 +357,9 @@ pub fn host_attach(ctx: &mut HostContext, pid: u32) -> Result<HostHandle> {
         }
     }
     let token = ctx.new_token();
-    Ok(HostHandle { pid, token })
+    let h = HostHandle { pid: pid as u64, id: 0, token };
+    let id = ctx.insert_handle(h);
+    Ok(HostHandle { pid: pid as u64, id: id as i64, token })
 }
 
 /// `mem::read(handle, addr, len) -> Vec<u8>`：读取目标进程内存。
@@ -364,7 +369,7 @@ pub fn host_attach(ctx: &mut HostContext, pid: u32) -> Result<HostHandle> {
 /// 的调试/测试场景读取一段确定可读的数据。
 /// 若读取失败（如权限不足、地址不可读），返回 `Error::Io`，禁止 panic。
 pub fn mem_read(ctx: &HostContext, handle: i32, addr: u64, len: usize) -> Result<Vec<u8>> {
-    ctx.permissions.check("mem::read")?;
+    ctx.permissions.check("__handle_read")?;
     let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
 
     #[cfg(target_os = "linux")]
@@ -398,7 +403,7 @@ pub fn mem_read(ctx: &HostContext, handle: i32, addr: u64, len: usize) -> Result
 /// Linux 下通过 `/proc/<pid>/mem` 写入；Windows 下通过 `WriteProcessMemory`。
 /// 失败一律返回 `Error::Io`，禁止 panic。
 pub fn mem_write(ctx: &HostContext, handle: i32, addr: u64, data: &[u8]) -> Result<()> {
-    ctx.permissions.check("mem::write")?;
+    ctx.permissions.check("__handle_write")?;
     let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
     if data.is_empty() {
         return Ok(());
@@ -419,7 +424,7 @@ pub fn mem_write(ctx: &HostContext, handle: i32, addr: u64, data: &[u8]) -> Resu
     }
     #[cfg(target_os = "windows")]
     {
-        win32::write_process_memory(h.pid, addr, data)
+        win32::write_process_memory(h.pid as u32, addr, data)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
@@ -444,7 +449,7 @@ pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> 
 
     #[cfg(target_os = "windows")]
     {
-        win32::inject_library(h.pid, path)
+        win32::inject_library(h.pid as u32, path)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -458,7 +463,7 @@ pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> 
 /// 使用 `std::process::Command` 创建进程；子进程立即与父进程分离（不等待、不继承 stdio）。
 /// 返回的句柄可用于 `mem::read` / `mem::write` / `inject::library`。
 /// 必须经显式 `inject` 授权。
-pub fn host_spawn(ctx: &mut HostContext, path: &str) -> Result<i32> {
+pub fn host_spawn(ctx: &mut HostContext, path: &str) -> Result<HostHandle> {
     ctx.permissions.check("host::spawn")?;
     if path.is_empty() {
         return Err(Error::InvalidArgument("可执行文件路径不能为空".to_owned()));
@@ -469,7 +474,9 @@ pub fn host_spawn(ctx: &mut HostContext, path: &str) -> Result<i32> {
     let pid = child.id();
     // 不等待子进程：Drop Child 仅关闭句柄，不会终止进程。
     let token = ctx.new_token();
-    Ok(ctx.insert_handle(HostHandle { pid, token }))
+    let h = HostHandle { pid: pid as u64, id: 0, token };
+    let id = ctx.insert_handle(h);
+    Ok(HostHandle { pid: pid as u64, id: id as i64, token })
 }
 
 /// `net::request(url) -> string`：发起 HTTP GET 请求，返回响应体（UTF-8）。
@@ -816,8 +823,9 @@ mod tests {
     fn mapping_table_is_frozen() {
         assert_eq!(permission_for("host::list"), Some(Permission::ProcessRead));
         assert_eq!(permission_for("host::attach"), Some(Permission::ProcessRead));
-        assert_eq!(permission_for("mem::read"), Some(Permission::ProcessRead));
-        assert_eq!(permission_for("mem::write"), Some(Permission::Inject));
+        assert_eq!(permission_for("__handle_read"), Some(Permission::ProcessRead));
+        assert_eq!(permission_for("__handle_stat"), Some(Permission::ProcessRead));
+        assert_eq!(permission_for("__handle_write"), Some(Permission::Inject));
         assert_eq!(permission_for("inject::library"), Some(Permission::Inject));
         assert_eq!(permission_for("net::request"), Some(Permission::Network));
         assert_eq!(permission_for("bogus"), None);
@@ -830,7 +838,7 @@ mod tests {
         assert_eq!(
             mem_write(&ctx, 1, 0, b"x"),
             Err(Error::PermissionDenied {
-                api: "mem::write",
+                api: "__handle_write",
                 permission: Permission::Inject,
             })
         );
@@ -885,7 +893,7 @@ mod tests {
     #[test]
     fn handle_registry() {
         let mut ctx = HostContext::new(granted());
-        let h = HostHandle { pid: 1, token: ctx.new_token() };
+        let h = HostHandle { pid: 1, id: 1, token: ctx.new_token() };
         let id = ctx.insert_handle(h);
         assert_eq!(ctx.get_handle(id), Some(&h));
         assert_eq!(ctx.get_handle(999), None);

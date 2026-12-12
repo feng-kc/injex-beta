@@ -3,8 +3,10 @@
 //! 直接遍历 AST 执行，支持变量、函数、条件、循环与内置 `print`。
 //! `use` 语句在语法层接受但运行时忽略（注入语法 v0.1 不实现）。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 pub use injex_lexer::Position;
 use injex_parser::{
@@ -35,12 +37,16 @@ pub enum Value {
     Int(i64),
     /// 8 位无符号整数。
     U8(u8),
+    /// 64 位整数。
+    I64(i64),
     /// 布尔值。
     Bool(bool),
     /// 字符串。
     Str(String),
     /// 结构体实例（字段名 -> 值；Copy 语义通过 clone 实现）。
     Struct(String, HashMap<String, Value>),
+    /// 动态数组（引用语义：多个变量共享同一底层数据）。
+    Vec(Rc<RefCell<Vec<Value>>>),
     /// 无返回值。
     Void,
 }
@@ -50,8 +56,13 @@ impl fmt::Display for Value {
         match self {
             Value::Int(v) => write!(f, "{}", v),
             Value::U8(v) => write!(f, "{}", v),
+            Value::I64(v) => write!(f, "{}", v),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(v) => write!(f, "{}", v),
+            Value::Vec(items) => {
+                let vals: Vec<_> = items.borrow().iter().map(ToString::to_string).collect();
+                write!(f, "[{}]", vals.join(", "))
+            }
             Value::Struct(name, fields) => {
                 write!(f, "{} {{", name)?;
                 for (i, (k, v)) in fields.iter().enumerate() {
@@ -72,9 +83,11 @@ impl Value {
         match self {
             Value::Int(_) => "i32".to_owned(),
             Value::U8(_) => "u8".to_owned(),
+            Value::I64(_) => "i64".to_owned(),
             Value::Bool(_) => "bool".to_owned(),
             Value::Str(_) => "string".to_owned(),
             Value::Struct(name, _) => name.clone(),
+            Value::Vec(_) => "Vec".to_owned(),
             Value::Void => "void".to_owned(),
         }
     }
@@ -257,7 +270,7 @@ impl Interpreter {
         })
     }
 
-    /// 调用 symbiosis 宿主函数：参数/返回值在 v0.1 用标量类型承载。
+    /// 调用 symbiosis 宿主函数（v0.3 结构化 API）。
     fn call_symbiosis(
         &mut self,
         name: &str,
@@ -266,36 +279,50 @@ impl Interpreter {
     ) -> Result<Value, RuntimeError> {
         let result: StdResult<Value> = match name {
             "host::list" => injex_std::host_list(&self.host).map(|procs| {
-                let lines = procs.iter().map(ProcessInfo::to_line).collect::<Vec<_>>();
-                Value::Str(lines.join("\n"))
+                let mut out = Vec::new();
+                for p in procs {
+                    let mut fields = HashMap::new();
+                    fields.insert("pid".to_owned(), Value::I64(p.pid as i64));
+                    fields.insert("name".to_owned(), Value::Str(p.name));
+                    out.push(Value::Struct("Process".to_owned(), fields));
+                }
+                Value::Vec(Rc::new(RefCell::new(out)))
             }),
             "host::attach" => {
-                let pid = as_i32(args.first(), pos)?;
-                injex_std::host_attach(&mut self.host, pid as u32)
-                    .map(|h| Value::Int(self.host.insert_handle(h) as i64))
-            }
-            "mem::read" => {
-                let handle = as_i32(args.first(), pos)?;
-                let addr = as_i64(args.get(1), pos)? as u64;
-                let len = as_i32(args.get(2), pos)? as usize;
-                injex_std::mem_read(&self.host, handle, addr, len)
-                    .map(|bytes| Value::Str(injex_std::to_hex(&bytes)))
-            }
-            "mem::write" => {
-                let handle = as_i32(args.first(), pos)?;
-                let addr = as_i64(args.get(1), pos)? as u64;
-                let data = as_str(args.get(2), pos)?;
-                injex_std::mem_write(&self.host, handle, addr, data.as_bytes())
-                    .map(|_| Value::Void)
-            }
-            "inject::library" => {
-                let handle = as_i32(args.first(), pos)?;
-                let path = as_str(args.get(1), pos)?;
-                injex_std::inject_library(&self.host, handle, &path).map(|_| Value::Void)
+                let pid = as_i64(args.first(), pos)?;
+                injex_std::host_attach(&mut self.host, pid as u32).map(handle_to_value)
             }
             "host::spawn" => {
                 let path = as_str(args.first(), pos)?;
-                injex_std::host_spawn(&mut self.host, &path).map(|h| Value::Int(h as i64))
+                injex_std::host_spawn(&mut self.host, &path).map(handle_to_value)
+            }
+            "__handle_stat" => {
+                let id = handle_id(args.first(), pos)?;
+                match self.host.get_handle(id) {
+                    Some(h) => Ok(Value::Str(format!("/proc/{}/stat", h.pid))),
+                    None => Err(injex_std::Error::InvalidHandle { handle: id }),
+                }
+            }
+            "__handle_read" => {
+                let id = handle_id(args.first(), pos)?;
+                let addr = as_i64(args.get(1), pos)? as u64;
+                let len = as_i64(args.get(2), pos)? as usize;
+                injex_std::mem_read(&self.host, id, addr, len).map(|bytes| {
+                    Value::Vec(Rc::new(RefCell::new(
+                        bytes.into_iter().map(Value::U8).collect(),
+                    )))
+                })
+            }
+            "__handle_write" => {
+                let id = handle_id(args.first(), pos)?;
+                let addr = as_i64(args.get(1), pos)? as u64;
+                let data = as_vec_bytes(args.get(2), pos)?;
+                injex_std::mem_write(&self.host, id, addr, &data).map(|_| Value::Void)
+            }
+            "inject::library" => {
+                let id = handle_id(args.first(), pos)?;
+                let path = as_str(args.get(1), pos)?;
+                injex_std::inject_library(&self.host, id, &path).map(|_| Value::Void)
             }
             "net::request" => {
                 let url = as_str(args.first(), pos)?;
@@ -396,7 +423,13 @@ impl Interpreter {
             }),
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
+            ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
+            ExprKind::VecLiteral { items } => {
+                let mut vals = Vec::new();
+                for it in items { vals.push(self.eval(it)?); }
+                Ok(Value::Vec(Rc::new(RefCell::new(vals))))
+            }
             ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
             ExprKind::Var(name) => self.lookup(name).ok_or_else(|| RuntimeError {
                 pos: expr.pos,
@@ -544,6 +577,62 @@ impl Interpreter {
                 for arg in args {
                     values.push(self.eval(arg)?);
                 }
+                // Vec 内置方法（parser 归一化为 __vec_* 调用）。
+                if name.starts_with("__vec_") {
+                    let base = values.first().ok_or_else(|| RuntimeError {
+                        pos: expr.pos,
+                        message: "Vec 方法缺少接收者".to_owned(),
+                    })?;
+                    let vec = match base {
+                        Value::Vec(v) => v.clone(),
+                        other => {
+                            return Err(RuntimeError {
+                                pos: expr.pos,
+                                message: format!("Vec 方法需要 Vec 接收者，发现 {}", other.type_name()),
+                            });
+                        }
+                    };
+                    return match name.as_str() {
+                        "__vec_len" => Ok(Value::Int(vec.borrow().len() as i64)),
+                        "__vec_get" => {
+                            let i = as_i64(values.get(1), expr.pos)?;
+                            let items = vec.borrow();
+                            if i < 0 || i as usize >= items.len() {
+                                return Err(RuntimeError {
+                                    pos: expr.pos,
+                                    message: format!("Vec 下标越界: {}（长度 {}）", i, items.len()),
+                                });
+                            }
+                            Ok(items[i as usize].clone())
+                        }
+                        "__vec_push" => {
+                            let item = values.get(1).cloned().ok_or_else(|| RuntimeError {
+                                pos: expr.pos, message: "push 缺少元素".to_owned(),
+                            })?;
+                            vec.borrow_mut().push(item);
+                            Ok(Value::Void)
+                        }
+                        "__vec_set" => {
+                            let i = as_i64(values.get(1), expr.pos)?;
+                            let item = values.get(2).cloned().ok_or_else(|| RuntimeError {
+                                pos: expr.pos, message: "set 缺少元素".to_owned(),
+                            })?;
+                            let mut items = vec.borrow_mut();
+                            if i < 0 || i as usize >= items.len() {
+                                return Err(RuntimeError {
+                                    pos: expr.pos,
+                                    message: format!("Vec 下标越界: {}（长度 {}）", i, items.len()),
+                                });
+                            }
+                            items[i as usize] = item;
+                            Ok(Value::Void)
+                        }
+                        _ => Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!("未知 Vec 方法 {}", name),
+                        }),
+                    };
+                }
                 if name == "u8_to_i32" || name == "i32_to_u8" {
                     if values.len() != 1 {
                         return Err(RuntimeError {
@@ -625,6 +714,7 @@ fn as_str(v: Option<&Value>, pos: Position) -> Result<String, RuntimeError> {
     }
 }
 
+#[allow(dead_code)]
 fn as_i32(v: Option<&Value>, pos: Position) -> Result<i32, RuntimeError> {
     match v {
         Some(Value::Int(n)) => Ok(*n as i32),
@@ -642,9 +732,10 @@ fn as_i32(v: Option<&Value>, pos: Position) -> Result<i32, RuntimeError> {
 fn as_i64(v: Option<&Value>, pos: Position) -> Result<i64, RuntimeError> {
     match v {
         Some(Value::Int(n)) => Ok(*n),
+        Some(Value::I64(n)) => Ok(*n),
         Some(other) => Err(RuntimeError {
             pos,
-            message: format!("此处需要 i32 参数，发现 {}", other.type_name()),
+            message: format!("此处需要 i64 参数，发现 {}", other.type_name()),
         }),
         None => Err(RuntimeError {
             pos,
@@ -750,6 +841,66 @@ fn op_symbol(op: BinOp) -> &'static str {
     }
 }
 
+/// HostHandle → 语言层 Handle 结构值。
+fn handle_to_value(h: injex_std::HostHandle) -> Value {
+    let mut fields = HashMap::new();
+    fields.insert("pid".to_owned(), Value::I64(h.pid as i64));
+    fields.insert("id".to_owned(), Value::I64(h.id));
+    Value::Struct("Handle".to_owned(), fields)
+}
+
+/// 从 Handle 结构值取出句柄表 id。
+fn handle_id(v: Option<&Value>, pos: Position) -> Result<i32, RuntimeError> {
+    match v {
+        Some(Value::Struct(name, fields)) if name == "Handle" => {
+            match fields.get("id") {
+                Some(Value::I64(id)) => Ok(*id as i32),
+                _ => Err(RuntimeError {
+                    pos,
+                    message: "Handle.id 缺少或类型错误".to_owned(),
+                }),
+            }
+        }
+        Some(other) => Err(RuntimeError {
+            pos,
+            message: format!("需要 Handle 参数，发现 {}", other.type_name()),
+        }),
+        None => Err(RuntimeError {
+            pos,
+            message: "缺少 Handle 参数".to_owned(),
+        }),
+    }
+}
+
+/// 从 Vec<u8> 值提取字节。
+fn as_vec_bytes(v: Option<&Value>, pos: Position) -> Result<Vec<u8>, RuntimeError> {
+    match v {
+        Some(Value::Vec(items)) => {
+            let mut out = Vec::new();
+            for item in items.borrow().iter() {
+                match item {
+                    Value::U8(b) => out.push(*b),
+                    _ => {
+                        return Err(RuntimeError {
+                            pos,
+                            message: format!("需要 Vec<u8>，发现元素 {}", item.type_name()),
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(other) => Err(RuntimeError {
+            pos,
+            message: format!("需要 Vec<u8>，发现 {}", other.type_name()),
+        }),
+        None => Err(RuntimeError {
+            pos,
+            message: "缺少 Vec<u8> 参数".to_owned(),
+        }),
+    }
+}
+
 /// 将运行时值按声明类型做一致性校验 / 上下文推断（不做跨语义隐式转换）。
 fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, RuntimeError> {
     // 上下文推断：整数字面量按 u8 声明推断（仅 0..=255）。
@@ -762,14 +913,32 @@ fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, Ru
             message: format!("整数字面量 {} 超出 u8 范围 0..=255", v),
         });
     }
+    // 上下文推断：整数字面量按 i64 声明推断。
+    if let (AstType::I64, Value::Int(v)) = (ty, &value) {
+        return Ok(Value::I64(*v));
+    }
     let ok = match ty {
         AstType::I32 => matches!(value, Value::Int(_)),
+        AstType::I64 => matches!(value, Value::I64(_)),
         AstType::U8 => matches!(value, Value::U8(_)),
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
         AstType::Named(name) => matches!(&value, Value::Struct(n, _) if n == name),
+        AstType::Vec(inner) => match &value {
+            Value::Vec(items) => items.borrow().iter().all(|v| {
+                matches!(
+                    (inner.as_ref(), v),
+                    (AstType::I32, Value::Int(_))
+                        | (AstType::I64, Value::I64(_))
+                        | (AstType::U8, Value::U8(_))
+                        | (AstType::Bool, Value::Bool(_))
+                        | (AstType::Str, Value::Str(_))
+                )
+            }),
+            _ => false,
+        },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
-        AstType::I64 | AstType::F64 => {
+        AstType::F64 => {
             return Err(RuntimeError {
                 pos,
                 message: format!("类型 '{}' 尚未实现", ty),

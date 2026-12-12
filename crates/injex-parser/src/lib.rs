@@ -42,6 +42,8 @@ pub enum Type {
     Named(String),
     /// 方法接收者 `self`（仅在 impl 块方法参数中合法，类型由所属 struct 推导）。
     SelfType,
+    /// 动态数组 `Vec<T>`（T 为标量或已定义 struct，允许嵌套）。
+    Vec(Box<Type>),
 }
 
 impl fmt::Display for Type {
@@ -55,6 +57,7 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "string"),
             Type::Named(n) => write!(f, "{}", n),
             Type::SelfType => write!(f, "self"),
+            Type::Vec(inner) => write!(f, "Vec<{}>", inner),
         }
     }
 }
@@ -117,6 +120,8 @@ pub enum ExprKind {
     IntLit(i64),
     /// u8 字面量。
     U8Lit(u8),
+    /// i64 字面量。
+    I64Lit(i64),
     /// 字符串字面量。
     StrLit(String),
     /// 布尔字面量。
@@ -136,6 +141,11 @@ pub enum ExprKind {
         object: Box<Expr>,
         /// 字段名。
         field: String,
+    },
+    /// Vec 字面量 `[expr, ...]`。
+    VecLiteral {
+        /// 元素表达式。
+        items: Vec<Expr>,
     },
     /// 二元运算。
     Binary {
@@ -273,6 +283,8 @@ pub struct StructDef {
     pub fields: Vec<StructField>,
     /// 位置。
     pub pos: Position,
+    /// 是否为不透明类型（预置 Handle：禁止用户构造字面量）。
+    pub opaque: bool,
 }
 
 /// impl 块（为顶层 struct 绑定方法）。
@@ -335,7 +347,10 @@ impl Parser {
         while !self.check(&TokenKind::Eof) {
             items.push(self.parse_item()?);
         }
-        let mut program = Program { items };
+        // 注入标准环境预置类型（用户无需自行定义；不透明 Handle 禁止字面量构造）。
+        let mut all = prelude_structs();
+        all.extend(items);
+        let mut program = Program { items: all };
         validate_program(&program)?;
         normalize_calls(&mut program)?;
         Ok(program)
@@ -438,7 +453,7 @@ impl Parser {
         self.expect(&TokenKind::RBrace)?;
         // 结构体定义是语句，允许可选分号。
         self.eat(&TokenKind::Semicolon);
-        Ok(StructDef { name, fields, pos })
+        Ok(StructDef { name, fields, pos, opaque: false })
     }
 
     fn parse_impl_block(&mut self) -> Result<ImplBlock, ParseError> {
@@ -487,6 +502,14 @@ impl Parser {
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         let pos = self.peek_pos();
         let ty = match self.peek().clone() {
+            TokenKind::Vec => {
+                self.bump(); // Vec
+                self.expect(&TokenKind::Lt)?;
+                let inner = self.parse_type()?;
+                self.expect(&TokenKind::Gt)?;
+                // Vec 分支自行消费了所有 token；直接返回避免尾部重复 bump。
+                return Ok(Type::Vec(Box::new(inner)));
+            }
             TokenKind::KwI32 => Type::I32,
             TokenKind::KwU8 => Type::U8,
             TokenKind::KwI64 => Type::I64,
@@ -734,6 +757,30 @@ impl Parser {
                     pos,
                 })
             }
+            TokenKind::IntI64(v) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::I64Lit(v),
+                    pos,
+                })
+            }
+            TokenKind::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                if !self.check(&TokenKind::RBracket) {
+                    loop {
+                        items.push(self.parse_expr()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RBracket)?;
+                Ok(Expr {
+                    kind: ExprKind::VecLiteral { items },
+                    pos,
+                })
+            }
             TokenKind::Str(s) => {
                 self.bump();
                 Ok(Expr {
@@ -820,6 +867,31 @@ impl Parser {
     }
 }
 
+/// 校验 Vec 元素类型：标量 / 已定义 struct / 嵌套 Vec（禁止 self、f64）。
+fn check_vec_elem(
+    ty: &Type,
+    defs: &HashMap<String, &StructDef>,
+    pos: Position,
+) -> Result<(), ParseError> {
+    match ty {
+        Type::I32 | Type::U8 | Type::I64 | Type::Bool | Type::Str => Ok(()),
+        Type::Named(name) if defs.contains_key(name) => Ok(()),
+        Type::Vec(inner) => check_vec_elem(inner, defs, pos),
+        Type::Named(name) => Err(ParseError {
+            pos,
+            message: format!("Vec 元素类型 '{}' 未定义", name),
+        }),
+        Type::SelfType => Err(ParseError {
+            pos,
+            message: "Vec 元素不能使用 self 类型".to_owned(),
+        }),
+        Type::F64 => Err(ParseError {
+            pos,
+            message: "Vec 元素类型 f64 尚未实现".to_owned(),
+        }),
+    }
+}
+
 /// 对程序做 struct 相关的静态校验：
 /// - struct 名重复
 /// - 字段重复
@@ -860,7 +932,8 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                 pos,
                 message: format!("未知类型 '{}'（未定义的 struct）", name),
             }),
-            Type::I64 | Type::F64 => Err(ParseError {
+            Type::Vec(inner) => check_vec_elem(inner, &defs, pos),
+            Type::F64 => Err(ParseError {
                 pos,
                 message: format!("类型 '{}' 尚未实现", ty),
             }),
@@ -967,6 +1040,69 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
             visit(name, &defs, &mut state, &mut stack)?;
         }
     }
+
+    // 4. 不透明类型禁止字面量构造（Handle 只能由 attach/spawn 产生）。
+    fn walk_expr_check_opaque(expr: &Expr, defs: &HashMap<String, &StructDef>) -> Result<(), ParseError> {
+        match &expr.kind {
+            ExprKind::StructLiteral { name, fields } => {
+                if defs.get(name).map(|d| d.opaque).unwrap_or(false) {
+                    return Err(ParseError {
+                        pos: expr.pos,
+                        message: format!("类型 '{}' 为不透明类型，不能手工构造字面量", name),
+                    });
+                }
+                for (_, v) in fields {
+                    walk_expr_check_opaque(v, defs)?;
+                }
+            }
+            ExprKind::VecLiteral { items } => {
+                for v in items { walk_expr_check_opaque(v, defs)?; }
+            }
+            ExprKind::FieldAccess { object, .. } => walk_expr_check_opaque(object, defs)?,
+            ExprKind::MethodCall { object, args, .. } => {
+                walk_expr_check_opaque(object, defs)?;
+                for a in args { walk_expr_check_opaque(a, defs)?; }
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                walk_expr_check_opaque(lhs, defs)?;
+                walk_expr_check_opaque(rhs, defs)?;
+            }
+            ExprKind::Unary { operand, .. } => walk_expr_check_opaque(operand, defs)?,
+            ExprKind::Call { args, .. } => {
+                for a in args { walk_expr_check_opaque(a, defs)?; }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn walk_block_check_opaque(block: &Block, defs: &HashMap<String, &StructDef>) -> Result<(), ParseError> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(d) => walk_expr_check_opaque(&d.init, defs)?,
+                Stmt::Return { value: Some(e), .. } => walk_expr_check_opaque(e, defs)?,
+                Stmt::If { cond, then, otherwise, .. } => {
+                    walk_expr_check_opaque(cond, defs)?;
+                    walk_block_check_opaque(then, defs)?;
+                    if let Some(o) = otherwise { walk_block_check_opaque(o, defs)?; }
+                }
+                Stmt::While { cond, body, .. } => {
+                    walk_expr_check_opaque(cond, defs)?;
+                    walk_block_check_opaque(body, defs)?;
+                }
+                Stmt::Expr(e) => walk_expr_check_opaque(e, defs)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => walk_block_check_opaque(&f.body, &defs)?,
+            Item::Impl(b) => for m in &b.methods { walk_block_check_opaque(&m.body, &defs)?; },
+            Item::Var(v) => walk_expr_check_opaque(&v.init, &defs)?,
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -1029,7 +1165,12 @@ fn infer_type(
     match &expr.kind {
         ExprKind::IntLit(_) => Some(Type::I32),
         ExprKind::U8Lit(_) => Some(Type::U8),
+        ExprKind::I64Lit(_) => Some(Type::I64),
         ExprKind::StrLit(_) => Some(Type::Str),
+        ExprKind::VecLiteral { items } => {
+            let first = items.first().and_then(|e| infer_type(e, env, methods, fields))?;
+            Some(Type::Vec(Box::new(first)))
+        }
         ExprKind::BoolLit(_) => Some(Type::Bool),
         ExprKind::Var(n) => env.get(n).cloned(),
         ExprKind::StructLiteral { name, .. } => Some(Type::Named(name.clone())),
@@ -1105,6 +1246,57 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                     pos: expr.pos,
                     message: format!("无法确定方法调用 '{}' 的接收者类型", name),
                 })?;
+                // Vec 内置方法：len / get / push / set（不占 impl 机制）。
+                if let Type::Vec(_) = &receiver {
+                    let builtin = match name.as_str() {
+                        "len" => Some(("__vec_len", 0)),
+                        "get" => Some(("__vec_get", 1)),
+                        "push" => Some(("__vec_push", 1)),
+                        "set" => Some(("__vec_set", 2)),
+                        _ => None,
+                    };
+                    if let Some((callee, arity)) = builtin {
+                        if args.len() != arity {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!("Vec.{} 需要 {} 个参数，实际 {} 个", name, arity, args.len()),
+                            });
+                        }
+                        let mut all = Vec::with_capacity(args.len() + 1);
+                        all.push((**object).clone());
+                        all.append(args);
+                        expr.kind = ExprKind::Call {
+                            name: callee.to_owned(),
+                            args: all,
+                        };
+                        return Ok(());
+                    }
+                }
+                // Handle 内置方法：read / write / stat（归一化到 symbiosis 调用）。
+                if receiver == Type::Named("Handle".to_owned()) {
+                    let builtin = match name.as_str() {
+                        "read" => Some(("__handle_read", 2)),
+                        "write" => Some(("__handle_write", 2)),
+                        "stat" => Some(("__handle_stat", 0)),
+                        _ => None,
+                    };
+                    if let Some((callee, arity)) = builtin {
+                        if args.len() != arity {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!("Handle.{} 需要 {} 个参数，实际 {} 个", name, arity, args.len()),
+                            });
+                        }
+                        let mut all = Vec::with_capacity(args.len() + 1);
+                        all.push((**object).clone());
+                        all.append(args);
+                        expr.kind = ExprKind::Call {
+                            name: callee.to_owned(),
+                            args: all,
+                        };
+                        return Ok(());
+                    }
+                }
                 let ty_name = match receiver {
                     Type::Named(n) => n,
                     other => {
@@ -1167,6 +1359,11 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             }
             ExprKind::StructLiteral { fields: inits, .. } => {
                 for (_, v) in inits.iter_mut() {
+                    norm_expr(v, env, methods, fields, structs)?;
+                }
+            }
+            ExprKind::VecLiteral { items } => {
+                for v in items.iter_mut() {
                     norm_expr(v, env, methods, fields, structs)?;
                 }
             }
@@ -1239,6 +1436,31 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// 标准环境预置 struct：Process / Handle。
+fn prelude_structs() -> Vec<Item> {
+    let p = Position::default();
+    vec![
+        Item::Struct(StructDef {
+            name: "Process".to_owned(),
+            fields: vec![
+                StructField { name: "pid".to_owned(), ty: Type::I64, pos: p },
+                StructField { name: "name".to_owned(), ty: Type::Str, pos: p },
+            ],
+            pos: p,
+            opaque: false,
+        }),
+        Item::Struct(StructDef {
+            name: "Handle".to_owned(),
+            fields: vec![
+                StructField { name: "pid".to_owned(), ty: Type::I64, pos: p },
+                StructField { name: "id".to_owned(), ty: Type::I64, pos: p },
+            ],
+            pos: p,
+            opaque: true,
+        }),
+    ]
+}
+
 fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
     Some(match kind {
         TokenKind::Assign => (1, BinOp::Assign),
@@ -1269,12 +1491,13 @@ mod tests {
         let src = "let x: i32 = 42; fn add(a: i32, b: i32) -> i32 { return a + b; }";
         let tokens = Lexer::new(src).tokenize().unwrap();
         let program = Parser::new(tokens).parse_program().unwrap();
-        assert_eq!(program.items.len(), 2);
-        match &program.items[0] {
+        // 预置 Process/Handle 两个 struct，加上用户的 let 与 fn，共 4 项。
+        assert_eq!(program.items.len(), 4);
+        match &program.items[2] {
             Item::Var(v) => assert_eq!(v.name, "x"),
             other => panic!("expected Var, got {:?}", other),
         }
-        match &program.items[1] {
+        match &program.items[3] {
             Item::Fn(f) => {
                 assert_eq!(f.name, "add");
                 assert_eq!(f.params.len(), 2);

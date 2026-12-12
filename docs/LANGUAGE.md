@@ -220,7 +220,40 @@ fn main() {
   **解释器与 `-m pkg` + `injex-runtime` 行为完全一致**。
 - 原生后端（ELF/EXE）的 struct 限制同第 9 节（暂不支持，请用 `-m pkg`）。
 
-## 11. symbiosis 注入模块（阶段 4 已实现最小可行版本）
+## 11. Vec\<T\> 与 i64（v0.3）
+
+- **`i64`**：64 位整数，字面量后缀 `0i64`；整数字面量在 `i64` 上下文自动推断。
+- **`Vec<T>`**：动态数组，T 为 `i32`/`i64`/`u8`/`bool`/`string`/已定义 struct/嵌套 Vec。
+  字面量 `[a, b, ...]`。**引用语义**：赋值/传参共享同一底层数据（与 struct 的 Copy 语义不同）。
+  内置方法：`v.len() -> i32`、`v.get(i) -> T`、`v.push(x)`、`v.set(i, x)`。
+  下标越界报运行时错误。WASM 后端用 `{ptr,len,cap}` 堆描述符实现；解释器用共享数据实现。
+- 已知限制：WASM 的 `Vec.push` 不扩容（cap 固定为初始长度）；`print(i64)` 截断到低 32 位。
+
+## 12. symbiosis 注入模块（v0.3 结构化 API）
+
+预置 struct（用户无需定义）：
+
+```
+struct Process { pid: i64, name: string }
+struct Handle  { pid: i64, id: i64 }   // 不透明，禁止 Handle { ... } 字面量
+```
+
+API（全部默认拒绝，需显式 `--allow`）：
+
+| API | 签名 | 权限 |
+| --- | --- | --- |
+| `host::list()` | `() -> Vec<Process>` | `process_read` |
+| `host::attach(pid)` | `(i64) -> Handle` | `process_read` |
+| `h.stat()` | `(Handle) -> string` | `process_read` |
+| `h.read(addr, len)` | `(Handle, i64, i64) -> Vec<u8>` | `process_read` |
+| `h.write(addr, data)` | `(Handle, i64, Vec<u8>) -> void` | `inject` |
+| `host::spawn(path)` | `(string) -> Handle` | `inject` |
+| `inject::library(h, path)` | `(Handle, string) -> void` | `inject` |
+| `net::request(url)` | `(string) -> string` | `network` |
+
+旧 API（`host::list() -> string` 文本、`mem::read` 返回 hex、`mem::write`/`host::spawn` 返回 i32）已移除，无兼容层。
+
+## 13. symbiosis 注入模块（v0.2 旧 API，已废弃）
 
 > **合法用途声明**：symbiosis 模块仅面向软件调试、自动化测试、热更新与逆向学习等合法场景。所有 API 必须经过声明式权限检查，禁止用于未授权访问。
 

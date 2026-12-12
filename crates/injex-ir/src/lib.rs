@@ -19,12 +19,14 @@ pub type VarId = usize;
 pub type BlockId = usize;
 
 /// IR 值类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrType {
     /// 无返回值。
     Void,
     /// 32 位整数（对应 Injex `i32` 与 `bool` 的运行时表示）。
     I32,
+    /// 64 位整数（wasm i64；地址/句柄/长度用）。
+    I64,
     /// 8 位无符号整数（wasm/LLVM 中以 i32 承载，语义范围 0..=255）。
     U8,
     /// 布尔值。
@@ -33,6 +35,8 @@ pub enum IrType {
     Str,
     /// 结构体值（索引到 [`Module::structs`]，值本身为指向实例内存的指针）。
     Struct(usize),
+    /// 动态数组（引用语义；值为指向 `{ptr,len,cap}` 描述符的指针）。
+    Vec(Box<IrType>),
 }
 
 impl fmt::Display for IrType {
@@ -40,10 +44,12 @@ impl fmt::Display for IrType {
         match self {
             IrType::Void => write!(f, "void"),
             IrType::I32 => write!(f, "i32"),
+            IrType::I64 => write!(f, "i64"),
             IrType::U8 => write!(f, "u8"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "string"),
             IrType::Struct(id) => write!(f, "struct#{}", id),
+            IrType::Vec(inner) => write!(f, "Vec<{}>", inner),
         }
     }
 }
@@ -88,6 +94,8 @@ pub enum Operand {
     ConstI32(i64),
     /// u8 字面量。
     ConstU8(u8),
+    /// i64 字面量。
+    ConstI64(i64),
     /// 布尔字面量。
     ConstBool(bool),
     /// 字符串常量在 [`Module::strings`] 中的索引。
@@ -239,6 +247,53 @@ pub enum Instr {
         /// 拷贝字节数。
         size: u32,
     },
+    /// 构造 Vec：分配描述符 + 数据区并填充元素，结果为描述符指针。
+    VecNew {
+        /// 结果描述符指针编号。
+        id: VarId,
+        /// 元素类型。
+        elem_ty: IrType,
+        /// 元素值。
+        items: Vec<Operand>,
+    },
+    /// `v.len() -> i32`。
+    VecLen {
+        /// 结果值编号。
+        id: VarId,
+        /// Vec 描述符指针。
+        base: Operand,
+    },
+    /// `v.get(i) -> T`。
+    VecGet {
+        /// 结果值编号。
+        id: VarId,
+        /// Vec 描述符指针。
+        base: Operand,
+        /// 下标。
+        index: Operand,
+        /// 元素类型。
+        elem_ty: IrType,
+    },
+    /// `v.push(item)`（可能重新分配数据区并更新描述符）。
+    VecPush {
+        /// Vec 描述符指针。
+        base: Operand,
+        /// 待追加元素。
+        item: Operand,
+        /// 元素类型。
+        elem_ty: IrType,
+    },
+    /// `v.set(i, item)`。
+    VecSet {
+        /// Vec 描述符指针。
+        base: Operand,
+        /// 下标。
+        index: Operand,
+        /// 元素值。
+        item: Operand,
+        /// 元素类型。
+        elem_ty: IrType,
+    },
     /// 显式类型转换（不做隐式转换；仅 u8_to_i32 / i32_to_u8）。
     Cast {
         /// 结果值编号。
@@ -257,6 +312,8 @@ pub enum CastOp {
     U8ToI32,
     /// `i32 -> u8`（截断到低 8 位）。
     I32ToU8,
+    /// `i64 -> i32`（截断到低 32 位，仅用于 print）。
+    I64ToI32,
 }
 
 /// 基本块终止符。
@@ -297,6 +354,8 @@ pub struct Function {
     pub params: Vec<String>,
     /// 参数值对应的虚拟寄存器编号（供 codegen 绑定 LLVM 形参）。
     pub param_ids: Vec<VarId>,
+    /// 参数 IR 类型（顺序与 param_ids 一致，供 codegen 选择 wasm 值类型）。
+    pub param_types: Vec<IrType>,
     /// 返回类型。
     pub ret: IrType,
     /// 基本块序列，第 0 块为入口。
@@ -347,9 +406,11 @@ impl fmt::Display for LowerError {
 fn to_ir_type(ty: &AstType, structs: &[StructInfo]) -> Result<IrType, LowerError> {
     match ty {
         AstType::I32 => Ok(IrType::I32),
+        AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
+        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(to_ir_type(inner, structs)?))),
         AstType::Named(name) => structs
             .iter()
             .position(|s| s.name == *name)
@@ -363,7 +424,7 @@ fn to_ir_type(ty: &AstType, structs: &[StructInfo]) -> Result<IrType, LowerError
             pos: Position::default(),
             message: "self 类型只能出现在 impl 方法的第一个参数".to_owned(),
         }),
-        AstType::I64 | AstType::F64 => Err(LowerError {
+        AstType::F64 => Err(LowerError {
             pos: Position::default(),
             message: format!("暂不支持类型 {}", ty_name(ty)),
         }),
@@ -380,27 +441,36 @@ fn ty_name(ty: &AstType) -> String {
         AstType::Str => "string".to_owned(),
         AstType::Named(n) => n.clone(),
         AstType::SelfType => "self".to_owned(),
+        AstType::Vec(inner) => format!("Vec<{}>", ty_name(inner)),
     }
 }
 
 /// 将 AST 程序降级为 IxIR 模块。
 pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
-    // 1. 先构建 struct 注册表（字段 4 字节对齐排列；嵌套 struct 存指针，亦 4 字节）。
+    // 1. 构建 struct 注册表（i64 占 8 字节且 8 字节对齐；其余 4 字节）。
     let mut structs: Vec<StructInfo> = Vec::new();
     for item in &program.items {
         if let Item::Struct(def) = item {
             let mut fields = Vec::new();
-            for (i, f) in def.fields.iter().enumerate() {
+            let mut cursor = 0u32;
+            for f in def.fields.iter() {
+                let ty = simple_field_type(&f.ty, &structs, f.pos)?;
+                let size = if ty == IrType::I64 { 8 } else { 4 };
+                if size == 8 && !cursor.is_multiple_of(8) {
+                    cursor += 4; // 8 字节对齐
+                }
                 fields.push(StructFieldInfo {
                     name: f.name.clone(),
-                    ty: simple_field_type(&f.ty, &structs, f.pos)?,
-                    offset: (i * 4) as u32,
+                    ty,
+                    offset: cursor,
                 });
+                cursor += size;
             }
+            let size = if !cursor.is_multiple_of(8) { cursor + 4 } else { cursor };
             structs.push(StructInfo {
                 name: def.name.clone(),
                 fields,
-                size: (def.fields.len() * 4) as u32,
+                size,
             });
         }
     }
@@ -446,7 +516,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     for f in &effective {
         let mut initial_types: HashMap<VarId, IrType> = HashMap::new();
         for g in &globals {
-            initial_types.insert(g.id, g.ty);
+            initial_types.insert(g.id, g.ty.clone());
         }
         let mut lowerer = FnLowerer {
             strings: &mut strings,
@@ -507,9 +577,11 @@ fn simple_field_type(
 ) -> Result<IrType, LowerError> {
     match ty {
         AstType::I32 => Ok(IrType::I32),
+        AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
+        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(simple_field_type(inner, structs, pos)?))),
         AstType::Named(name) => structs
             .iter()
             .position(|s| s.name == *name)
@@ -522,7 +594,7 @@ fn simple_field_type(
             pos,
             message: "struct 字段不能使用 self 类型".to_owned(),
         }),
-        AstType::I64 | AstType::F64 => Err(LowerError {
+        AstType::F64 => Err(LowerError {
             pos,
             message: format!("struct 字段不支持类型 '{}'", ty_name(ty)),
         }),
@@ -533,6 +605,7 @@ fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, Lowe
     match &expr.kind {
         ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
         ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
+        ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::StrLit(s) => {
             let idx = intern(s, strings);
@@ -615,9 +688,10 @@ impl<'a> FnLowerer<'a> {
         match op {
             Operand::ConstI32(_) => IrType::I32,
             Operand::ConstU8(_) => IrType::U8,
+            Operand::ConstI64(_) => IrType::I64,
             Operand::ConstBool(_) => IrType::Bool,
             Operand::Str(_) => IrType::Str,
-            Operand::Var(id) => *self.types.get(id).unwrap_or(&IrType::I32),
+            Operand::Var(id) => self.types.get(id).cloned().unwrap_or(IrType::I32),
             Operand::Void => IrType::Void,
         }
     }
@@ -635,7 +709,7 @@ impl<'a> FnLowerer<'a> {
 
     fn load(&mut self, ptr: VarId, ty: IrType) -> Operand {
         let id = self.next_id();
-        self.types.insert(id, ty);
+        self.types.insert(id, ty.clone());
         self.emit(Instr::Load { id, ptr, ty });
         Operand::Var(id)
     }
@@ -648,12 +722,14 @@ impl<'a> FnLowerer<'a> {
 
         let mut param_ids = Vec::new();
         let mut param_names = Vec::new();
+        let mut param_types = Vec::new();
         for p in &f.params {
             let ty = to_ir_type(&p.ty, self.structs)?;
+            param_types.push(ty.clone());
             let value_id = self.next_id();
-            self.types.insert(value_id, ty);
+            self.types.insert(value_id, ty.clone());
             let ptr = self.next_id();
-            self.types.insert(ptr, ty);
+            self.types.insert(ptr, ty.clone());
             self.emit(Instr::Alloca { id: ptr, ty });
             self.emit(Instr::Store {
                 ptr,
@@ -683,6 +759,7 @@ impl<'a> FnLowerer<'a> {
             name: f.name.clone(),
             params: param_names,
             param_ids,
+            param_types,
             ret,
             blocks: std::mem::take(&mut self.blocks),
         })
@@ -700,10 +777,10 @@ impl<'a> FnLowerer<'a> {
             Stmt::Let(decl) => {
                 let ty = to_ir_type(&decl.ty, self.structs)?;
                 let init = self.lower_expr(&decl.init)?;
-                let init = self.coerce_operand(init, ty, decl.pos)?;
+                let init = self.coerce_operand(init, ty.clone(), decl.pos)?;
                 let init = self.copy_if_struct(init);
                 let ptr = self.next_id();
-                self.types.insert(ptr, ty);
+                self.types.insert(ptr, ty.clone());
                 self.emit(Instr::Alloca { id: ptr, ty });
                 self.emit(Instr::Store {
                     ptr,
@@ -790,7 +867,32 @@ impl<'a> FnLowerer<'a> {
             }),
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
+            ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
+            ExprKind::VecLiteral { items } => {
+                let mut vals = Vec::new();
+                let mut elem_ty: Option<IrType> = None;
+                for it in items {
+                    let v = self.lower_expr(it)?;
+                    let vt = self.operand_type(&v);
+                    match &elem_ty {
+                        None => elem_ty = Some(vt),
+                        Some(t) if *t == vt => {}
+                        Some(t) => {
+                            return Err(LowerError {
+                                pos: expr.pos,
+                                message: format!("Vec 元素类型不一致：{} 与 {}", t, vt),
+                            });
+                        }
+                    }
+                    vals.push(v);
+                }
+                let elem_ty = elem_ty.unwrap_or(IrType::I32); // 空 Vec 默认 I32，由上下文 coerce
+                let id = self.next_id();
+                self.types.insert(id, IrType::Vec(Box::new(elem_ty.clone())));
+                self.emit(Instr::VecNew { id, elem_ty, items: vals });
+                Ok(Operand::Var(id))
+            }
             ExprKind::StrLit(s) => {
                 let idx = intern(s, self.strings);
                 Ok(Operand::Str(idx))
@@ -835,7 +937,7 @@ impl<'a> FnLowerer<'a> {
                 for (fname, fexpr) in fields {
                     let (_, idx) = info.field(fname).unwrap();
                     let v = self.lower_expr(fexpr)?;
-                    let expected = info.fields[idx].ty;
+                    let expected = info.fields[idx].ty.clone();
                     let v = self.coerce_operand(v, expected, fexpr.pos)?;
                     values[idx] = Some(v);
                 }
@@ -873,9 +975,9 @@ impl<'a> FnLowerer<'a> {
                     pos: expr.pos,
                     message: format!("struct '{}' 无字段 '{}'", info.name, field),
                 })?;
-                let (offset, ty) = (finfo.offset, finfo.ty);
+                let (offset, ty) = (finfo.offset, finfo.ty.clone());
                 let id = self.next_id();
-                self.types.insert(id, ty);
+                self.types.insert(id, ty.clone());
                 self.emit(Instr::FieldLoad {
                     id,
                     base,
@@ -891,7 +993,7 @@ impl<'a> FnLowerer<'a> {
                     AstUnOp::Not => IrType::Bool,
                 };
                 let id = self.next_id();
-                self.types.insert(id, ty);
+                self.types.insert(id, ty.clone());
                 let op = match op {
                     AstUnOp::Neg => UnOp::Neg,
                     AstUnOp::Not => UnOp::Not,
@@ -927,7 +1029,7 @@ impl<'a> FnLowerer<'a> {
                                 pos: expr.pos,
                                 message: format!("struct '{}' 无字段 '{}'", info.name, field),
                             })?;
-                            let (offset, fty) = (finfo.offset, finfo.ty);
+                            let (offset, fty) = (finfo.offset, finfo.ty.clone());
                             let val = self.lower_expr(rhs)?;
                             let val = self.coerce_operand(val, fty, expr.pos)?;
                             self.emit(Instr::FieldStore {
@@ -950,7 +1052,7 @@ impl<'a> FnLowerer<'a> {
                 let r = self.lower_expr(rhs)?;
                 let (op, ty) = lower_binop(*op, expr.pos)?;
                 let id = self.next_id();
-                self.types.insert(id, ty);
+                self.types.insert(id, ty.clone());
                 self.emit(Instr::Bin {
                     id,
                     op,
@@ -963,6 +1065,10 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Call { name, args } => {
                 if name == "print" {
                     return self.lower_print(args, expr.pos);
+                }
+                // Vec 内置方法（parser 已归一化为 __vec_* 调用）。
+                if name.starts_with("__vec_") {
+                    return self.lower_vec_call(name, args, expr.pos);
                 }
                 // 显式转换内置函数（不做隐式转换）。
                 if name == "u8_to_i32" || name == "i32_to_u8" {
@@ -1009,14 +1115,14 @@ impl<'a> FnLowerer<'a> {
                 let mut vals = Vec::new();
                 for (arg, expected) in args.iter().zip(param_types.iter()) {
                     let v = self.lower_expr(arg)?;
-                    let v = self.coerce_operand(v, *expected, arg.pos)?;
+                    let v = self.coerce_operand(v, expected.clone(), arg.pos)?;
                     vals.push(self.copy_if_struct(v));
                 }
                 let id = if ret == IrType::Void {
                     None
                 } else {
                     let id = self.next_id();
-                    self.types.insert(id, ret);
+                    self.types.insert(id, ret.clone());
                     Some(id)
                 };
                 self.emit(Instr::Call {
@@ -1053,6 +1159,16 @@ impl<'a> FnLowerer<'a> {
                     val,
                 });
                 Operand::Var(id)
+            } else if self.operand_type(&val) == IrType::I64 {
+                // v0.3 限制：i64 打印截断到低 32 位（pid 等场景足够）。
+                let id = self.next_id();
+                self.types.insert(id, IrType::I32);
+                self.emit(Instr::Cast {
+                    id,
+                    op: CastOp::I64ToI32,
+                    val,
+                });
+                Operand::Var(id)
             } else {
                 val
             };
@@ -1084,7 +1200,55 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn slot_type(&self, slot: VarId) -> IrType {
-        *self.types.get(&slot).unwrap_or(&IrType::I32)
+        self.types.get(&slot).cloned().unwrap_or(IrType::I32)
+    }
+
+    /// Vec 内置方法降级：__vec_len / __vec_get / __vec_push / __vec_set。
+    fn lower_vec_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        pos: Position,
+    ) -> Result<Operand, LowerError> {
+        let base = self.lower_expr(&args[0])?;
+        let elem_ty = match self.operand_type(&base) {
+            IrType::Vec(inner) => *inner,
+            other => {
+                return Err(LowerError {
+                    pos,
+                    message: format!("Vec 方法需要 Vec 接收者，发现 {}", other),
+                });
+            }
+        };
+        match name {
+            "__vec_len" => {
+                let id = self.next_id();
+                self.types.insert(id, IrType::I32);
+                self.emit(Instr::VecLen { id, base });
+                Ok(Operand::Var(id))
+            }
+            "__vec_get" => {
+                let index = self.lower_expr(&args[1])?;
+                let id = self.next_id();
+                self.types.insert(id, elem_ty.clone());
+                self.emit(Instr::VecGet { id, base, index, elem_ty });
+                Ok(Operand::Var(id))
+            }
+            "__vec_push" => {
+                let item = self.lower_expr(&args[1])?;
+                let item = self.coerce_operand(item, elem_ty.clone(), pos)?;
+                self.emit(Instr::VecPush { base, item, elem_ty });
+                Ok(Operand::Void)
+            }
+            "__vec_set" => {
+                let index = self.lower_expr(&args[1])?;
+                let item = self.lower_expr(&args[2])?;
+                let item = self.coerce_operand(item, elem_ty.clone(), pos)?;
+                self.emit(Instr::VecSet { base, index, item, elem_ty });
+                Ok(Operand::Void)
+            }
+            _ => Err(LowerError { pos, message: format!("未知 Vec 方法 {}", name) }),
+        }
     }
 
     /// struct 为 Copy 语义：每次赋值/传参/返回都深拷贝实例，避免别名。
@@ -1128,6 +1292,12 @@ impl<'a> FnLowerer<'a> {
                 });
             }
         }
+        // 整数字面量按上下文推断为 i64（地址/句柄/长度场景）。
+        if expected == IrType::I64 && actual == IrType::I32 {
+            if let Operand::ConstI32(v) = val {
+                return Ok(Operand::ConstI64(v));
+            }
+        }
         Err(LowerError {
             pos,
             message: format!("类型不匹配：需要 {}，发现 {}", expected, actual),
@@ -1144,15 +1314,20 @@ impl<'a> FnLowerer<'a> {
 /// - 占位 API：`mem::write` / `inject::library` / `net::request` 无返回值
 pub fn symbiosis_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
     let sig = match name {
-        "host::list" => (vec![], IrType::Str),
-        "host::attach" => (vec![IrType::I32], IrType::I32),
-        "mem::read" => (
-            vec![IrType::I32, IrType::I32, IrType::I32],
-            IrType::Str,
+        // v0.3 结构化 symbiosis API。
+        "host::list" => (vec![], IrType::Vec(Box::new(IrType::Struct(0)))), // Process = struct#0（预置顺序）
+        "host::attach" => (vec![IrType::I64], IrType::Struct(1)),           // Handle = struct#1
+        "host::spawn" => (vec![IrType::Str], IrType::Struct(1)),
+        "__handle_read" => (
+            vec![IrType::Struct(1), IrType::I64, IrType::I64],
+            IrType::Vec(Box::new(IrType::U8)),
         ),
-        "mem::write" => (vec![IrType::I32, IrType::I32, IrType::Str], IrType::Void),
-        "inject::library" => (vec![IrType::I32, IrType::Str], IrType::Void),
-        "host::spawn" => (vec![IrType::Str], IrType::I32),
+        "__handle_write" => (
+            vec![IrType::Struct(1), IrType::I64, IrType::Vec(Box::new(IrType::U8))],
+            IrType::Void,
+        ),
+        "__handle_stat" => (vec![IrType::Struct(1)], IrType::Str),
+        "inject::library" => (vec![IrType::Struct(1), IrType::Str], IrType::Void),
         "net::request" => (vec![IrType::Str], IrType::Str),
         _ => return None,
     };

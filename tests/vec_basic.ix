@@ -1,0 +1,10 @@
+fn main() {
+    let v: Vec<i32> = [10, 20, 30];
+    print(v.len());
+    print(v.get(0));
+    print(v.get(2));
+    v.set(1, 99);
+    print(v.get(1));
+    v.push(40);
+    print(v.len());
+}

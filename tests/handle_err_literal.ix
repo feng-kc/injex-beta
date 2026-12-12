@@ -1,0 +1,4 @@
+fn main() {
+    let h: Handle = Handle { pid: 1, id: 1 };
+    print(h);
+}

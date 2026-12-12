@@ -111,6 +111,29 @@ jobs:
           echo "--- wasm ---"; echo "$wasm"
           test "$wasm" = "$expected"
 
+      - name: Vec 端到端（字面量 / len / get / set / push）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'3\n10\n30\n99\n4'
+          interp=$("$CLI" run tests/vec_basic.ix)
+          echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/vec_basic.ix -m pkg -o /tmp/vec.injx
+          wasm=$("$RT" /tmp/vec.injx)
+          echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: 不透明 Handle 字面量编译期拒绝
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          if "$CLI" run tests/handle_err_literal.ix > /tmp/h.out 2>&1; then
+            echo "预期失败却成功"; exit 1
+          fi
+          grep -q "不透明类型" /tmp/h.out
+
       - name: impl 方法端到端（关联函数 / 方法 / 互调 / 返回 self）
         run: |
           set -euo pipefail
@@ -210,17 +233,18 @@ jobs:
           grep -q "PermissionDenied" /tmp/denied-wasm.out
           grep -q "process_read" /tmp/denied-wasm.out
 
-      - name: 验收 2a：解释器 process_read=true → list/attach/read 成功
+      - name: 验收 2a：解释器 process_read=true → Vec<Process>/Handle 成功
         run: |
           set -euo pipefail
           CLI=target/debug/injex
           out=$("$CLI" run tests/sym_granted.ix --allow process-read)
           echo "$out"
-          # 输出依次：进程列表（多行）、句柄（整数行）、hex（最后一行）
+          # 输出：进程数（整数）、PID 1、stat 路径
           echo "$out" | grep -Eq '^[0-9]+$'
-          echo "$out" | tail -n 1 | grep -Eq '^[0-9a-f]{2,}$'
+          echo "$out" | grep -q '^1$'
+          echo "$out" | grep -q '/stat'
 
-      - name: 验收 2b：WASM process_read=true → list/attach/read 成功
+      - name: 验收 2b：WASM process_read=true → Vec<Process>/Handle 成功
         run: |
           set -euo pipefail
           CLI=target/debug/injex
@@ -229,9 +253,10 @@ jobs:
           out=$("$RT" /tmp/granted.injx)
           echo "$out"
           echo "$out" | grep -Eq '^[0-9]+$'
-          echo "$out" | tail -n 1 | grep -Eq '^[0-9a-f]{2,}$'
+          echo "$out" | grep -q '^1$'
+          echo "$out" | grep -q '/stat'
 
-      - name: 验收 3：解释器与 WASM 行为一致（进程列表因运行时不同，比较结构）
+      - name: 验收 3：解释器与 WASM 行为一致
         run: |
           set -euo pipefail
           CLI=target/debug/injex
@@ -239,12 +264,7 @@ jobs:
           "$CLI" run tests/sym_granted.ix --allow process-read > /tmp/interp.out
           "$CLI" build tests/sym_granted.ix -m pkg --allow process-read -o /tmp/g.injx
           "$RT" /tmp/g.injx > /tmp/wasm.out
-          # 两者都应含 PID 1 的句柄行，且最后一行是有效 hex（进程列表本身因 PID 不同不逐字节比较）
-          for f in /tmp/interp.out /tmp/wasm.out; do
-            grep -Eq '^[0-9]+$' "$f"
-            tail -n 1 "$f" | grep -Eq '^[0-9a-f]{2,}$'
-            grep -q '^1|' "$f" || grep -q '1|' "$f"  # 进程列表含 PID 1
-          done
+          diff -u /tmp/interp.out /tmp/wasm.out
 
       - name: 验收 4：注入类 API 权限检查（inject=false → PermissionDenied）
         run: |
@@ -252,7 +272,8 @@ jobs:
           CLI=target/debug/injex
           cat > /tmp/placeholder.ix <<'EOF'
           fn main() {
-              inject::library(1, "libtest.so");
+              let h: Handle = host::spawn("/nonexistent");
+              inject::library(h, "libtest.so");
           }
           EOF
           if "$CLI" run /tmp/placeholder.ix > /tmp/ph.out 2>&1; then
@@ -268,7 +289,8 @@ jobs:
           CLI=target/debug/injex
           cat > /tmp/write.ix <<'EOF'
           fn main() {
-              mem::write(1, 0, "data");
+              let h: Handle = host::attach(1i64);
+              h.write(0i64, [1u8, 2u8]);
           }
           EOF
           if "$CLI" run /tmp/write.ix > /tmp/write.out 2>&1; then

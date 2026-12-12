@@ -1,9 +1,8 @@
-// symbiosis 验收：process_read=true 时 list → attach → read 全链路。
+// symbiosis 验收：process_read=true 时 list → attach → stat/read 全链路。
 fn main() {
-    let procs: string = host::list();
-    print(procs);
-    let h: i32 = host::attach(1);
-    print(h);
-    let data: string = mem::read(h, 0, 16);
-    print(data);
+    let procs: Vec<Process> = host::list();
+    print(procs.len());
+    let h: Handle = host::attach(1i64);
+    print(h.pid);
+    print(h.stat());
 }

@@ -202,7 +202,7 @@ fn build_module<'ctx>(
 
     let mut slot_ptrs: HashMap<VarId, PointerValue<'ctx>> = HashMap::new();
     for g in &ix.globals {
-        let ty = ir_basic_type(ctx, g.ty);
+        let ty = ir_basic_type(ctx, &g.ty);
         let global = module.add_global(ty, Some(AddressSpace::default()), &g.name);
         global.set_initializer(&const_operand(ctx, &g.init));
         slot_ptrs.insert(g.id, global.as_pointer_value());
@@ -218,15 +218,16 @@ fn build_module<'ctx>(
         let fn_ty: FunctionType<'ctx> = if f.name == "main" {
             ctx.i32_type().fn_type(&param_types, false)
         } else {
-            match f.ret {
+            match &f.ret {
                 IrType::Void => ctx.void_type().fn_type(&param_types, false),
                 IrType::I32 | IrType::U8 => ctx.i32_type().fn_type(&param_types, false),
+                IrType::I64 => ctx.i64_type().fn_type(&param_types, false),
                 IrType::Bool => ctx.bool_type().fn_type(&param_types, false),
                 IrType::Str => ctx.ptr_type(AddressSpace::default()).fn_type(&param_types, false),
-                IrType::Struct(_) => {
+                IrType::Struct(_) | IrType::Vec(_) => {
                     return Err(CodegenError {
                         message: format!(
-                            "原生后端暂不支持 struct 返回值（函数 '{}'）；请使用 -m pkg",
+                            "原生后端暂不支持该返回类型（函数 '{}'）；请使用 -m pkg",
                             f.name
                         ),
                     });
@@ -272,7 +273,7 @@ fn build_module<'ctx>(
                 message: format!("函数 {} 的基本块 {} 缺少终止符", f.name, b.id),
             })?;
             lower_terminator(
-                ctx, &builder, term, &block_map, &values, &string_ptrs, f.ret, &f.name,
+                ctx, &builder, term, &block_map, &values, &string_ptrs, &f.ret, &f.name,
             )?;
         }
     }
@@ -294,7 +295,7 @@ fn lower_instr<'ctx>(
     match instr {
         Instr::Alloca { id, ty } => {
             let ptr = builder
-                .build_alloca(ir_basic_type(ctx, *ty), &format!("v{}", id))
+                .build_alloca(ir_basic_type(ctx, ty), &format!("v{}", id))
                 .map_err(builder_err)?;
             slot_ptrs.insert(*id, ptr);
         }
@@ -303,7 +304,7 @@ fn lower_instr<'ctx>(
                 .get(ptr)
                 .ok_or_else(|| CodegenError { message: format!("加载未定义的槽位 v{}", ptr) })?;
             let val = builder
-                .build_load(ir_basic_type(ctx, *ty), ptr_val, &format!("v{}", id))
+                .build_load(ir_basic_type(ctx, ty), ptr_val, &format!("v{}", id))
                 .map_err(builder_err)?;
             values.insert(*id, val);
         }
@@ -315,11 +316,11 @@ fn lower_instr<'ctx>(
             builder.build_store(ptr_val, value).map_err(builder_err)?;
         }
         Instr::Bin { id, op, lhs, rhs, ty } => {
-            let result = lower_bin(ctx, builder, *op, lhs, rhs, *ty, values, string_ptrs)?;
+            let result = lower_bin(ctx, builder, *op, lhs, rhs, ty.clone(), values, string_ptrs)?;
             values.insert(*id, result);
         }
         Instr::Unary { id, op, val, ty } => {
-            let result = lower_unary(ctx, builder, *op, val, *ty, values, string_ptrs)?;
+            let result = lower_unary(ctx, builder, *op, val, ty.clone(), values, string_ptrs)?;
             values.insert(*id, result);
         }
         Instr::Call { id, callee, args, ty } => {
@@ -350,9 +351,14 @@ fn lower_instr<'ctx>(
         Instr::StructNew { .. }
         | Instr::FieldLoad { .. }
         | Instr::FieldStore { .. }
-        | Instr::StructCopy { .. } => {
+        | Instr::StructCopy { .. }
+        | Instr::VecNew { .. }
+        | Instr::VecLen { .. }
+        | Instr::VecGet { .. }
+        | Instr::VecPush { .. }
+        | Instr::VecSet { .. } => {
             return Err(CodegenError {
-                message: "原生后端（ELF/EXE）暂不支持 struct；请使用 `injex build -m pkg`（WASM 后端）".to_owned(),
+                message: "原生后端（ELF/EXE）暂不支持 struct/Vec；请使用 `injex build -m pkg`（WASM 后端）".to_owned(),
             });
         }
         Instr::Cast { id, op, val } => {
@@ -364,6 +370,11 @@ fn lower_instr<'ctx>(
                     let mask = ctx.i32_type().const_int(255, false);
                     builder
                         .build_and(v, mask, "u8_trunc")
+                        .map_err(builder_err)?
+                }
+                injex_ir::CastOp::I64ToI32 => {
+                    builder
+                        .build_int_truncate(v, ctx.i32_type(), "i64_trunc")
                         .map_err(builder_err)?
                 }
             };
@@ -446,6 +457,7 @@ fn lower_operand<'ctx>(
     match op {
         Operand::ConstI32(v) => Ok(ctx.i32_type().const_int(*v as u64, true).into()),
         Operand::ConstU8(v) => Ok(ctx.i32_type().const_int(u64::from(*v), false).into()),
+        Operand::ConstI64(v) => Ok(ctx.i64_type().const_int(*v as u64, true).into()),
         Operand::ConstBool(v) => Ok(ctx.bool_type().const_int(u64::from(*v), false).into()),
         Operand::Str(idx) => {
             let ptr = *string_ptrs
@@ -469,7 +481,7 @@ fn lower_terminator<'ctx>(
     block_map: &HashMap<BlockId, BasicBlock<'ctx>>,
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
-    fn_ret: IrType,
+    fn_ret: &IrType,
     fn_name: &str,
 ) -> Result<(), CodegenError> {
     match term {
@@ -479,7 +491,7 @@ fn lower_terminator<'ctx>(
                 builder.build_return(Some(&zero)).map_err(builder_err)?;
                 return Ok(());
             }
-            if fn_ret == IrType::Void {
+            if *fn_ret == IrType::Void {
                 builder.build_return(None).map_err(builder_err)?;
                 return Ok(());
             }
@@ -608,12 +620,14 @@ fn define_print_helpers<'ctx>(
     Ok(())
 }
 
-fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: IrType) -> BasicTypeEnum<'ctx> {
+fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicTypeEnum<'ctx> {
     match ty {
         IrType::Void | IrType::I32 | IrType::U8 => ctx.i32_type().into(),
+        IrType::I64 => ctx.i64_type().into(),
         IrType::Bool => ctx.bool_type().into(),
         IrType::Str => ctx.ptr_type(AddressSpace::default()).into(),
-        IrType::Struct(_) => ctx.i32_type().into(), // 不可达：struct 会在 lower_instr 前报错
+        // 不可达：struct/Vec 会在 lower_instr 前报错。
+        IrType::Struct(_) | IrType::Vec(_) => ctx.i32_type().into(),
     }
 }
 
@@ -621,6 +635,7 @@ fn const_operand<'ctx>(ctx: &'ctx Context, op: &Operand) -> BasicValueEnum<'ctx>
     match op {
         Operand::ConstI32(v) => ctx.i32_type().const_int(*v as u64, true).into(),
         Operand::ConstU8(v) => ctx.i32_type().const_int(u64::from(*v), false).into(),
+        Operand::ConstI64(v) => ctx.i64_type().const_int(*v as u64, true).into(),
         Operand::ConstBool(v) => ctx.bool_type().const_int(u64::from(*v), false).into(),
         Operand::Str(_) => ctx.ptr_type(AddressSpace::default()).const_null().into(),
         Operand::Var(_) | Operand::Void => ctx.i32_type().const_zero().into(),

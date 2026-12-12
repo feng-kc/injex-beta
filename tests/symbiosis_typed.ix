@@ -1,0 +1,16 @@
+// v0.3 结构化 symbiosis 验收（解释器路径）
+// injex run tests/symbiosis_typed.ix --allow process-read
+
+fn main() {
+    let procs: Vec<Process> = host::list();
+    let n: i32 = procs.len();
+    print("processes:");
+    print(n);
+    if n > 0 {
+        let p: Process = procs.get(0);
+        print(p.pid);
+    }
+
+    let h: Handle = host::attach(1);
+    print(h.pid);
+}

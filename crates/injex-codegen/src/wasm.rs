@@ -23,19 +23,29 @@ use injex_ir::{
 use crate::CodegenError;
 
 const FD_WRITE_INDEX: u32 = 0;
-const MEMORY_PAGES: u64 = 2;
+const MEMORY_PAGES: u64 = 4;
 
 // symbiosis host function import 索引（紧跟 fd_write 之后）。
 const SYMBIOSIS_MODULE: &str = "symbiosis";
+// symbiosis host function import 索引（与 import 段顺序一致）。
 const HOST_LIST_INDEX: u32 = 1;
 const HOST_ATTACH_INDEX: u32 = 2;
-const MEM_READ_INDEX: u32 = 3;
-const MEM_WRITE_INDEX: u32 = 4;
-const INJECT_LIBRARY_INDEX: u32 = 5;
-const NET_REQUEST_INDEX: u32 = 6;
-const HOST_SPAWN_INDEX: u32 = 7;
-/// Injex 函数的起始索引 = import 数量（1 个 WASI + 7 个 symbiosis）。
-const INJEX_FUNC_BASE: u32 = 8;
+const HOST_SPAWN_INDEX: u32 = 3;
+const HANDLE_READ_INDEX: u32 = 4;
+const HANDLE_WRITE_INDEX: u32 = 5;
+const HANDLE_STAT_INDEX: u32 = 6;
+const INJECT_LIBRARY_INDEX: u32 = 7;
+const NET_REQUEST_INDEX: u32 = 8;
+
+// host 结构化结果区（固定地址，host 写入 / wasm 读取）。
+/// host_list 结果：Vec 描述符 {ptr,len,cap} + Process 数据 + name 槽。
+const HOST_LIST_VEC: i32 = 180000;
+/// host_attach/spawn 结果：Handle 结构 {pid:i64, id:i64} 的 wasm 地址（也是描述符指针）。
+const HOST_HANDLE_SLOT: i32 = 195000;
+/// handle_read 结果：Vec<u8> 描述符（数据区地址由 runtime 写入描述符）。
+const HOST_READ_VEC: i32 = 196000;
+/// Injex 函数的起始索引 = import 数量（1 个 WASI + 8 个 symbiosis）。
+const INJEX_FUNC_BASE: u32 = 9;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
 const STR_BASE: i32 = 0;
@@ -51,6 +61,14 @@ const HOST_STR_SLOT: i32 = 40960;
 const STRUCT_SP_ADDR: i32 = 65536;
 const STRUCT_BASE: i32 = 65540;
 const STRUCT_END: i32 = 131072;
+/// Vec 堆区：SP 槽 + 堆。放在 struct 区之后（需扩展内存页数）。
+const VEC_SP_ADDR: i32 = 131072;
+const VEC_BASE: i32 = 131076;
+const VEC_END: i32 = 262144;
+
+fn ir_val_type(ty: &IrType) -> ValType {
+    if *ty == IrType::I64 { ValType::I64 } else { ValType::I32 }
+}
 
 fn memarg(align: u32, offset: u64) -> MemArg {
     MemArg {
@@ -74,12 +92,28 @@ fn returns_i32(f: &IxFunction) -> bool {
 pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     let mut module = WasmModule::new();
 
-    // 类型段：type 0 为 WASI fd_write，type 1 为 symbiosis host 函数，其余为 Injex 函数。
+    // 类型段：
+    //   type 0 = fd_write；type 1 = 旧统一 (i32,i32,i32,i32)->i32；
+    //   type 2 = host_list(result_slot:i32)->i32；
+    //   type 3 = host_attach(pid:i64, result_slot:i32)->i32；
+    //   type 4 = host_spawn(path:i32, result_slot:i32)->i32；
+    //   type 5 = handle_read/write(handle:i32, addr:i64, len:i64, slot:i32)->i32；
+    //   type 6 = handle_stat/inject(handle:i32, slot:i32, _:i32, _:i32)->i32。
     let mut types = TypeSection::new();
-    types.ty().function([ValType::I32; 4], [ValType::I32]); // fd_write
-    types.ty().function([ValType::I32; 4], [ValType::I32]); // symbiosis 统一签名
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // 0 fd_write
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // 1 统一旧签名
+    types.ty().function([ValType::I32], [ValType::I32]); // 2 host_list
+    types.ty().function([ValType::I64, ValType::I32], [ValType::I32]); // 3 host_attach
+    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // 4 host_spawn
+    types.ty().function([ValType::I32, ValType::I64, ValType::I64, ValType::I32], [ValType::I32]); // 5 read/write
+    types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]); // 6 stat/inject
+    let injex_type_base = 7;
     for f in &ix.functions {
-        let params = vec![ValType::I32; f.params.len()];
+        let params: Vec<ValType> = f
+            .param_types
+            .iter()
+            .map(|ty| if *ty == IrType::I64 { ValType::I64 } else { ValType::I32 })
+            .collect();
         let results: Vec<ValType> = if returns_i32(f) {
             vec![ValType::I32]
         } else {
@@ -91,23 +125,20 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
 
     let mut imports = ImportSection::new();
     imports.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(0));
-    for name in [
-        "host_list",
-        "host_attach",
-        "mem_read",
-        "mem_write",
-        "inject_library",
-        "net_request",
-        "host_spawn",
-    ] {
-        imports.import(SYMBIOSIS_MODULE, name, EntityType::Function(1));
-    }
+    imports.import(SYMBIOSIS_MODULE, "host_list", EntityType::Function(2));
+    imports.import(SYMBIOSIS_MODULE, "host_attach", EntityType::Function(3));
+    imports.import(SYMBIOSIS_MODULE, "host_spawn", EntityType::Function(4));
+    imports.import(SYMBIOSIS_MODULE, "handle_read", EntityType::Function(5));
+    imports.import(SYMBIOSIS_MODULE, "handle_write", EntityType::Function(5));
+    imports.import(SYMBIOSIS_MODULE, "handle_stat", EntityType::Function(6));
+    imports.import(SYMBIOSIS_MODULE, "inject_library", EntityType::Function(6));
+    imports.import(SYMBIOSIS_MODULE, "net_request", EntityType::Function(1));
     module.section(&imports);
 
     let mut func_section = FunctionSection::new();
     for i in 0..ix.functions.len() {
-        // Injex 函数类型索引 = 2 + 函数序号（前面有 fd_write + symbiosis 两个类型）。
-        func_section.function(2 + i as u32);
+        // Injex 函数类型索引 = 7 + 函数序号（0..6 为 host 类型）。
+        func_section.function(injex_type_base + i as u32);
     }
     module.section(&func_section);
 
@@ -141,6 +172,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     let mut data = DataSection::new();
     // struct bump 分配器 SP 初值 = STRUCT_BASE（小端 i32）。
     data.active(0, &ConstExpr::i32_const(STRUCT_SP_ADDR), STRUCT_BASE.to_le_bytes());
+    // Vec bump 分配器 SP 初值 = VEC_BASE。
+    data.active(0, &ConstExpr::i32_const(VEC_SP_ADDR), VEC_BASE.to_le_bytes());
     for (idx, s) in ix.strings.iter().enumerate() {
         let base = STR_BASE + (idx as i32) * STR_SLOT;
         let mut bytes = vec![0u8; STR_SLOT as usize];
@@ -178,6 +211,8 @@ struct LocalMap {
     tmp_struct: u32,
     /// struct 分配器内部临时（old_sp）。
     tmp_alloc: u32,
+    /// Vec 操作临时（元素指针 / 下标）。
+    tmp_vec: u32,
 }
 
 impl LocalMap {
@@ -200,7 +235,9 @@ impl LocalMap {
         next += 1;
         let tmp_alloc = next;
         next += 1;
-        decls.push((8, ValType::I32));
+        let tmp_vec = next;
+        next += 1;
+        decls.push((9, ValType::I32));
         Self {
             regs: HashMap::new(),
             decls,
@@ -213,13 +250,18 @@ impl LocalMap {
             tmp_len,
             tmp_struct,
             tmp_alloc,
+            tmp_vec,
         }
     }
 
     fn register(&mut self, id: VarId) {
+        self.register_typed(id, ValType::I32);
+    }
+
+    fn register_typed(&mut self, id: VarId, ty: ValType) {
         let idx = self.next;
         self.next += 1;
-        self.decls.push((1, ValType::I32));
+        self.decls.push((1, ty));
         self.regs.insert(id, idx);
     }
 
@@ -246,21 +288,26 @@ fn encode_function(
     }
     for b in &f.blocks {
         for instr in &b.instrs {
-            let id = match instr {
-                Instr::Alloca { id, .. }
-                | Instr::Load { id, .. }
-                | Instr::Bin { id, .. }
-                | Instr::Unary { id, .. }
-                | Instr::StructNew { id, .. }
-                | Instr::FieldLoad { id, .. }
+            let result: Option<(VarId, ValType)> = match instr {
+                Instr::Alloca { id, ty, .. } | Instr::Load { id, ty, .. } => {
+                    Some((*id, ir_val_type(ty)))
+                }
+                Instr::Bin { id, ty, .. } | Instr::Unary { id, ty, .. } => {
+                    Some((*id, ir_val_type(ty)))
+                }
+                Instr::FieldLoad { id, ty, .. } => Some((*id, ir_val_type(ty))),
+                Instr::VecGet { id, elem_ty, .. } => Some((*id, ir_val_type(elem_ty))),
+                Instr::Call { id: Some(id), ty, .. } => Some((*id, ir_val_type(ty))),
+                Instr::StructNew { id, .. }
                 | Instr::StructCopy { id, .. }
-                | Instr::Cast { id, .. } => Some(*id),
-                Instr::Call { id: Some(id), .. } => Some(*id),
+                | Instr::Cast { id, .. }
+                | Instr::VecNew { id, .. }
+                | Instr::VecLen { id, .. } => Some((*id, ValType::I32)),
                 _ => None,
             };
-            if let Some(id) = id {
+            if let Some((id, vt)) = result {
                 if !locals.regs.contains_key(&id) {
-                    locals.register(id);
+                    locals.register_typed(id, vt);
                 }
             }
         }
@@ -406,6 +453,35 @@ fn emit_struct_alloc(size: i32, locals: &LocalMap, sink: &mut InstructionSink<'_
     sink.local_get(locals.tmp_alloc);
 }
 
+/// Vec 堆分配：从 VEC_SP 分配 size 字节，结果指针留在栈上。
+fn emit_vec_alloc(size: i32, locals: &LocalMap, sink: &mut InstructionSink<'_>) {
+    sink.i32_const(VEC_SP_ADDR);
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_alloc);
+    sink.local_get(locals.tmp_alloc);
+    sink.i32_const(size);
+    sink.i32_add();
+    sink.i32_const(VEC_END);
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    sink.unreachable();
+    sink.end();
+    sink.i32_const(VEC_SP_ADDR);
+    sink.local_get(locals.tmp_alloc);
+    sink.i32_const(size);
+    sink.i32_add();
+    sink.i32_store(memarg(2, 0));
+    sink.local_get(locals.tmp_alloc);
+}
+
+/// 元素字节大小：所有元素在 wasm 中以 4 字节槽承载（i64 用 8 字节）。
+fn elem_size(elem: &IrType) -> i32 {
+    match elem {
+        IrType::I64 => 8,
+        _ => 4,
+    }
+}
+
 fn br_target(term: &Option<Terminator>) -> Option<BlockId> {
     match term {
         Some(Terminator::Br(t)) => Some(*t),
@@ -424,6 +500,9 @@ fn lower_operand(
         }
         Operand::ConstU8(v) => {
             sink.i32_const(*v as i32);
+        }
+        Operand::ConstI64(v) => {
+            sink.i64_const(*v);
         }
         Operand::ConstBool(v) => {
             sink.i32_const(if *v { 1 } else { 0 });
@@ -558,17 +637,22 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::FieldLoad {
-            id, base, offset, ..
+            id, base, offset, ty,
         } => {
             lower_operand(base, locals, sink)?;
-            sink.i32_load(memarg(2, *offset as u64));
+            if *ty == IrType::I64 {
+                sink.i64_load(memarg(3, *offset as u64));
+            } else {
+                sink.i32_load(memarg(2, *offset as u64));
+            }
             sink.local_set(locals.get(*id)?);
         }
         Instr::FieldStore {
-            base, offset, val, ..
+            base, offset, val,
         } => {
             lower_operand(base, locals, sink)?;
             lower_operand(val, locals, sink)?;
+            // 注意：i64 字段写入由 StructNew 处理；此处仅用于标量赋值场景。
             sink.i32_store(memarg(2, *offset as u64));
         }
         Instr::StructCopy { id, src, size } => {
@@ -584,6 +668,106 @@ fn encode_instr(
             sink.local_get(locals.tmp_val);
             sink.local_set(locals.get(*id)?);
         }
+        Instr::VecNew { id, elem_ty, items } => {
+            let esz = elem_size(elem_ty);
+            // 分配描述符 12 字节 {data_ptr, len, cap}，用 tmp_struct 持有。
+            emit_vec_alloc(12, locals, sink);
+            sink.local_set(locals.tmp_struct);
+            // 分配数据区。
+            let data_bytes = (items.len() as i32) * esz;
+            emit_vec_alloc(data_bytes, locals, sink);
+            sink.local_set(locals.tmp_vec);
+            // descriptor.data_ptr = data_ptr
+            sink.local_get(locals.tmp_struct);
+            sink.local_get(locals.tmp_vec);
+            sink.i32_store(memarg(2, 0));
+            // descriptor.len = items.len()
+            sink.local_get(locals.tmp_struct);
+            sink.i32_const(items.len() as i32);
+            sink.i32_store(memarg(2, 4));
+            // descriptor.cap = items.len()
+            sink.local_get(locals.tmp_struct);
+            sink.i32_const(items.len() as i32);
+            sink.i32_store(memarg(2, 8));
+            // 写入元素。
+            for (i, val) in items.iter().enumerate() {
+                let offset = (i as i32) * esz;
+                sink.local_get(locals.tmp_vec);
+                lower_operand(val, locals, sink)?;
+                if esz == 8 {
+                    sink.i64_store(memarg(3, offset as u64));
+                } else {
+                    sink.i32_store(memarg(2, offset as u64));
+                }
+            }
+            sink.local_get(locals.tmp_struct);
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::VecLen { id, base } => {
+            lower_operand(base, locals, sink)?;
+            sink.i32_load(memarg(2, 4));
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::VecGet { id, base, index, elem_ty } => {
+            // data_ptr = descriptor.ptr
+            lower_operand(base, locals, sink)?;
+            sink.i32_load(memarg(2, 0));
+            // + index * esz
+            lower_operand(index, locals, sink)?;
+            sink.i32_const(elem_size(elem_ty));
+            sink.i32_mul();
+            sink.i32_add();
+            let esz = elem_size(elem_ty);
+            if esz == 8 {
+                sink.i64_load(memarg(3, 0));
+            } else {
+                sink.i32_load(memarg(2, 0));
+            }
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::VecPush { base, item, elem_ty } => {
+            // 仅支持 cap 足够时原地 push；扩容需要更新描述符 ptr（此处 cap 由 VecNew 固定为初始长度，
+            // 故 push 前需预留容量：vecx 阶段再完善）。当前实现：写入 len 位置并自增（要求 len < cap）。
+            let esz = elem_size(elem_ty);
+            lower_operand(base, locals, sink)?;
+            sink.local_set(locals.tmp_struct); // descriptor
+            // ptr = load(descriptor+0); addr = ptr + len*esz
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 0));
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 4));
+            sink.i32_const(esz);
+            sink.i32_mul();
+            sink.i32_add();
+            lower_operand(item, locals, sink)?;
+            if esz == 8 {
+                sink.i64_store(memarg(3, 0));
+            } else {
+                sink.i32_store(memarg(2, 0));
+            }
+            // len += 1
+            sink.local_get(locals.tmp_struct);
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 4));
+            sink.i32_const(1);
+            sink.i32_add();
+            sink.i32_store(memarg(2, 4));
+        }
+        Instr::VecSet { base, index, item, elem_ty } => {
+            let esz = elem_size(elem_ty);
+            lower_operand(base, locals, sink)?;
+            sink.i32_load(memarg(2, 0));
+            lower_operand(index, locals, sink)?;
+            sink.i32_const(esz);
+            sink.i32_mul();
+            sink.i32_add();
+            lower_operand(item, locals, sink)?;
+            if esz == 8 {
+                sink.i64_store(memarg(3, 0));
+            } else {
+                sink.i32_store(memarg(2, 0));
+            }
+        }
         Instr::Cast { id, op, val } => {
             lower_operand(val, locals, sink)?;
             match op {
@@ -594,6 +778,9 @@ fn encode_instr(
                     sink.i32_const(255);
                     sink.i32_and();
                 }
+                injex_ir::CastOp::I64ToI32 => {
+                    sink.i32_wrap_i64();
+                }
             }
             sink.local_set(locals.get(*id)?);
         }
@@ -601,12 +788,8 @@ fn encode_instr(
     Ok(())
 }
 
-/// symbiosis host 调用。host ABI 统一为 (a, b, c, d) → i32；
-/// 字符串结果由 host 写入 HOST_STR_SLOT（布局同静态字符串槽）并返回该地址。
-/// - `host_list(slot, cap, _, _) -> slot_ptr`
-/// - `host_attach(pid, _, _, _) -> handle`
-/// - `mem_read(handle, addr, len, slot) -> slot_ptr`
-/// - 占位 API 参数忽略，返回 0
+/// symbiosis host 调用（v0.3 结构化 ABI）。
+/// 结果由 host 直接写入固定的结构化槽，codegen 将槽地址作为返回值（Vec/Handle/Str 指针）。
 fn encode_symbiosis_call(
     callee: &str,
     args: &[Operand],
@@ -614,41 +797,65 @@ fn encode_symbiosis_call(
     locals: &LocalMap,
     sink: &mut InstructionSink<'_>,
 ) -> Result<(), CodegenError> {
-    let func_index: u32 = match callee {
-        "host::list" => HOST_LIST_INDEX,
-        "host::attach" => HOST_ATTACH_INDEX,
-        "mem::read" => MEM_READ_INDEX,
-        "mem::write" => MEM_WRITE_INDEX,
-        "inject::library" => INJECT_LIBRARY_INDEX,
-        "net::request" => NET_REQUEST_INDEX,
-        "host::spawn" => HOST_SPAWN_INDEX,
+    match callee {
+        "host::list" => {
+            // host_list(result_slot) -> count；结果 Vec 描述符已由 host 写入 HOST_LIST_VEC。
+            sink.i32_const(HOST_LIST_VEC);
+            sink.call(HOST_LIST_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_LIST_VEC); sink.local_set(locals.get(*id)?); }
+        }
+        "host::attach" => {
+            // handle = Handle 结构值（Struct 指针）；取 id 字段 (offset 8) 作为 pid 传 host。
+            lower_operand(&args[0], locals, sink)?; // pid i64（已在栈）
+            sink.i32_const(HOST_HANDLE_SLOT);
+            sink.call(HOST_ATTACH_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_HANDLE_SLOT); sink.local_set(locals.get(*id)?); }
+        }
+        "host::spawn" => {
+            lower_operand(&args[0], locals, sink)?; // path 槽 ptr
+            sink.i32_const(HOST_HANDLE_SLOT);
+            sink.call(HOST_SPAWN_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_HANDLE_SLOT); sink.local_set(locals.get(*id)?); }
+        }
+        "__handle_stat" => {
+            lower_operand(&args[0], locals, sink)?; // handle 结构 ptr
+            sink.i32_const(HOST_STR_SLOT);
+            sink.i32_const(STR_LEN_OFFSET);
+            sink.i32_const(0);
+            sink.call(HANDLE_STAT_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_STR_SLOT); sink.local_set(locals.get(*id)?); }
+        }
+        "__handle_read" => {
+            lower_operand(&args[0], locals, sink)?; // handle ptr
+            lower_operand(&args[1], locals, sink)?; // addr i64
+            lower_operand(&args[2], locals, sink)?; // len i64
+            sink.i32_const(HOST_READ_VEC);
+            sink.call(HANDLE_READ_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_READ_VEC); sink.local_set(locals.get(*id)?); }
+        }
+        "__handle_write" | "inject::library" => {
+            lower_operand(&args[0], locals, sink)?;
+            lower_operand(&args[1], locals, sink)?;
+            sink.i32_const(0);
+            sink.i32_const(0);
+            sink.call(if callee == "__handle_write" { HANDLE_WRITE_INDEX } else { INJECT_LIBRARY_INDEX });
+            sink.drop();
+        }
+        "net::request" => {
+            lower_operand(&args[0], locals, sink)?;
+            sink.i32_const(HOST_STR_SLOT);
+            sink.i32_const(STR_LEN_OFFSET);
+            sink.i32_const(0);
+            sink.call(NET_REQUEST_INDEX);
+            sink.drop();
+            if let Some(id) = id { sink.i32_const(HOST_STR_SLOT); sink.local_set(locals.get(*id)?); }
+        }
         _ => return Err(err(format!("未知的 symbiosis API {}", callee))),
-    };
-
-    // 压入恰好 4 个 i32 参数：先实际参数，再补字符串槽地址/容量，最后补 0。
-    let mut pushed = 0usize;
-    for a in args.iter().take(4) {
-        lower_operand(a, locals, sink)?;
-        pushed += 1;
-    }
-    // 字符串返回类 API 需要额外传入结果槽与容量。
-    if (callee == "host::list" || callee == "net::request") && pushed < 2 {
-        sink.i32_const(HOST_STR_SLOT);
-        pushed += 1;
-        sink.i32_const(STR_LEN_OFFSET);
-        pushed += 1;
-    } else if callee == "mem::read" && pushed < 4 {
-        sink.i32_const(HOST_STR_SLOT);
-        pushed += 1;
-    }
-    while pushed < 4 {
-        sink.i32_const(0);
-        pushed += 1;
-    }
-    sink.call(func_index);
-    if let Some(id) = id {
-        // host 返回的值（句柄或字符串指针）存入结果 local。
-        sink.local_set(locals.get(*id)?);
     }
     Ok(())
 }

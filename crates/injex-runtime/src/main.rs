@@ -261,110 +261,173 @@ fn get_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, wasmtime::Er
         .ok_or_else(|| host_err("wasm 模块未导出 memory"))
 }
 
-/// 注册 symbiosis host 函数。所有权限错误经 wasmtime::Error 转为 wasm trap，
-/// 不使用 panic。
+// host 结构化结果槽地址（与 codegen 一致）。
+const HOST_LIST_VEC: i32 = 180000;
+const HOST_LIST_DATA: i32 = 180016;
+const HOST_LIST_NAMES: i32 = 185000;
+#[allow(dead_code)]
+const HOST_HANDLE_SLOT: i32 = 195000;
+const HOST_READ_VEC: i32 = 196000;
+const HOST_READ_DATA: i32 = 196016;
+
+/// 注册 symbiosis host 函数（v0.3 结构化 ABI）。
 fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
-    // host_list(slot, cap, _, _) -> slot_ptr
+    // host_list(vec_desc_ptr) -> count；写 Vec<Process> 描述符 + Process 实例 + name 槽。
     linker.func_wrap(
-        "symbiosis",
-        "host_list",
-        |mut caller: Caller<'_, HostState>, slot: i32, cap: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+        "symbiosis", "host_list",
+        |mut caller: Caller<'_, HostState>, _slot: i32| -> wasmtime::Result<i32> {
             let procs: Vec<ProcessInfo> = {
                 let ctx = lock_ctx(&caller)?;
                 host_list(&ctx).map_err(wtrap)?
             };
-            let text = procs.iter().map(ProcessInfo::to_line).collect::<Vec<_>>().join("\n");
+            let count = procs.len() as i32;
+            let memory = get_memory(&mut caller)?;
+            {
+                let data = memory.data_mut(&mut caller);
+                // Vec 描述符：ptr=HOST_LIST_DATA, len=count, cap=count。
+                data[HOST_LIST_VEC as usize..HOST_LIST_VEC as usize + 4].copy_from_slice(&(HOST_LIST_DATA as u32).to_le_bytes());
+                data[HOST_LIST_VEC as usize + 4..HOST_LIST_VEC as usize + 8].copy_from_slice(&(count as u32).to_le_bytes());
+                data[HOST_LIST_VEC as usize + 8..HOST_LIST_VEC as usize + 12].copy_from_slice(&(count as u32).to_le_bytes());
+                for (i, p) in procs.iter().enumerate() {
+                    // Process 实例：12 字节 {pid:i64, name_ptr:i32}。
+                    let base = HOST_LIST_DATA as usize + i * 12;
+                    data[base..base + 8].copy_from_slice(&(p.pid as i64).to_le_bytes());
+                    let name_ptr = HOST_LIST_NAMES as usize + i * 128;
+                    data[base + 8..base + 12].copy_from_slice(&(name_ptr as u32).to_le_bytes());
+                    // name 字符串槽：128 字节（内容 + 长度@124）。
+                    let nb = name_ptr;
+                    let bytes = p.name.as_bytes();
+                    let len = bytes.len().min(124);
+                    data[nb..nb + len].copy_from_slice(&bytes[..len]);
+                    data[nb + 124..nb + 128].copy_from_slice(&(len as u32).to_le_bytes());
+                }
+            }
+            Ok(count)
+        },
+    )?;
+
+    // host_attach(pid:i64, slot) -> 0；写 Handle {pid:i64,id:i64} 到 slot。
+    linker.func_wrap(
+        "symbiosis", "host_attach",
+        |mut caller: Caller<'_, HostState>, pid: i64, slot: i32| -> wasmtime::Result<i32> {
+            let h = {
+                let mut ctx = lock_ctx(&caller)?;
+                host_attach(&mut ctx, pid as u32).map_err(wtrap)?
+            };
+            let base = slot as usize;
+            let memory = get_memory(&mut caller)?;
+            let data = memory.data_mut(&mut caller);
+            data[base..base + 8].copy_from_slice(&h.pid.to_le_bytes());
+            data[base + 8..base + 16].copy_from_slice(&h.id.to_le_bytes());
+            Ok(h.id as i32)
+        },
+    )?;
+
+    // host_spawn(path_slot, result_slot) -> 0。
+    linker.func_wrap(
+        "symbiosis", "host_spawn",
+        |mut caller: Caller<'_, HostState>, path_slot: i32, slot: i32| -> wasmtime::Result<i32> {
+            let path = { let memory = get_memory(&mut caller)?; read_string_slot(&caller, &memory, path_slot)? };
+            let h = {
+                let mut ctx = lock_ctx(&caller)?;
+                host_spawn(&mut ctx, &path).map_err(wtrap)?
+            };
+            let memory = get_memory(&mut caller)?;
+            let base = slot as usize;
+            let data = memory.data_mut(&mut caller);
+            data[base..base + 8].copy_from_slice(&h.pid.to_le_bytes());
+            data[base + 8..base + 16].copy_from_slice(&h.id.to_le_bytes());
+            Ok(h.id as i32)
+        },
+    )?;
+
+    // handle_stat(handle_ptr, result_slot, cap, _) -> slot_ptr
+    linker.func_wrap(
+        "symbiosis", "handle_stat",
+        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
+            let id = {
+                let memory = get_memory(&mut caller)?;
+                let data = memory.data(&caller);
+                i64::from_le_bytes(data[handle as usize + 8..handle as usize + 16].try_into().unwrap()) as i32
+            };
+            let text = {
+                let ctx = lock_ctx(&caller)?;
+                let h = ctx.get_handle(id).ok_or_else(|| host_err("InvalidHandle"))?;
+                format!("/proc/{}/stat", h.pid)
+            };
             let memory = get_memory(&mut caller)?;
             write_string_slot(&mut caller, &memory, slot, cap, text.as_bytes())?;
             Ok(slot)
         },
     )?;
 
-    // host_attach(pid, _, _, _) -> handle
+    // handle_read(handle_ptr, addr:i64, len:i64, vec_desc_ptr) -> count。
     linker.func_wrap(
-        "symbiosis",
-        "host_attach",
-        |caller: Caller<'_, HostState>, pid: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
-            let mut ctx = lock_ctx(&caller)?;
-            let handle = host_attach(&mut ctx, pid as u32).map_err(wtrap)?;
-            Ok(ctx.insert_handle(handle))
-        },
-    )?;
-
-    // mem_read(handle, addr, len, slot) -> slot_ptr
-    linker.func_wrap(
-        "symbiosis",
-        "mem_read",
-        |mut caller: Caller<'_, HostState>, handle: i32, addr: i32, len: i32, slot: i32| -> wasmtime::Result<i32> {
+        "symbiosis", "handle_read",
+        |mut caller: Caller<'_, HostState>, handle: i32, addr: i64, len: i64, _slot: i32| -> wasmtime::Result<i32> {
+            let id = {
+                let memory = get_memory(&mut caller)?;
+                let data = memory.data(&caller);
+                i64::from_le_bytes(data[handle as usize + 8..handle as usize + 16].try_into().unwrap()) as i32
+            };
             let bytes = {
                 let ctx = lock_ctx(&caller)?;
-                mem_read(&ctx, handle, addr as u64, len as usize).map_err(wtrap)?
+                mem_read(&ctx, id, addr as u64, len as usize).map_err(wtrap)?
             };
-            let hex = injex_std::to_hex(&bytes);
+            let n = bytes.len() as i32;
             let memory = get_memory(&mut caller)?;
-            write_string_slot(&mut caller, &memory, slot, STR_LEN_OFFSET, hex.as_bytes())?;
-            Ok(slot)
+            let data = memory.data_mut(&mut caller);
+            data[HOST_READ_VEC as usize..HOST_READ_VEC as usize + 4].copy_from_slice(&(HOST_READ_DATA as u32).to_le_bytes());
+            data[HOST_READ_VEC as usize + 4..HOST_READ_VEC as usize + 8].copy_from_slice(&(n as u32).to_le_bytes());
+            data[HOST_READ_VEC as usize + 8..HOST_READ_VEC as usize + 12].copy_from_slice(&(n as u32).to_le_bytes());
+            data[HOST_READ_DATA as usize..HOST_READ_DATA as usize + bytes.len()].copy_from_slice(&bytes);
+            Ok(n)
         },
     )?;
 
-    // mem_write(handle, addr, data_slot, _) -> 0
+    // handle_write(handle_ptr, addr:i64, data_slot, _) -> 0（简化：data_slot 指向字符串槽，内容为字节文本）。
     linker.func_wrap(
-        "symbiosis",
-        "mem_write",
-        |mut caller: Caller<'_, HostState>, handle: i32, addr: i32, slot: i32, _d: i32| -> wasmtime::Result<i32> {
-            let data = {
+        "symbiosis", "handle_write",
+        |mut caller: Caller<'_, HostState>, handle: i32, addr: i64, _len: i64, slot: i32| -> wasmtime::Result<i32> {
+            let data_bytes = {
                 let memory = get_memory(&mut caller)?;
-                read_string_slot(&caller, &memory, slot)?
+                read_string_slot(&caller, &memory, slot)?.into_bytes()
             };
-            let ctx = lock_ctx(&caller)?;
-            mem_write(&ctx, handle, addr as u64, data.as_bytes()).map_err(wtrap)?;
-            Ok(0)
-        },
-    )?;
-
-    // inject_library(handle, path_slot, _, _) -> 0
-    linker.func_wrap(
-        "symbiosis",
-        "inject_library",
-        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
-            let path = {
+            let id = {
                 let memory = get_memory(&mut caller)?;
-                read_string_slot(&caller, &memory, slot)?
+                let data = memory.data(&caller);
+                i64::from_le_bytes(data[handle as usize + 8..handle as usize + 16].try_into().unwrap()) as i32
             };
-            let ctx = lock_ctx(&caller)?;
-            inject_library(&ctx, handle, &path).map_err(wtrap)?;
-            Ok(0)
-        },
-    )?;
-
-    // host_spawn(path_slot, _, _, _) -> handle
-    linker.func_wrap(
-        "symbiosis",
-        "host_spawn",
-        |mut caller: Caller<'_, HostState>, slot: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
-            let path = {
-                let memory = get_memory(&mut caller)?;
-                read_string_slot(&caller, &memory, slot)?
-            };
-            let mut ctx = lock_ctx(&caller)?;
-            let handle = host_spawn(&mut ctx, &path).map_err(wtrap)?;
-            Ok(handle)
-        },
-    )?;
-
-    // net_request(url_slot, result_slot, cap, _) -> result_slot_ptr
-    linker.func_wrap(
-        "symbiosis",
-        "net_request",
-        |mut caller: Caller<'_, HostState>, slot: i32, result_slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
-            let url = {
-                let memory = get_memory(&mut caller)?;
-                read_string_slot(&caller, &memory, slot)?
-            };
-            let body = {
+            {
                 let ctx = lock_ctx(&caller)?;
-                net_request(&ctx, &url).map_err(wtrap)?
+                mem_write(&ctx, id, addr as u64, &data_bytes).map_err(wtrap)?;
+            }
+            Ok(0)
+        },
+    )?;
+
+    linker.func_wrap(
+        "symbiosis", "inject_library",
+        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+            let path = { let memory = get_memory(&mut caller)?; read_string_slot(&caller, &memory, slot)? };
+            let id = {
+                let memory = get_memory(&mut caller)?;
+                let data = memory.data(&caller);
+                i64::from_le_bytes(data[handle as usize + 8..handle as usize + 16].try_into().unwrap()) as i32
             };
+            {
+                let ctx = lock_ctx(&caller)?;
+                inject_library(&ctx, id, &path).map_err(wtrap)?;
+            }
+            Ok(0)
+        },
+    )?;
+
+    linker.func_wrap(
+        "symbiosis", "net_request",
+        |mut caller: Caller<'_, HostState>, slot: i32, result_slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
+            let url = { let memory = get_memory(&mut caller)?; read_string_slot(&caller, &memory, slot)? };
+            let body = { let ctx = lock_ctx(&caller)?; net_request(&ctx, &url).map_err(wtrap)? };
             let memory = get_memory(&mut caller)?;
             write_string_slot(&mut caller, &memory, result_slot, cap, body.as_bytes())?;
             Ok(result_slot)

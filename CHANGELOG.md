@@ -5,6 +5,21 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### BREAKING（v0.3 阶段三：Vec\<T\> / i64 / symbiosis 结构化重构）
+
+- **旧 symbiosis API 全部移除，无兼容层**：`host::list()` 不再返回 `"pid|name"` 文本，改为 `Vec<Process>`；
+  `mem::read` 不再返回 hex 字符串；`mem::write` / `host::spawn` 不再返回/接受 i32 句柄。
+- 新 API：`host::list() -> Vec<Process>`、`host::attach(i64) -> Handle`、`host::spawn(string) -> Handle`、
+  `h.stat() -> string`、`h.read(i64,i64) -> Vec<u8>`、`h.write(i64,Vec<u8>)`、`inject::library(Handle,string)`。
+  `Handle` 为不透明 struct，禁止字面量构造（类型即权限凭证）。
+- 地址/句柄/长度统一升级为 i64；i64 类型本阶段启用（`0i64` 字面量 + 上下文推断）。
+
+### Added（v0.3 阶段三）
+
+- **Vec\<T\>**：动态数组，字面量 `[...]`，内置 `len/get/push/set`，引用语义；T 限定标量/struct/嵌套 Vec。
+  WASM 后端用 `{ptr,len,cap}` 堆描述符 + i64 感知的内存布局；解释器用共享数据。
+- 预置 struct `Process` / `Handle`；`Handle` 不透明编译期校验。
+
 ### Added（v0.3 阶段二：impl 方法与 self）
 
 - **impl 块**：顶层 `impl StructName { fn ... }`，方法绑定到同文件已定义 struct

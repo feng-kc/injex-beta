@@ -87,6 +87,18 @@
   - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
 - [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
 
+## 阶段 9：v0.3 阶段三 — Vec/i64 + symbiosis 结构化重构（已完成）
+
+- [x] i64：字面量 `0i64`、上下文推断、IR I64、WASM i64 指令（含内存索引 8 字节元素）
+- [x] Vec\<T\>：字面量 `[...]`、len/get/push/set、引用语义；WASM 堆描述符 `{ptr,len,cap}` + bump 分配器
+- [x] 预置 struct `Process`/`Handle`；Handle 不透明（字面量编译期拒绝）
+- [x] symbiosis 结构化 API（breaking）：`host::list()->Vec<Process>`、`host::attach(i64)->Handle`、
+  `h.stat/read/write`、`host::spawn`、`inject::library(Handle,path)`；旧 API 无兼容层
+- [x] WASM host ABI 重写：结构化结果槽（Process/Handle/Vec 布局）+ i64 参数类型
+- [x] `tests/symbiosis_typed.ix`、`vec_basic.ix`、`handle_err_literal.ix`；sym_denied/granted 迁移
+- [x] 解释器与 WASM 输出一致；`cargo test` 27 通过、clippy 零 warning
+- [ ] 提交与推送；下一阶段：.ixlib 库系统
+
 ## 阶段 8：v0.3 阶段二 — impl 方法与 self（已完成）
 
 - [x] lexer/parser：`impl` 关键字、ImplBlock AST、无类型 `self` 参数、`.method(...)` 表达式

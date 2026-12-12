@@ -37,6 +37,8 @@ pub enum TokenKind {
     Int(i64),
     /// u8 整数字面量（`0u8` 后缀）。
     IntU8(u8),
+    /// i64 整数字面量（`0i64` 后缀）。
+    IntI64(i64),
     /// 字符串字面量（已解码转义）。
     Str(String),
 
@@ -58,6 +60,8 @@ pub enum TokenKind {
     Struct,
     /// `impl`
     Impl,
+    /// `Vec`
+    Vec,
     /// `true`
     True,
     /// `false`
@@ -113,6 +117,10 @@ pub enum TokenKind {
     LParen,
     /// `)`
     RParen,
+    /// `[`
+    LBracket,
+    /// `]`
+    RBracket,
     /// `{`
     LBrace,
     /// `}`
@@ -136,6 +144,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Ident(s) => write!(f, "标识符 '{}'", s),
             TokenKind::Int(v) => write!(f, "整数 '{}'", v),
             TokenKind::IntU8(v) => write!(f, "u8 整数 '{}u8'", v),
+            TokenKind::IntI64(v) => write!(f, "i64 整数 '{}i64'", v),
             TokenKind::Str(s) => write!(f, "字符串 \"{}\"", s),
             TokenKind::Let => write!(f, "`let`"),
             TokenKind::Fn => write!(f, "`fn`"),
@@ -146,6 +155,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Use => write!(f, "`use`"),
             TokenKind::Struct => write!(f, "`struct`"),
             TokenKind::Impl => write!(f, "`impl`"),
+            TokenKind::Vec => write!(f, "`Vec`"),
             TokenKind::True => write!(f, "`true`"),
             TokenKind::False => write!(f, "`false`"),
             TokenKind::KwI32 => write!(f, "类型 `i32`"),
@@ -172,6 +182,8 @@ impl fmt::Display for TokenKind {
             TokenKind::Arrow => write!(f, "`->`"),
             TokenKind::LParen => write!(f, "`(`"),
             TokenKind::RParen => write!(f, "`)`"),
+            TokenKind::LBracket => write!(f, "`[`"),
+            TokenKind::RBracket => write!(f, "`]`"),
             TokenKind::LBrace => write!(f, "`{{`"),
             TokenKind::RBrace => write!(f, "`}}`"),
             TokenKind::Comma => write!(f, "`,`"),
@@ -251,6 +263,13 @@ impl Lexer {
                         message: format!("u8 字面量 '{}' 超出范围 0..=255", value),
                     })?;
                     out.push(Token { kind: TokenKind::IntU8(byte), pos });
+                } else if self.peek() == Some('i') && self.peek2() == Some('6')
+                    && self.chars.get(self.idx + 2) == Some(&'4')
+                {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    out.push(Token { kind: TokenKind::IntI64(value), pos });
                 } else {
                     out.push(Token { kind: TokenKind::Int(value), pos });
                 }
@@ -456,6 +475,8 @@ impl Lexer {
             }
             '(' => TokenKind::LParen,
             ')' => TokenKind::RParen,
+            '[' => TokenKind::LBracket,
+            ']' => TokenKind::RBracket,
             '{' => TokenKind::LBrace,
             '}' => TokenKind::RBrace,
             ',' => TokenKind::Comma,
@@ -491,6 +512,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "use" => TokenKind::Use,
         "struct" => TokenKind::Struct,
         "impl" => TokenKind::Impl,
+        "Vec" => TokenKind::Vec,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
         "i32" => TokenKind::KwI32,
