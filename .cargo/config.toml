@@ -1,0 +1,3 @@
+# 构建产物输出到 D 盘，避免占用 C 盘（中文路径下也用纯英文目标目录规避工具链问题）。
+[build]
+target-dir = "D:/injex-build/workspace-target"
