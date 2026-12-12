@@ -1,13 +1,9 @@
 name: Release binaries
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag to upload assets to'
-        required: true
-        type: string
-        default: 'v0.2.0-beta.1'
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
@@ -27,7 +23,6 @@ jobs:
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
-          # llvm.sh may write an LD_LIBRARY_PATH with empty entries; overwrite with a clean value
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -49,8 +44,6 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           cp target/release/injex target/release/injex-runtime pkg/
-          # Ship the LLVM shared library that injex links against, so end users
-          # do not need a system LLVM install.
           ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
             if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
           done
@@ -91,4 +84,4 @@ EOF
       - name: Upload asset to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.tag }}" injex-beta-linux-x86_64.zip --clobber
+        run: gh release upload "$GITHUB_REF_NAME" injex-beta-linux-x86_64.zip --clobber
