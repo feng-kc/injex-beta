@@ -5,6 +5,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-12
+
+Beta 预览版：加入 `.injx` 包 OS 限制与 10 个示例脚本；已发布至
+https://github.com/feng-kc/injex-beta/releases/tag/v0.2.0-beta.1 （prerelease），
+附 `injex-beta-syntax-and-examples.zip`（语法文档 + 10 个示例）。
+
 ### Added
 
 - **OS 限制**：`injex build -m pkg --target-os <any|windows|linux|macos>` 将目标系统写入
@@ -82,5 +88,6 @@ WASM 后端 + `.injx` 包、带权限门控的 symbiosis 标准库模块。GitHu
 - WASM host 调用补参溢出破坏栈导致句柄错乱——精确补 4 个参数
 - Windows 上 direct 运行 target 内 exe 报缺 `LLVM-C.dll`（0xC0000135）：将 LLVM bin 加入用户 PATH，并将该 DLL 复制到 target 目录作为双保险
 
-[Unreleased]: https://github.com/feng-kc/injex-beta/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/feng-kc/injex-beta/compare/v0.2.0-beta.1...HEAD
+[0.2.0-beta.1]: https://github.com/feng-kc/injex-beta/releases/tag/v0.2.0-beta.1
 [0.1.0]: https://github.com/feng-kc/injex-beta/releases/tag/v0.1.0

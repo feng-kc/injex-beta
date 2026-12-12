@@ -91,8 +91,11 @@
 
 - [x] `.injx` 包 OS 限制：`TargetOs` 类型（injex-std）集中解析/显示/匹配，manifest 增加 `[target] os` 段；
   CLI `build -m pkg --target-os <any|windows|linux|macos>`；runtime 实例化前校验，不匹配报错拒绝运行
-- [ ] `examples/` 10 个示例脚本（含 Windows 启动并注入 PowerShell 演示）
-- [ ] beta release 上传（语法文档 + 示例压缩包）
-- [ ] 全量编译/测试/clippy 验证（本机）
+- [x] `host::spawn(path)` 占位 API（inject 权限门控），供 Windows PowerShell 示例表达调用意图
+- [x] `examples/` 10 个示例脚本（含 Windows 启动并注入 PowerShell 演示）；全部经解释器验证
+- [x] CI 增加 OS 限制正向/反向验收步骤
+- [x] beta release 已上传：`v0.2.0-beta.1`（prerelease），附语法文档 + 示例压缩包
+- [x] 本机全量 `cargo test` 通过（18 个单元测试）；端到端验证 pkg OS 限制与示例运行
+- [x] 本机 `cargo clippy --workspace -- -D warnings` 零 warning；示例 05/07 改为扁平 if 以兼容 WASM 后端
 
 ## 后续阶段（未开始）
