@@ -189,10 +189,26 @@ impl Interpreter {
                 injex_std::mem_read(&self.host, handle, addr, len)
                     .map(|bytes| Value::Str(injex_std::to_hex(&bytes)))
             }
-            "mem::write" => injex_std::mem_write(&self.host).map(|_| Value::Void),
-            "inject::library" => injex_std::inject_library(&self.host).map(|_| Value::Void),
-            "host::spawn" => injex_std::host_spawn(&self.host).map(|_| Value::Void),
-            "net::request" => injex_std::net_request(&self.host).map(|_| Value::Void),
+            "mem::write" => {
+                let handle = as_i32(args.first(), pos)?;
+                let addr = as_i64(args.get(1), pos)? as u64;
+                let data = as_str(args.get(2), pos)?;
+                injex_std::mem_write(&self.host, handle, addr, data.as_bytes())
+                    .map(|_| Value::Void)
+            }
+            "inject::library" => {
+                let handle = as_i32(args.first(), pos)?;
+                let path = as_str(args.get(1), pos)?;
+                injex_std::inject_library(&self.host, handle, &path).map(|_| Value::Void)
+            }
+            "host::spawn" => {
+                let path = as_str(args.first(), pos)?;
+                injex_std::host_spawn(&mut self.host, &path).map(|h| Value::Int(h as i64))
+            }
+            "net::request" => {
+                let url = as_str(args.first(), pos)?;
+                injex_std::net_request(&self.host, &url).map(Value::Str)
+            }
             _ => Err(injex_std::Error::InvalidArgument(format!(
                 "未知的 symbiosis API '{}'",
                 name
@@ -381,6 +397,20 @@ fn as_bool(v: &Value, pos: Position) -> Result<bool, RuntimeError> {
         other => Err(RuntimeError {
             pos,
             message: format!("此处需要 bool，发现 {}", other.type_name()),
+        }),
+    }
+}
+
+fn as_str(v: Option<&Value>, pos: Position) -> Result<String, RuntimeError> {
+    match v {
+        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(other) => Err(RuntimeError {
+            pos,
+            message: format!("此处需要 string 参数，发现 {}", other.type_name()),
+        }),
+        None => Err(RuntimeError {
+            pos,
+            message: "symbiosis 函数缺少必需参数".to_owned(),
         }),
     }
 }

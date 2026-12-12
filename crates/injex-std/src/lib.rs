@@ -392,32 +392,384 @@ pub fn mem_read(ctx: &HostContext, handle: i32, addr: u64, len: usize) -> Result
     }
 }
 
-/// `mem::write(...)`：权限检查通过，但本阶段不实现（占位）。
-pub fn mem_write(ctx: &HostContext) -> Result<()> {
-    ctx.permissions.check("mem::write")?;
-    Err(Error::NotImplemented { api: "mem::write" })
-}
-
-/// `inject::library(...)`：权限检查通过，但本阶段不实现（占位）。
-pub fn inject_library(ctx: &HostContext) -> Result<()> {
-    ctx.permissions.check("inject::library")?;
-    Err(Error::NotImplemented { api: "inject::library" })
-}
-
-/// `host::spawn(...)`：启动目标进程。**本阶段为占位 API**：仅做 `inject` 权限检查，
-/// 不创建任何进程，权限通过后返回 `NotImplemented`。
+/// `mem::write(handle, addr, data)`：向目标进程写入字节。
 ///
-/// 该占位保留给合法的调试/自动化测试场景（例如在隔离环境中启动自有进程再注入探针），
-/// 实际进程创建与注入均未实现，且必须经显式授权。
-pub fn host_spawn(ctx: &HostContext) -> Result<()> {
-    ctx.permissions.check("host::spawn")?;
-    Err(Error::NotImplemented { api: "host::spawn" })
+/// 必须持有经授权的句柄；权限/句柄检查在任何系统调用之前完成。
+/// Linux 下通过 `/proc/<pid>/mem` 写入；Windows 下通过 `WriteProcessMemory`。
+/// 失败一律返回 `Error::Io`，禁止 panic。
+pub fn mem_write(ctx: &HostContext, handle: i32, addr: u64, data: &[u8]) -> Result<()> {
+    ctx.permissions.check("mem::write")?;
+    let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
+    if data.is_empty() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let path = format!("/proc/{}/mem", h.pid);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .map_err(|e| Error::Io(format!("打开 {} 失败: {}", path, e)))?;
+        f.seek(SeekFrom::Start(addr))
+            .map_err(|e| Error::Io(e.to_string()))?;
+        f.write_all(data).map_err(|e| Error::Io(e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        win32::write_process_memory(h.pid, addr, data)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (h, addr);
+        Err(Error::Io("mem::write 仅支持 Linux / Windows".to_owned()))
+    }
 }
 
-/// `net::request(...)`：权限检查通过，但本阶段不实现（占位）。
-pub fn net_request(ctx: &HostContext) -> Result<()> {
+/// `inject::library(handle, path)`：在目标进程中加载动态库。
+///
+/// Windows 下使用标准 `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryW)`
+/// 流程；Linux 下使用 `ptrace` 调用的 `dlopen` 注入较为复杂，本版本返回明确的不支持错误
+/// （仍先做权限与句柄检查），避免半成品行为。
+///
+/// 该 API 仅用于合法调试、自动化测试、热更新等场景，且必须经显式 `inject` 授权。
+pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> {
+    ctx.permissions.check("inject::library")?;
+    let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
+    if path.is_empty() {
+        return Err(Error::InvalidArgument("库路径不能为空".to_owned()));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        win32::inject_library(h.pid, path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = h;
+        Err(Error::Io("inject::library 目前仅支持 Windows（Linux 的 dlopen 注入暂未实现）".to_owned()))
+    }
+}
+
+/// `host::spawn(path) -> i32`：启动一个进程，并登记为可注入句柄，返回句柄值。
+///
+/// 使用 `std::process::Command` 创建进程；子进程立即与父进程分离（不等待、不继承 stdio）。
+/// 返回的句柄可用于 `mem::read` / `mem::write` / `inject::library`。
+/// 必须经显式 `inject` 授权。
+pub fn host_spawn(ctx: &mut HostContext, path: &str) -> Result<i32> {
+    ctx.permissions.check("host::spawn")?;
+    if path.is_empty() {
+        return Err(Error::InvalidArgument("可执行文件路径不能为空".to_owned()));
+    }
+    let child = std::process::Command::new(path)
+        .spawn()
+        .map_err(|e| Error::Io(format!("启动进程 '{}' 失败: {}", path, e)))?;
+    let pid = child.id();
+    // 不等待子进程：Drop Child 仅关闭句柄，不会终止进程。
+    let token = ctx.new_token();
+    Ok(ctx.insert_handle(HostHandle { pid, token }))
+}
+
+/// `net::request(url) -> string`：发起 HTTP GET 请求，返回响应体（UTF-8）。
+///
+/// 仅支持 `http://`（不加密）URL；`https://` 需要 TLS，本版本返回明确错误。
+/// 使用 `std::net::TcpStream`，无外部依赖，超时 10 秒。必须经显式 `network` 授权。
+pub fn net_request(ctx: &HostContext, url: &str) -> Result<String> {
     ctx.permissions.check("net::request")?;
-    Err(Error::NotImplemented { api: "net::request" })
+    if !url.starts_with("http://") {
+        if url.starts_with("https://") {
+            return Err(Error::InvalidArgument(
+                "net::request 目前仅支持 http://（https 需要 TLS，暂未实现）".to_owned(),
+            ));
+        }
+        return Err(Error::InvalidArgument("URL 必须以 http:// 开头".to_owned()));
+    }
+
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let rest = &url["http://".len()..];
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err(Error::InvalidArgument("URL 缺少主机名".to_owned()));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| {
+            Error::InvalidArgument(format!("非法端口: {}", p))
+        })?),
+        None => (authority, 80u16),
+    };
+
+    let mut stream = TcpStream::connect((host, port))
+        .map_err(|e| Error::Io(format!("连接 {}:{} 失败: {}", host, port, e)))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| Error::Io(e.to_string()))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| Error::Io(e.to_string()))?;
+
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: injex/0.2\r\n\r\n",
+        path, authority
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| Error::Io(e.to_string()))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| Error::Io(e.to_string()))?;
+    let split = find_subslice(&raw, b"\r\n\r\n")
+        .ok_or_else(|| Error::Io("HTTP 响应缺少头部结束符".to_owned()))?;
+    let headers = &raw[..split];
+    let body = &raw[split + 4..];
+    let body = if header_has_value(headers, "transfer-encoding", "chunked") {
+        decode_chunked(body)?
+    } else {
+        body.to_vec()
+    };
+    String::from_utf8(body).map_err(|e| Error::Io(format!("响应体非 UTF-8: {}", e)))
+}
+
+/// 判断响应头中某字段是否含给定值（大小写不敏感）。
+fn header_has_value(headers: &[u8], name: &str, value: &str) -> bool {
+    let text = String::from_utf8_lossy(headers);
+    let needle = value.to_ascii_lowercase();
+    text.lines().any(|line| {
+        let mut parts = line.splitn(2, ':');
+        match (parts.next(), parts.next()) {
+            (Some(k), Some(v)) => {
+                k.eq_ignore_ascii_case(name) && v.to_ascii_lowercase().contains(&needle)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// 解码 HTTP chunked 传输编码。
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let line_end = find_subslice(&body[pos..], b"\r\n")
+            .ok_or_else(|| Error::Io("chunked 响应格式错误：缺少分块长度行".to_owned()))?
+            + pos;
+        let size_line = &body[pos..line_end];
+        let size_hex = size_line
+            .split(|b| *b == b';')
+            .next()
+            .unwrap_or(size_line);
+        let size = usize::from_str_radix(
+            std::str::from_utf8(size_hex).map_err(|e| Error::Io(e.to_string()))?,
+            16,
+        )
+        .map_err(|e| Error::Io(format!("chunked 长度非法: {}", e)))?;
+        pos = line_end + 2;
+        if size == 0 {
+            break;
+        }
+        if pos + size > body.len() {
+            return Err(Error::Io("chunked 响应被截断".to_owned()));
+        }
+        out.extend_from_slice(&body[pos..pos + size]);
+        pos += size + 2; // 跳过块数据后的 CRLF
+    }
+    Ok(out)
+}
+
+/// 在字节序列中查找子序列，返回起始下标。
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Windows 平台 Win32 API 封装（直接 extern 声明，避免第三方依赖）。
+#[cfg(target_os = "windows")]
+mod win32 {
+    use std::ffi::{c_char, c_void};
+    use std::io;
+
+    use super::{Error, Result};
+
+    type Handle = *mut c_void;
+
+    const PROCESS_CREATE_THREAD: u32 = 0x0002;
+    const PROCESS_VM_OPERATION: u32 = 0x0008;
+    const PROCESS_VM_READ: u32 = 0x0010;
+    const PROCESS_VM_WRITE: u32 = 0x0020;
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
+    const MEM_RELEASE: u32 = 0x8000;
+    const PAGE_READWRITE: u32 = 0x04;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn VirtualAllocEx(
+            handle: Handle,
+            address: *const c_void,
+            size: usize,
+            allocation_type: u32,
+            protect: u32,
+        ) -> *mut c_void;
+        fn VirtualFreeEx(handle: Handle, address: *mut c_void, size: usize, free_type: u32) -> i32;
+        fn WriteProcessMemory(
+            handle: Handle,
+            base_address: *mut c_void,
+            buffer: *const c_void,
+            size: usize,
+            bytes_written: *mut usize,
+        ) -> i32;
+        fn GetModuleHandleW(module_name: *const u16) -> Handle;
+        fn GetProcAddress(
+            module: Handle,
+            proc_name: *const c_char,
+        ) -> Option<unsafe extern "system" fn(*mut c_void) -> u32>;
+        fn CreateRemoteThread(
+            handle: Handle,
+            thread_attributes: *const c_void,
+            stack_size: usize,
+            start_address: unsafe extern "system" fn(*mut c_void) -> u32,
+            parameter: *mut c_void,
+            creation_flags: u32,
+            thread_id: *mut u32,
+        ) -> Handle;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn GetExitCodeThread(handle: Handle, exit_code: *mut u32) -> i32;
+    }
+
+    fn last_error(context: &str) -> Error {
+        Error::Io(format!("{} 失败: {}", context, io::Error::last_os_error()))
+    }
+
+    pub(super) fn write_process_memory(pid: u32, addr: u64, data: &[u8]) -> Result<()> {
+        unsafe {
+            let access = PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
+            let process = OpenProcess(access, 0, pid);
+            if process.is_null() {
+                return Err(last_error("OpenProcess"));
+            }
+            let result = (|| {
+                let mut written = 0usize;
+                if WriteProcessMemory(
+                    process,
+                    addr as *mut c_void,
+                    data.as_ptr() as *const c_void,
+                    data.len(),
+                    &mut written,
+                ) == 0
+                {
+                    return Err(last_error("WriteProcessMemory"));
+                }
+                if written != data.len() {
+                    return Err(Error::Io(format!(
+                        "WriteProcessMemory 只写入 {}/{} 字节",
+                        written,
+                        data.len()
+                    )));
+                }
+                Ok(())
+            })();
+            CloseHandle(process);
+            result
+        }
+    }
+
+    pub(super) fn inject_library(pid: u32, path: &str) -> Result<()> {
+        const ACCESS: u32 = PROCESS_CREATE_THREAD
+            | PROCESS_QUERY_INFORMATION
+            | PROCESS_VM_OPERATION
+            | PROCESS_VM_READ
+            | PROCESS_VM_WRITE;
+
+        unsafe {
+            let process = OpenProcess(ACCESS, 0, pid);
+            if process.is_null() {
+                return Err(last_error("OpenProcess"));
+            }
+            let result = (|| {
+                // LoadLibraryW 需要 UTF-16 且以 NUL 结尾的路径。
+                let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+                let bytes = wide.len() * std::mem::size_of::<u16>();
+                let remote = VirtualAllocEx(
+                    process,
+                    std::ptr::null(),
+                    bytes,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                );
+                if remote.is_null() {
+                    return Err(last_error("VirtualAllocEx"));
+                }
+                if WriteProcessMemory(
+                    process,
+                    remote,
+                    wide.as_ptr() as *const c_void,
+                    bytes,
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                    return Err(last_error("WriteProcessMemory"));
+                }
+
+                // kernel32!LoadLibraryW 作为远程线程入口。
+                let kernel32_name: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+                let kernel32 = GetModuleHandleW(kernel32_name.as_ptr());
+                if kernel32.is_null() {
+                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                    return Err(last_error("GetModuleHandleW"));
+                }
+                let load_library = GetProcAddress(kernel32, c"LoadLibraryW".as_ptr())
+                    .ok_or_else(|| last_error("GetProcAddress(LoadLibraryW)"))?;
+                let thread = CreateRemoteThread(
+                    process,
+                    std::ptr::null(),
+                    0,
+                    load_library,
+                    remote,
+                    0,
+                    std::ptr::null_mut(),
+                );
+                if thread.is_null() {
+                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                    return Err(last_error("CreateRemoteThread"));
+                }
+                WaitForSingleObject(thread, INFINITE);
+                let mut exit_code = 0u32;
+                if GetExitCodeThread(thread, &mut exit_code) == 0 {
+                    CloseHandle(thread);
+                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                    return Err(last_error("GetExitCodeThread"));
+                }
+                CloseHandle(thread);
+                VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+                if exit_code == 0 {
+                    return Err(Error::Io(
+                        "LoadLibraryW 返回 NULL，目标进程未能加载库（检查路径与位数）".to_owned(),
+                    ));
+                }
+                Ok(())
+            })();
+            CloseHandle(process);
+            result
+        }
+    }
 }
 
 /// 将字节转为小写十六进制字符串（语言层承载 `Vec<u8>`）。
@@ -472,19 +824,55 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_check_permission_then_report_not_implemented() {
+    fn real_apis_check_permission_before_any_side_effect() {
         let ctx = HostContext::new(denied());
+        // 无权限时：任何参数都先被权限检查拦截，不产生副作用。
         assert_eq!(
-            mem_write(&ctx),
+            mem_write(&ctx, 1, 0, b"x"),
             Err(Error::PermissionDenied {
                 api: "mem::write",
                 permission: Permission::Inject,
             })
         );
-        let ctx = HostContext::new(PermissionSet::allow_all());
         assert_eq!(
-            inject_library(&ctx),
-            Err(Error::NotImplemented { api: "inject::library" })
+            inject_library(&ctx, 1, "lib"),
+            Err(Error::PermissionDenied {
+                api: "inject::library",
+                permission: Permission::Inject,
+            })
+        );
+        assert_eq!(
+            host_spawn(&mut HostContext::new(denied()), "app"),
+            Err(Error::PermissionDenied {
+                api: "host::spawn",
+                permission: Permission::Inject,
+            })
+        );
+        assert_eq!(
+            net_request(&ctx, "http://example.com"),
+            Err(Error::PermissionDenied {
+                api: "net::request",
+                permission: Permission::Network,
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_arguments_rejected_after_permission() {
+        let mut ctx = HostContext::new(PermissionSet::allow_all());
+        assert_eq!(
+            host_spawn(&mut ctx, ""),
+            Err(Error::InvalidArgument("可执行文件路径不能为空".to_owned()))
+        );
+        assert_eq!(
+            net_request(&ctx, "ftp://x"),
+            Err(Error::InvalidArgument("URL 必须以 http:// 开头".to_owned()))
+        );
+        assert_eq!(
+            net_request(&ctx, "https://x"),
+            Err(Error::InvalidArgument(
+                "net::request 目前仅支持 http://（https 需要 TLS，暂未实现）".to_owned()
+            ))
         );
     }
 

@@ -87,7 +87,17 @@
   - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
 - [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
 
-## 阶段 5：打磨（进行中）
+## 阶段 6：symbiosis 真实实现（进行中）
+
+- [x] 四个占位 API 全部实现：`host::spawn`（启动进程返回句柄）、`inject::library`（Windows LoadLibraryW 注入）、
+  `mem::write`（Linux /proc、Windows WriteProcessMemory）、`net::request`（HTTP GET + chunked 解码）
+- [x] 跨 6 层更新签名：std / IR / interp / wasm codegen / runtime / 示例；权限门控保持默认拒绝
+- [x] 本机验证：无权限全部 PermissionDenied；`--allow inject` 真实启动 PowerShell 并尝试注入（缺 DLL 时正确报错）；
+  `net::request` 在解释器与 WASM 双路径均返回干净响应体
+- [x] `cargo test --workspace`（19 个测试）与 `cargo clippy --workspace -- -D warnings` 全通过
+- [ ] 提交并推送；重新打包 Windows/Linux 二进制与文档压缩包并更新 beta release
+
+## 阶段 5：打磨（已完成）
 
 - [x] `.injx` 包 OS 限制：`TargetOs` 类型（injex-std）集中解析/显示/匹配，manifest 增加 `[target] os` 段；
   CLI `build -m pkg --target-os <any|windows|linux|macos>`；runtime 实例化前校验，不匹配报错拒绝运行

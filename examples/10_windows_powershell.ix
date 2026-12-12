@@ -4,10 +4,10 @@
 // 本示例仅用于软件调试、自动化测试、热更新与逆向学习等合法场景，
 // 且只能在你拥有或已获明确授权的进程/主机上运行。禁止用于未授权访问。
 //
-// 【v0.1 现状】
-// host::spawn 与 inject::library 均为占位 API：通过权限检查后返回
-// NotImplemented（本阶段不创建进程、不写入内存、不加载任何库）。
-// 示例展示的是调用语法与权限模型，不是可用的注入工具。
+// 【v0.2 现状】
+// host::spawn / inject::library 已实现真实功能，但均需显式 `inject` 权限；
+// 两者通过句柄关联：spawn 返回句柄，inject::library 以该句柄指定目标进程。
+// 注入使用 LoadLibraryW，要求目标 DLL 与进程位数一致（x64/x86）。
 //
 // 【运行方式】（在 Windows 上，需显式授予 inject 权限）
 //   injex run examples/10_windows_powershell.ix --allow inject
@@ -18,13 +18,12 @@
 use symbiosis;
 
 fn main() {
-    // 步骤 1：启动目标进程（占位：不实际创建进程）
-    // 参数为目标可执行文件路径；真实实现需按授权策略校验。
-    host::spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    print("spawn requested");
+    // 步骤 1：启动目标进程，取得句柄（真实创建进程）
+    let h: i32 = host::spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    print("spawned handle:");
+    print(h);
 
-    // 步骤 2：注入自有探针库（占位：不实际注入）
-    // 参数为已被授权的自有 DLL 路径。
-    inject::library("C:\\temp\\my_probe.dll");
+    // 步骤 2：向该进程注入自有探针库（需替换为你的授权 DLL 路径）
+    inject::library(h, "C:\\temp\\my_probe.dll");
     print("inject requested");
 }

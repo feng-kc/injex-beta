@@ -196,13 +196,13 @@ jobs:
             grep -q '^1|' "$f" || grep -q '1|' "$f"  # 进程列表含 PID 1
           done
 
-      - name: 验收 4：占位 API 权限检查（inject=false → PermissionDenied）
+      - name: 验收 4：注入类 API 权限检查（inject=false → PermissionDenied）
         run: |
           set -euo pipefail
           CLI=target/debug/injex
           cat > /tmp/placeholder.ix <<'EOF'
           fn main() {
-              inject::library("libtest.so");
+              inject::library(1, "libtest.so");
           }
           EOF
           if "$CLI" run /tmp/placeholder.ix > /tmp/ph.out 2>&1; then
@@ -211,3 +211,18 @@ jobs:
           cat /tmp/ph.out
           grep -q "PermissionDenied" /tmp/ph.out
           grep -q "inject" /tmp/ph.out
+
+      - name: 验收 5：mem::write 权限检查（inject=false → PermissionDenied）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          cat > /tmp/write.ix <<'EOF'
+          fn main() {
+              mem::write(1, 0, "data");
+          }
+          EOF
+          if "$CLI" run /tmp/write.ix > /tmp/write.out 2>&1; then
+            echo "预期失败却成功"; cat /tmp/write.out; exit 1
+          fi
+          grep -q "PermissionDenied" /tmp/write.out
+          grep -q "inject" /tmp/write.out

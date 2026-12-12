@@ -522,7 +522,7 @@ fn encode_symbiosis_call(
         pushed += 1;
     }
     // 字符串返回类 API 需要额外传入结果槽与容量。
-    if callee == "host::list" && pushed < 2 {
+    if (callee == "host::list" || callee == "net::request") && pushed < 2 {
         sink.i32_const(HOST_STR_SLOT);
         pushed += 1;
         sink.i32_const(STR_LEN_OFFSET);

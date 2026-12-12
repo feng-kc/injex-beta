@@ -231,6 +231,28 @@ fn write_bytes(
     Ok(())
 }
 
+/// 从 wasm 线性内存的字符串槽读取 UTF-8 字符串（内容 + 偏移 124 处的 u32 长度）。
+fn read_string_slot(
+    caller: &Caller<'_, HostState>,
+    memory: &Memory,
+    slot: i32,
+) -> Result<String, wasmtime::Error> {
+    let data = memory.data(caller);
+    let base = slot as usize;
+    let len_offset = base
+        .checked_add(STR_LEN_OFFSET as usize)
+        .ok_or_else(|| host_err("字符串槽偏移溢出"))?;
+    if len_offset + 4 > data.len() {
+        return Err(host_err("symbiosis 字符串槽越界"));
+    }
+    let len = u32::from_le_bytes(data[len_offset..len_offset + 4].try_into().unwrap()) as usize;
+    if len > STR_LEN_OFFSET as usize || base + len > data.len() {
+        return Err(host_err("symbiosis 字符串槽长度非法"));
+    }
+    String::from_utf8(data[base..base + len].to_vec())
+        .map_err(|e| host_err(format!("symbiosis 字符串非 UTF-8: {}", e)))
+}
+
 /// 从 caller 获取导出的 memory。
 fn get_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, wasmtime::Error> {
     caller
@@ -285,23 +307,68 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
         },
     )?;
 
-    // 占位 API：权限检查后返回 NotImplemented 错误（经 trap 传递）。
-    macro_rules! placeholder {
-        ($name:literal, $path:path) => {
-            linker.func_wrap(
-                "symbiosis",
-                $name,
-                |caller: Caller<'_, HostState>, _a: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
-                    let ctx = lock_ctx(&caller)?;
-                    $path(&ctx).map_err(wtrap)?;
-                    Ok(0)
-                },
-            )?;
-        };
-    }
-    placeholder!("mem_write", mem_write);
-    placeholder!("inject_library", inject_library);
-    placeholder!("net_request", net_request);
-    placeholder!("host_spawn", host_spawn);
+    // mem_write(handle, addr, data_slot, _) -> 0
+    linker.func_wrap(
+        "symbiosis",
+        "mem_write",
+        |mut caller: Caller<'_, HostState>, handle: i32, addr: i32, slot: i32, _d: i32| -> wasmtime::Result<i32> {
+            let data = {
+                let memory = get_memory(&mut caller)?;
+                read_string_slot(&caller, &memory, slot)?
+            };
+            let ctx = lock_ctx(&caller)?;
+            mem_write(&ctx, handle, addr as u64, data.as_bytes()).map_err(wtrap)?;
+            Ok(0)
+        },
+    )?;
+
+    // inject_library(handle, path_slot, _, _) -> 0
+    linker.func_wrap(
+        "symbiosis",
+        "inject_library",
+        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+            let path = {
+                let memory = get_memory(&mut caller)?;
+                read_string_slot(&caller, &memory, slot)?
+            };
+            let ctx = lock_ctx(&caller)?;
+            inject_library(&ctx, handle, &path).map_err(wtrap)?;
+            Ok(0)
+        },
+    )?;
+
+    // host_spawn(path_slot, _, _, _) -> handle
+    linker.func_wrap(
+        "symbiosis",
+        "host_spawn",
+        |mut caller: Caller<'_, HostState>, slot: i32, _b: i32, _c: i32, _d: i32| -> wasmtime::Result<i32> {
+            let path = {
+                let memory = get_memory(&mut caller)?;
+                read_string_slot(&caller, &memory, slot)?
+            };
+            let mut ctx = lock_ctx(&caller)?;
+            let handle = host_spawn(&mut ctx, &path).map_err(wtrap)?;
+            Ok(handle)
+        },
+    )?;
+
+    // net_request(url_slot, result_slot, cap, _) -> result_slot_ptr
+    linker.func_wrap(
+        "symbiosis",
+        "net_request",
+        |mut caller: Caller<'_, HostState>, slot: i32, result_slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
+            let url = {
+                let memory = get_memory(&mut caller)?;
+                read_string_slot(&caller, &memory, slot)?
+            };
+            let body = {
+                let ctx = lock_ctx(&caller)?;
+                net_request(&ctx, &url).map_err(wtrap)?
+            };
+            let memory = get_memory(&mut caller)?;
+            write_string_slot(&mut caller, &memory, result_slot, cap, body.as_bytes())?;
+            Ok(result_slot)
+        },
+    )?;
     Ok(())
 }

@@ -44,8 +44,8 @@ network = false
   由 `injex build -m pkg --target-os <OS>` 写入（仅 `-m pkg` 有效）。
 - `[permissions]`：声明式权限，全部默认 `false`。
   - `process_read`：`host::list()` / `host::attach(pid)` / `mem::read(handle,addr,len)`。
-  - `inject`：`mem::write` / `inject::library` / `host::spawn`（本阶段为权限检查通过但返回 `NotImplemented` 的占位）。
-  - `network`：`net::request`（同上，占位）。
+  - `inject`：`host::spawn(path)` / `inject::library(handle,path)` / `mem::write(handle,addr,data)`。
+  - `network`：`net::request(url) -> string`（仅 `http://`）。
 
 权限检查由 `injex-runtime` 在调用 host function 时执行；未声明的权限被调用将产生 `PermissionDenied`
 运行时错误（消息明确指出缺失的 permission 字段，不 panic）。

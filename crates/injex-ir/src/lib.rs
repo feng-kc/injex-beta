@@ -749,10 +749,10 @@ pub fn symbiosis_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
             vec![IrType::I32, IrType::I32, IrType::I32],
             IrType::Str,
         ),
-        "mem::write" => (vec![IrType::I32, IrType::I32, IrType::I32], IrType::Void),
-        "inject::library" => (vec![IrType::Str], IrType::Void),
-        "host::spawn" => (vec![IrType::Str], IrType::Void),
-        "net::request" => (vec![IrType::Str], IrType::Void),
+        "mem::write" => (vec![IrType::I32, IrType::I32, IrType::Str], IrType::Void),
+        "inject::library" => (vec![IrType::I32, IrType::Str], IrType::Void),
+        "host::spawn" => (vec![IrType::Str], IrType::I32),
+        "net::request" => (vec![IrType::Str], IrType::Str),
         _ => return None,
     };
     Some(sig)

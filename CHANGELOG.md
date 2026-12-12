@@ -5,6 +5,25 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added
+
+- **symbiosis 真实实现**：四个占位 API 全部实现，均在任何系统调用前先做权限与句柄检查
+  - `host::spawn(path) -> i32`：启动进程并返回句柄（`std::process::Command`）
+  - `inject::library(handle, path)`：Windows 下经 `VirtualAllocEx` / `WriteProcessMemory` /
+    `CreateRemoteThread(LoadLibraryW)` 加载库；Linux 返回明确的不支持错误
+  - `mem::write(handle, addr, data)`：Linux `/proc/<pid>/mem`、Windows `WriteProcessMemory`
+  - `net::request(url) -> string`：明文 HTTP GET，含 chunked 解码（仅 `http://`，无 TLS）
+
+### Changed
+
+- symbiosis API 签名变更：`host::spawn` 返回句柄；`inject::library` 接受句柄 + 路径；
+  `mem::write` 数据参数改为字符串；`net::request` 返回响应字符串
+- WASM host ABI 相应更新：runtime 新增从线性内存读取字符串槽的辅助函数
+
+### Fixed
+
+- `net::request` 的 HTTP chunked 传输编码此前会把分块长度泄漏到响应体，已实现解码
+
 ## [0.2.0-beta.1] - 2026-12-12
 
 Beta 预览版：加入 `.injx` 包 OS 限制与 10 个示例脚本；已发布至
