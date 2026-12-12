@@ -8,6 +8,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
   LLVM_VERSION: '19'
+  # 覆盖项目 .cargo/config.toml 中的 Windows target-dir（D:/... 在 Linux 上非法）
+  CARGO_TARGET_DIR: target
 
 jobs:
   # ---------------------------------------------------------------- 构建与静态检查
