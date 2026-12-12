@@ -26,7 +26,7 @@
 - [x] 端到端测试：`injex run tests/hello.ix` 输出 `big` 与 `45`（预期一致）
 - [x] `cargo build`、`cargo test`（8 个单元测试全部通过）、`cargo clippy --all-targets`（零 warning）
 
-## 阶段 2：IR + LLVM 原生后端（已完成，待 Linux ELF 实机验证）
+## 阶段 2：IR + LLVM 原生后端（已完成，含 Linux ELF 实机验证）
 
 - [x] `injex-ir`：IxIR SSA 风格 IR（虚拟寄存器 + 基本块 + 显式分支），AST→IR lowering
   - 局部变量用 Alloca/Load/Store；`if/else`、`while` 降级为多基本块 + CondBr/Br
@@ -44,8 +44,12 @@
 - 采用 `llvm19-1-no-llvm-linking` feature + `build.rs` 手动链接 `LLVM-C.lib`（DLL 导入库）
 - `src/stubs.rs` 为空实现若干 `LLVM_InitializeAll/Native*` 符号（DLL 未导出，codegen 不调用，仅满足链接）
 - 链接需 LLVM bin 在 PATH（供 clang 与 LLVM-C.dll）
-- `-m elf`：Windows 上能生成合法 ELF 目标文件，但缺 Linux CRT/sysroot 无法链接，给出清晰指引；
-  待 Linux 环境验证完整链接与运行（挂机宝 SSH 凭据已失效，认证失败）
+- `-m elf`：Windows 上能生成合法 ELF 目标文件，但因缺 Linux CRT/sysroot 无法在本机链接，给出清晰指引（目标文件已保留，可传 Linux 链接）
+- **Linux ELF 实机验证已完成**（2026-12-12）：挂机宝 Debian 12 x86_64（SSH 211.101.234.22:23814）
+  - Windows 生成的 `hello_elf.o`（ELF 64-bit LSB relocatable, x86-64）上传后，Linux 上 `gcc -no-pie` 链接成功
+  - 运行输出 `big` / `45`，退出码 0，与解释器/WASM/exe 后端完全一致
+  - 据此改进 `link_executable`：Elf 目标在 Linux 主机上自动选 clang→gcc→cc 并加 `-no-pie`；Windows 主机上明确提示无法链接 ELF
+  - 回归验证：`cargo build/test/clippy --workspace` 全通过，`-m exe` 仍输出 `big`/`45`
 
 ## 阶段 3：WASM 后端 + `.injx` 包（已完成）
 

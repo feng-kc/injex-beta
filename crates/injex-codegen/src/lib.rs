@@ -103,36 +103,65 @@ pub fn emit_object_file(
         .map_err(|e| CodegenError { message: format!("写入目标文件失败: {}", e) })
 }
 
-/// 用 clang 把目标文件链接为可执行文件。
+/// 用系统链接器把目标文件链接为可执行文件。
 ///
-/// `clang` 需可在 PATH 中找到（随 LLVM 一起安装）。
+/// - Exe（Windows PE）：用 clang（LLVM 19，需 VS Build Tools 提供 CRT）。
+/// - Elf（Linux）：优先 clang，找不到则用 gcc/cc；产物为非 PIE（IR 使用绝对地址重定位）。
 pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> Result<(), CodegenError> {
-    let clang = find_clang().ok_or_else(|| CodegenError {
-        message: "找不到 clang。请安装 LLVM 19 并将其 bin 目录加入 PATH。".to_owned(),
-    })?;
+    let (linker, args): (std::path::PathBuf, Vec<String>) = match target {
+        CodegenTarget::Exe => {
+            let clang = find_clang().ok_or_else(|| CodegenError {
+                message: "找不到 clang。请安装 LLVM 19 并将其 bin 目录加入 PATH。".to_owned(),
+            })?;
+            (clang, vec![])
+        }
+        CodegenTarget::Elf => {
+            if cfg!(target_os = "windows") {
+                // Windows 上的 clang/gcc 默认是 MSVC/MinGW 目标，无法链接 Linux ELF。
+                // 此时 .o 已生成，提示用户在 Linux 本机链接。
+                return Err(CodegenError {
+                    message: "Windows 上无法直接链接 Linux ELF（缺 Linux CRT/sysroot）。\n目标文件已生成，请将其传到 Linux 机器后用 gcc -no-pie 链接，或在 Linux 上直接运行 injex build -m elf。".to_owned(),
+                });
+            }
+            // Linux 本地：clang → gcc → cc；非 PIE 链接。
+            if let Some(clang) = find_in_path(&["clang"]) {
+                (clang, vec!["-no-pie".to_owned()])
+            } else if let Some(gcc) = find_in_path(&["gcc"]) {
+                (gcc, vec!["-no-pie".to_owned()])
+            } else if let Some(cc) = find_in_path(&["cc"]) {
+                (cc, vec!["-no-pie".to_owned()])
+            } else {
+                return Err(CodegenError {
+                    message: "找不到 clang/gcc/cc 链接器。Linux 上请安装 build-essential 或 clang。".to_owned(),
+                });
+            }
+        }
+    };
 
-    let mut cmd = ProcessCommand::new(clang);
+    let mut cmd = ProcessCommand::new(&linker);
     cmd.arg(object);
     cmd.arg("-o").arg(output);
-    if target == CodegenTarget::Elf {
-        cmd.arg("-target").arg("x86_64-unknown-linux-gnu");
-        cmd.arg("-fuse-ld=lld");
+    for a in &args {
+        cmd.arg(a);
     }
     let status = cmd.status().map_err(|e| CodegenError {
-        message: format!("启动 clang 失败: {}", e),
+        message: format!("启动链接器 {} 失败: {}", linker.display(), e),
     })?;
     if !status.success() {
         return Err(CodegenError {
-            message: format!("clang 链接失败（退出码 {:?}）。\n提示：Windows 上需 VS Build Tools 提供 CRT 库；\nLinux ELF 交叉链接需对应 sysroot 与 lld。", status.code()),
+            message: format!(
+                "链接失败（{}，退出码 {:?}）。\n提示：Windows Exe 需 VS Build Tools 提供 CRT；\nWindows 上交叉链接 ELF 需 Linux sysroot（请在 Linux 本机 -m elf 编译）。",
+                linker.display(), status.code()
+            ),
         });
     }
     Ok(())
 }
 
-fn find_clang() -> Option<std::path::PathBuf> {
+fn find_in_path(names: &[&str]) -> Option<std::path::PathBuf> {
     if let Ok(path) = std::env::var("PATH") {
         for dir in path.split(';').chain(path.split(':')) {
-            for name in ["clang.exe", "clang"] {
+            for name in names {
                 let candidate = std::path::Path::new(dir).join(name);
                 if candidate.exists() {
                     return Some(candidate);
@@ -140,11 +169,14 @@ fn find_clang() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let default = std::path::PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
-    if default.exists() {
-        return Some(default);
-    }
     None
+}
+
+fn find_clang() -> Option<std::path::PathBuf> {
+    find_in_path(&["clang.exe", "clang"]).or_else(|| {
+        let default = std::path::PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
+        if default.exists() { Some(default) } else { None }
+    })
 }
 
 fn build_module<'ctx>(
