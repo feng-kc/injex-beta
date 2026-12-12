@@ -25,10 +25,14 @@ pub enum IrType {
     Void,
     /// 32 位整数（对应 Injex `i32` 与 `bool` 的运行时表示）。
     I32,
+    /// 8 位无符号整数（wasm/LLVM 中以 i32 承载，语义范围 0..=255）。
+    U8,
     /// 布尔值。
     Bool,
     /// 字符串（指向全局字符串常量的指针）。
     Str,
+    /// 结构体值（索引到 [`Module::structs`]，值本身为指向实例内存的指针）。
+    Struct(usize),
 }
 
 impl fmt::Display for IrType {
@@ -36,9 +40,44 @@ impl fmt::Display for IrType {
         match self {
             IrType::Void => write!(f, "void"),
             IrType::I32 => write!(f, "i32"),
+            IrType::U8 => write!(f, "u8"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "string"),
+            IrType::Struct(id) => write!(f, "struct#{}", id),
         }
+    }
+}
+
+/// struct 字段的 IR 描述。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructFieldInfo {
+    /// 字段名。
+    pub name: String,
+    /// 字段类型。
+    pub ty: IrType,
+    /// 在实例内存块中的字节偏移（每字段 4 字节）。
+    pub offset: u32,
+}
+
+/// struct 的 IR 描述（布局信息供 wasm codegen 使用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructInfo {
+    /// 类型名（源码中的 struct 名）。
+    pub name: String,
+    /// 字段（按声明顺序）。
+    pub fields: Vec<StructFieldInfo>,
+    /// 实例总字节大小。
+    pub size: u32,
+}
+
+impl StructInfo {
+    /// 查找字段，返回 `(字段信息, 序号)`。
+    pub fn field(&self, name: &str) -> Option<(&StructFieldInfo, usize)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == name)
+            .map(|(idx, f)| (f, idx))
     }
 }
 
@@ -47,6 +86,8 @@ impl fmt::Display for IrType {
 pub enum Operand {
     /// 整数字面量。
     ConstI32(i64),
+    /// u8 字面量。
+    ConstU8(u8),
     /// 布尔字面量。
     ConstBool(bool),
     /// 字符串常量在 [`Module::strings`] 中的索引。
@@ -158,6 +199,64 @@ pub enum Instr {
         /// 返回类型。
         ty: IrType,
     },
+    /// 构造结构体实例：分配实例内存并写入各字段。结果为实例指针。
+    StructNew {
+        /// 结果指针值编号。
+        id: VarId,
+        /// struct 在模块注册表里的索引。
+        struct_id: usize,
+        /// 按字段声明顺序排列的字段值。
+        fields: Vec<Operand>,
+        /// 与 `fields` 一一对应的字段字节偏移。
+        field_offsets: Vec<u32>,
+    },
+    /// 读取结构体字段（编译为 `i32.load(base + offset)`）。
+    FieldLoad {
+        /// 结果值编号。
+        id: VarId,
+        /// 实例指针操作数。
+        base: Operand,
+        /// 字段字节偏移。
+        offset: u32,
+        /// 字段类型。
+        ty: IrType,
+    },
+    /// 写入结构体字段（编译为 `i32.store(base + offset)`）。
+    FieldStore {
+        /// 实例指针操作数。
+        base: Operand,
+        /// 字段字节偏移。
+        offset: u32,
+        /// 待写入值。
+        val: Operand,
+    },
+    /// 结构体值拷贝（Copy 语义）：分配新实例并复制全部字节。
+    StructCopy {
+        /// 结果指针值编号。
+        id: VarId,
+        /// 源实例指针。
+        src: Operand,
+        /// 拷贝字节数。
+        size: u32,
+    },
+    /// 显式类型转换（不做隐式转换；仅 u8_to_i32 / i32_to_u8）。
+    Cast {
+        /// 结果值编号。
+        id: VarId,
+        /// 转换方向。
+        op: CastOp,
+        /// 源操作数。
+        val: Operand,
+    },
+}
+
+/// 显式类型转换方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastOp {
+    /// `u8 -> i32`（零扩展）。
+    U8ToI32,
+    /// `i32 -> u8`（截断到低 8 位）。
+    I32ToU8,
 }
 
 /// 基本块终止符。
@@ -226,6 +325,8 @@ pub struct Module {
     pub globals: Vec<Global>,
     /// 字符串常量池。
     pub strings: Vec<String>,
+    /// struct 类型注册表（索引即 `IrType::Struct` 的值）。
+    pub structs: Vec<StructInfo>,
 }
 
 /// Lowering 错误。
@@ -243,40 +344,72 @@ impl fmt::Display for LowerError {
     }
 }
 
-fn to_ir_type(ty: AstType) -> Result<IrType, LowerError> {
+fn to_ir_type(ty: &AstType, structs: &[StructInfo]) -> Result<IrType, LowerError> {
     match ty {
         AstType::I32 => Ok(IrType::I32),
+        AstType::U8 => Ok(IrType::U8),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
+        AstType::Named(name) => structs
+            .iter()
+            .position(|s| s.name == *name)
+            .map(IrType::Struct)
+            .ok_or_else(|| LowerError {
+                pos: Position::default(),
+                message: format!("未定义的 struct 类型 '{}'", name),
+            }),
         AstType::I64 | AstType::F64 => Err(LowerError {
             pos: Position::default(),
-            message: format!("v0.1 原生后端暂不支持类型 {}", ty_name(ty)),
+            message: format!("暂不支持类型 {}", ty_name(ty)),
         }),
     }
 }
 
-fn ty_name(ty: AstType) -> &'static str {
+fn ty_name(ty: &AstType) -> String {
     match ty {
-        AstType::I32 => "i32",
-        AstType::I64 => "i64",
-        AstType::F64 => "f64",
-        AstType::Bool => "bool",
-        AstType::Str => "string",
+        AstType::I32 => "i32".to_owned(),
+        AstType::U8 => "u8".to_owned(),
+        AstType::I64 => "i64".to_owned(),
+        AstType::F64 => "f64".to_owned(),
+        AstType::Bool => "bool".to_owned(),
+        AstType::Str => "string".to_owned(),
+        AstType::Named(n) => n.clone(),
     }
 }
 
 /// 将 AST 程序降级为 IxIR 模块。
 pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
+    // 1. 先构建 struct 注册表（字段 4 字节对齐排列；嵌套 struct 存指针，亦 4 字节）。
+    let mut structs: Vec<StructInfo> = Vec::new();
+    for item in &program.items {
+        if let Item::Struct(def) = item {
+            let mut fields = Vec::new();
+            for (i, f) in def.fields.iter().enumerate() {
+                fields.push(StructFieldInfo {
+                    name: f.name.clone(),
+                    ty: simple_field_type(&f.ty, &structs, f.pos)?,
+                    offset: (i * 4) as u32,
+                });
+            }
+            structs.push(StructInfo {
+                name: def.name.clone(),
+                fields,
+                size: (def.fields.len() * 4) as u32,
+            });
+        }
+    }
+
+    // 2. 收集函数签名。
     let mut sigs: HashMap<String, (Vec<IrType>, IrType)> = HashMap::new();
     for item in &program.items {
         if let Item::Fn(f) = item {
             let params = f
                 .params
                 .iter()
-                .map(|p| to_ir_type(p.ty))
+                .map(|p| to_ir_type(&p.ty, &structs))
                 .collect::<Result<Vec<_>, _>>()?;
-            let ret = match f.ret {
-                Some(t) => to_ir_type(t)?,
+            let ret = match &f.ret {
+                Some(t) => to_ir_type(t, &structs)?,
                 None => IrType::Void,
             };
             sigs.insert(f.name.clone(), (params, ret));
@@ -290,7 +423,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
 
     for item in &program.items {
         if let Item::Var(v) = item {
-            let ty = to_ir_type(v.ty)?;
+            let ty = to_ir_type(&v.ty, &structs)?;
             let init = const_operand(&v.init, &mut strings)?;
             let id = next_var;
             next_var += 1;
@@ -315,6 +448,8 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
                 strings: &mut strings,
                 sigs: &sigs,
                 globals: &global_map,
+                structs: &structs,
+                struct_names: structs.iter().map(|s| s.name.clone()).collect(),
                 types: initial_types,
                 locals: HashMap::new(),
                 var_counter: &mut next_var,
@@ -333,12 +468,40 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         functions,
         globals,
         strings,
+        structs,
     })
+}
+
+/// struct 字段类型解析：仅允许标量或已定义 struct（递归已在 parser 校验）。
+fn simple_field_type(
+    ty: &AstType,
+    structs: &[StructInfo],
+    pos: Position,
+) -> Result<IrType, LowerError> {
+    match ty {
+        AstType::I32 => Ok(IrType::I32),
+        AstType::U8 => Ok(IrType::U8),
+        AstType::Bool => Ok(IrType::Bool),
+        AstType::Str => Ok(IrType::Str),
+        AstType::Named(name) => structs
+            .iter()
+            .position(|s| s.name == *name)
+            .map(IrType::Struct)
+            .ok_or_else(|| LowerError {
+                pos,
+                message: format!("struct 字段使用了未定义类型 '{}'", name),
+            }),
+        AstType::I64 | AstType::F64 => Err(LowerError {
+            pos,
+            message: format!("struct 字段不支持类型 '{}'", ty_name(ty)),
+        }),
+    }
 }
 
 fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, LowerError> {
     match &expr.kind {
         ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
+        ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::StrLit(s) => {
             let idx = intern(s, strings);
@@ -375,6 +538,8 @@ struct FnLowerer<'a> {
     strings: &'a mut Vec<String>,
     sigs: &'a HashMap<String, (Vec<IrType>, IrType)>,
     globals: &'a HashMap<String, VarId>,
+    structs: &'a [StructInfo],
+    struct_names: Vec<String>,
     types: HashMap<VarId, IrType>,
     locals: HashMap<String, VarId>,
     var_counter: &'a mut VarId,
@@ -418,6 +583,7 @@ impl<'a> FnLowerer<'a> {
     fn operand_type(&self, op: &Operand) -> IrType {
         match op {
             Operand::ConstI32(_) => IrType::I32,
+            Operand::ConstU8(_) => IrType::U8,
             Operand::ConstBool(_) => IrType::Bool,
             Operand::Str(_) => IrType::Str,
             Operand::Var(id) => *self.types.get(id).unwrap_or(&IrType::I32),
@@ -444,15 +610,15 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn lower_fn(&mut self, f: &FnDecl) -> Result<Function, LowerError> {
-        let ret = match f.ret {
-            Some(t) => to_ir_type(t)?,
+        let ret = match &f.ret {
+            Some(t) => to_ir_type(t, self.structs)?,
             None => IrType::Void,
         };
 
         let mut param_ids = Vec::new();
         let mut param_names = Vec::new();
         for p in &f.params {
-            let ty = to_ir_type(p.ty)?;
+            let ty = to_ir_type(&p.ty, self.structs)?;
             let value_id = self.next_id();
             self.types.insert(value_id, ty);
             let ptr = self.next_id();
@@ -501,8 +667,10 @@ impl<'a> FnLowerer<'a> {
     fn lower_stmt(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
         match stmt {
             Stmt::Let(decl) => {
-                let ty = to_ir_type(decl.ty)?;
+                let ty = to_ir_type(&decl.ty, self.structs)?;
                 let init = self.lower_expr(&decl.init)?;
+                let init = self.coerce_operand(init, ty, decl.pos)?;
+                let init = self.copy_if_struct(init);
                 let ptr = self.next_id();
                 self.types.insert(ptr, ty);
                 self.emit(Instr::Alloca { id: ptr, ty });
@@ -514,7 +682,10 @@ impl<'a> FnLowerer<'a> {
             }
             Stmt::Return { value, .. } => {
                 let val = match value {
-                    Some(e) => Some(self.lower_expr(e)?),
+                    Some(e) => {
+                        let v = self.lower_expr(e)?;
+                        Some(self.copy_if_struct(v))
+                    }
                     None => None,
                 };
                 self.terminate(Terminator::Ret(val));
@@ -583,6 +754,7 @@ impl<'a> FnLowerer<'a> {
     fn lower_expr(&mut self, expr: &Expr) -> Result<Operand, LowerError> {
         match &expr.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
+            ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
             ExprKind::StrLit(s) => {
                 let idx = intern(s, self.strings);
@@ -592,6 +764,90 @@ impl<'a> FnLowerer<'a> {
                 let slot = self.slot_for(name, expr.pos)?;
                 let ty = self.slot_type(slot);
                 Ok(self.load(slot, ty))
+            }
+            ExprKind::StructLiteral { name, fields } => {
+                let struct_id = self
+                    .struct_names
+                    .iter()
+                    .position(|n| n == name)
+                    .ok_or_else(|| LowerError {
+                        pos: expr.pos,
+                        message: format!("未定义的 struct 类型 '{}'", name),
+                    })?;
+                let info = self.structs[struct_id].clone();
+                // 校验字段完整性与未知字段。
+                for (fname, _) in fields {
+                    if info.field(fname).is_none() {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!("struct '{}' 无字段 '{}'", name, fname),
+                        });
+                    }
+                }
+                if fields.len() != info.fields.len() {
+                    return Err(LowerError {
+                        pos: expr.pos,
+                        message: format!(
+                            "struct '{}' 需要 {} 个字段，实际提供 {} 个",
+                            name,
+                            info.fields.len(),
+                            fields.len()
+                        ),
+                    });
+                }
+                // 按声明顺序排列字段值。
+                let mut values: Vec<Option<Operand>> = vec![None; info.fields.len()];
+                for (fname, fexpr) in fields {
+                    let (_, idx) = info.field(fname).unwrap();
+                    let v = self.lower_expr(fexpr)?;
+                    let expected = info.fields[idx].ty;
+                    let v = self.coerce_operand(v, expected, fexpr.pos)?;
+                    values[idx] = Some(v);
+                }
+                let values: Vec<Operand> = values
+                    .into_iter()
+                    .map(|v| v.ok_or_else(|| LowerError {
+                        pos: expr.pos,
+                        message: format!("struct '{}' 缺少字段初始化", name),
+                    }))
+                    .collect::<Result<_, _>>()?;
+                let id = self.next_id();
+                self.types.insert(id, IrType::Struct(struct_id));
+                self.emit(Instr::StructNew {
+                    id,
+                    struct_id,
+                    fields: values,
+                    field_offsets: info.fields.iter().map(|f| f.offset).collect(),
+                });
+                Ok(Operand::Var(id))
+            }
+            ExprKind::FieldAccess { object, field } => {
+                let base = self.lower_expr(object)?;
+                let base_ty = self.operand_type(&base);
+                let struct_id = match base_ty {
+                    IrType::Struct(id) => id,
+                    other => {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!("字段访问需要 struct 值，发现 {}", other),
+                        });
+                    }
+                };
+                let info = &self.structs[struct_id];
+                let (finfo, _) = info.field(field).ok_or_else(|| LowerError {
+                    pos: expr.pos,
+                    message: format!("struct '{}' 无字段 '{}'", info.name, field),
+                })?;
+                let (offset, ty) = (finfo.offset, finfo.ty);
+                let id = self.next_id();
+                self.types.insert(id, ty);
+                self.emit(Instr::FieldLoad {
+                    id,
+                    base,
+                    offset,
+                    ty,
+                });
+                Ok(Operand::Var(id))
             }
             ExprKind::Unary { op, operand, .. } => {
                 let val = self.lower_expr(operand)?;
@@ -610,19 +866,49 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 if *op == AstBinOp::Assign {
-                    let name = match &lhs.kind {
-                        ExprKind::Var(n) => n.clone(),
+                    match &lhs.kind {
+                        ExprKind::Var(n) => {
+                            let slot = self.slot_for(n, expr.pos)?;
+                            let expected = self.slot_type(slot);
+                            let val = self.lower_expr(rhs)?;
+                            let val = self.coerce_operand(val, expected, expr.pos)?;
+                            self.emit(Instr::Store { ptr: slot, val: val.clone() });
+                            return Ok(val);
+                        }
+                        ExprKind::FieldAccess { object, field } => {
+                            let base = self.lower_expr(object)?;
+                            let base_ty = self.operand_type(&base);
+                            let struct_id = match base_ty {
+                                IrType::Struct(id) => id,
+                                other => {
+                                    return Err(LowerError {
+                                        pos: expr.pos,
+                                        message: format!("字段赋值需要 struct 值，发现 {}", other),
+                                    });
+                                }
+                            };
+                            let info = &self.structs[struct_id];
+                            let (finfo, _) = info.field(field).ok_or_else(|| LowerError {
+                                pos: expr.pos,
+                                message: format!("struct '{}' 无字段 '{}'", info.name, field),
+                            })?;
+                            let (offset, fty) = (finfo.offset, finfo.ty);
+                            let val = self.lower_expr(rhs)?;
+                            let val = self.coerce_operand(val, fty, expr.pos)?;
+                            self.emit(Instr::FieldStore {
+                                base,
+                                offset,
+                                val: val.clone(),
+                            });
+                            return Ok(val);
+                        }
                         _ => {
                             return Err(LowerError {
                                 pos: expr.pos,
-                                message: "赋值运算符左侧必须是变量".to_owned(),
+                                message: "赋值运算符左侧必须是变量或结构体字段".to_owned(),
                             });
                         }
-                    };
-                    let slot = self.slot_for(&name, expr.pos)?;
-                    let val = self.lower_expr(rhs)?;
-                    self.emit(Instr::Store { ptr: slot, val: val.clone() });
-                    return Ok(val);
+                    }
                 }
 
                 let l = self.lower_expr(lhs)?;
@@ -642,6 +928,25 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Call { name, args } => {
                 if name == "print" {
                     return self.lower_print(args, expr.pos);
+                }
+                // 显式转换内置函数（不做隐式转换）。
+                if name == "u8_to_i32" || name == "i32_to_u8" {
+                    if args.len() != 1 {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!("'{}' 需要 1 个参数", name),
+                        });
+                    }
+                    let val = self.lower_expr(&args[0])?;
+                    let (op, ty) = if name == "u8_to_i32" {
+                        (CastOp::U8ToI32, IrType::I32)
+                    } else {
+                        (CastOp::I32ToU8, IrType::U8)
+                    };
+                    let id = self.next_id();
+                    self.types.insert(id, ty);
+                    self.emit(Instr::Cast { id, op, val });
+                    return Ok(Operand::Var(id));
                 }
                 // symbiosis 宿主 API：签名在此定型，权限由后端/runtime 检查。
                 let (param_types, ret) = match symbiosis_signature(name) {
@@ -667,8 +972,10 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let mut vals = Vec::new();
-                for arg in args {
-                    vals.push(self.lower_expr(arg)?);
+                for (arg, expected) in args.iter().zip(param_types.iter()) {
+                    let v = self.lower_expr(arg)?;
+                    let v = self.coerce_operand(v, *expected, arg.pos)?;
+                    vals.push(self.copy_if_struct(v));
                 }
                 let id = if ret == IrType::Void {
                     None
@@ -702,6 +1009,18 @@ impl<'a> FnLowerer<'a> {
                 });
             }
             let val = self.lower_expr(arg)?;
+            let val = if self.operand_type(&val) == IrType::U8 {
+                let id = self.next_id();
+                self.types.insert(id, IrType::I32);
+                self.emit(Instr::Cast {
+                    id,
+                    op: CastOp::U8ToI32,
+                    val,
+                });
+                Operand::Var(id)
+            } else {
+                val
+            };
             let callee = match self.operand_type(&val) {
                 IrType::I32 => "ix_print_i32",
                 IrType::Bool => "ix_print_bool",
@@ -709,7 +1028,7 @@ impl<'a> FnLowerer<'a> {
                 other => {
                     return Err(LowerError {
                         pos,
-                        message: format!("print 不支持类型 {}", other),
+                        message: format!("print 不支持类型 {}（请访问 struct 字段）", other),
                     });
                 }
             };
@@ -731,6 +1050,53 @@ impl<'a> FnLowerer<'a> {
 
     fn slot_type(&self, slot: VarId) -> IrType {
         *self.types.get(&slot).unwrap_or(&IrType::I32)
+    }
+
+    /// struct 为 Copy 语义：每次赋值/传参/返回都深拷贝实例，避免别名。
+    fn copy_if_struct(&mut self, val: Operand) -> Operand {
+        let ty = self.operand_type(&val);
+        let IrType::Struct(struct_id) = ty else {
+            return val;
+        };
+        let size = self.structs[struct_id].size;
+        let id = self.next_id();
+        self.types.insert(id, ty);
+        self.emit(Instr::StructCopy {
+            id,
+            src: val,
+            size,
+        });
+        Operand::Var(id)
+    }
+
+    /// 显式转换点由内置函数提供；此处只处理上下文推断（如 `let b: u8 = 5;`）
+    /// 与标量类型一致性校验，绝不引入跨语义隐式转换。
+    fn coerce_operand(
+        &mut self,
+        val: Operand,
+        expected: IrType,
+        pos: Position,
+    ) -> Result<Operand, LowerError> {
+        let actual = self.operand_type(&val);
+        if actual == expected {
+            return Ok(val);
+        }
+        // 整数字面量按上下文推断为 u8（仅在 0..=255 内）。
+        if expected == IrType::U8 && actual == IrType::I32 {
+            if let Operand::ConstI32(v) = val {
+                if (0..=255).contains(&v) {
+                    return Ok(Operand::ConstU8(v as u8));
+                }
+                return Err(LowerError {
+                    pos,
+                    message: format!("整数字面量 {} 超出 u8 范围 0..=255", v),
+                });
+            }
+        }
+        Err(LowerError {
+            pos,
+            message: format!("类型不匹配：需要 {}，发现 {}", expected, actual),
+        })
     }
 }
 

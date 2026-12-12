@@ -1,0 +1,5 @@
+struct Bad {
+    a: i32,
+    a: i32,
+}
+fn main() { print(1); }

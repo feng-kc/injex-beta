@@ -220,9 +220,17 @@ fn build_module<'ctx>(
         } else {
             match f.ret {
                 IrType::Void => ctx.void_type().fn_type(&param_types, false),
-                IrType::I32 => ctx.i32_type().fn_type(&param_types, false),
+                IrType::I32 | IrType::U8 => ctx.i32_type().fn_type(&param_types, false),
                 IrType::Bool => ctx.bool_type().fn_type(&param_types, false),
                 IrType::Str => ctx.ptr_type(AddressSpace::default()).fn_type(&param_types, false),
+                IrType::Struct(_) => {
+                    return Err(CodegenError {
+                        message: format!(
+                            "原生后端暂不支持 struct 返回值（函数 '{}'）；请使用 -m pkg",
+                            f.name
+                        ),
+                    });
+                }
             }
         };
         let fv = module.add_function(&f.name, fn_ty, None);
@@ -339,6 +347,28 @@ fn lower_instr<'ctx>(
                 values.insert(*id, v);
             }
         }
+        Instr::StructNew { .. }
+        | Instr::FieldLoad { .. }
+        | Instr::FieldStore { .. }
+        | Instr::StructCopy { .. } => {
+            return Err(CodegenError {
+                message: "原生后端（ELF/EXE）暂不支持 struct；请使用 `injex build -m pkg`（WASM 后端）".to_owned(),
+            });
+        }
+        Instr::Cast { id, op, val } => {
+            // u8 在 LLVM 侧以 i32 承载：u8_to_i32 恒等，i32_to_u8 截断到低 8 位。
+            let v = lower_operand(ctx, val, values, string_ptrs)?.into_int_value();
+            let result = match op {
+                injex_ir::CastOp::U8ToI32 => v,
+                injex_ir::CastOp::I32ToU8 => {
+                    let mask = ctx.i32_type().const_int(255, false);
+                    builder
+                        .build_and(v, mask, "u8_trunc")
+                        .map_err(builder_err)?
+                }
+            };
+            values.insert(*id, result.into());
+        }
     }
     Ok(())
 }
@@ -415,6 +445,7 @@ fn lower_operand<'ctx>(
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
     match op {
         Operand::ConstI32(v) => Ok(ctx.i32_type().const_int(*v as u64, true).into()),
+        Operand::ConstU8(v) => Ok(ctx.i32_type().const_int(u64::from(*v), false).into()),
         Operand::ConstBool(v) => Ok(ctx.bool_type().const_int(u64::from(*v), false).into()),
         Operand::Str(idx) => {
             let ptr = *string_ptrs
@@ -579,15 +610,17 @@ fn define_print_helpers<'ctx>(
 
 fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: IrType) -> BasicTypeEnum<'ctx> {
     match ty {
-        IrType::Void | IrType::I32 => ctx.i32_type().into(),
+        IrType::Void | IrType::I32 | IrType::U8 => ctx.i32_type().into(),
         IrType::Bool => ctx.bool_type().into(),
         IrType::Str => ctx.ptr_type(AddressSpace::default()).into(),
+        IrType::Struct(_) => ctx.i32_type().into(), // 不可达：struct 会在 lower_instr 前报错
     }
 }
 
 fn const_operand<'ctx>(ctx: &'ctx Context, op: &Operand) -> BasicValueEnum<'ctx> {
     match op {
         Operand::ConstI32(v) => ctx.i32_type().const_int(*v as u64, true).into(),
+        Operand::ConstU8(v) => ctx.i32_type().const_int(u64::from(*v), false).into(),
         Operand::ConstBool(v) => ctx.bool_type().const_int(u64::from(*v), false).into(),
         Operand::Str(_) => ctx.ptr_type(AddressSpace::default()).const_null().into(),
         Operand::Var(_) | Operand::Void => ctx.i32_type().const_zero().into(),

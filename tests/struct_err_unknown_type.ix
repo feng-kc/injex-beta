@@ -1,0 +1,4 @@
+struct Bad {
+    a: NoSuchType,
+}
+fn main() { print(1); }

@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::fmt;
 
 pub use injex_lexer::Position;
-use injex_parser::{BinOp, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, UnOp};
+use injex_parser::{
+    BinOp, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, StructDef, Type as AstType, UnOp,
+};
 pub use injex_std::{PermissionSet, ProcessInfo};
 use injex_std::{HostContext, Result as StdResult};
 
@@ -31,10 +33,14 @@ impl fmt::Display for RuntimeError {
 pub enum Value {
     /// 整数。
     Int(i64),
+    /// 8 位无符号整数。
+    U8(u8),
     /// 布尔值。
     Bool(bool),
     /// 字符串。
     Str(String),
+    /// 结构体实例（字段名 -> 值；Copy 语义通过 clone 实现）。
+    Struct(String, HashMap<String, Value>),
     /// 无返回值。
     Void,
 }
@@ -43,20 +49,33 @@ impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(v) => write!(f, "{}", v),
+            Value::U8(v) => write!(f, "{}", v),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(v) => write!(f, "{}", v),
+            Value::Struct(name, fields) => {
+                write!(f, "{} {{", name)?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}: {}", k, v)?;
+                }
+                write!(f, "}}")
+            }
             Value::Void => write!(f, "void"),
         }
     }
 }
 
 impl Value {
-    fn type_name(&self) -> &'static str {
+    fn type_name(&self) -> String {
         match self {
-            Value::Int(_) => "i32",
-            Value::Bool(_) => "bool",
-            Value::Str(_) => "string",
-            Value::Void => "void",
+            Value::Int(_) => "i32".to_owned(),
+            Value::U8(_) => "u8".to_owned(),
+            Value::Bool(_) => "bool".to_owned(),
+            Value::Str(_) => "string".to_owned(),
+            Value::Struct(name, _) => name.clone(),
+            Value::Void => "void".to_owned(),
         }
     }
 }
@@ -73,6 +92,7 @@ type Scope = HashMap<String, Value>;
 /// 树遍历解释器。
 pub struct Interpreter {
     funcs: HashMap<String, FnDecl>,
+    structs: HashMap<String, StructDef>,
     globals: Scope,
     output: Vec<String>,
     /// symbiosis 宿主上下文（权限 + 句柄表）。默认全拒绝。
@@ -102,8 +122,16 @@ impl Interpreter {
             }
         }
 
+        let mut structs = HashMap::new();
+        for item in &program.items {
+            if let Item::Struct(def) = item {
+                structs.insert(def.name.clone(), def.clone());
+            }
+        }
+
         let mut interp = Self {
             funcs,
+            structs,
             globals: HashMap::new(),
             output: Vec::new(),
             host: HostContext::new(permissions),
@@ -129,6 +157,41 @@ impl Interpreter {
 
     fn lookup(&self, name: &str) -> Option<Value> {
         self.globals.get(name).cloned()
+    }
+
+    /// 将更新后的 struct 写回其存储位置（当前仅支持变量路径，嵌套字段需逐层展开）。
+    fn assign_field(&mut self, target: &Expr, value: Value, pos: Position) -> Result<(), RuntimeError> {
+        match &target.kind {
+            ExprKind::Var(name) => {
+                if !self.globals.contains_key(name) {
+                    return Err(RuntimeError {
+                        pos,
+                        message: format!("未定义的变量 '{}'", name),
+                    });
+                }
+                self.globals.insert(name.clone(), value);
+                Ok(())
+            }
+            ExprKind::FieldAccess { object, field } => {
+                let mut parent = self.eval(object)?;
+                match &mut parent {
+                    Value::Struct(_, fields) => {
+                        fields.insert(field.clone(), value);
+                    }
+                    other => {
+                        return Err(RuntimeError {
+                            pos,
+                            message: format!("字段赋值需要 struct 值，发现 {}", other.type_name()),
+                        });
+                    }
+                }
+                self.assign_field(object, parent, pos)
+            }
+            _ => Err(RuntimeError {
+                pos,
+                message: "字段赋值的目标路径非法".to_owned(),
+            }),
+        }
     }
 
     fn call_user(&mut self, f: &FnDecl, args: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -160,7 +223,16 @@ impl Interpreter {
             }
         }
         Ok(match flow {
-            Flow::Return(v) => v,
+            Flow::Return(v) => match &f.ret {
+                Some(ty) => {
+                    let cv = coerce_to_type(v, ty, f.pos)?;
+                    match cv {
+                        Value::Struct(_, _) => cv.clone(),
+                        other => other,
+                    }
+                }
+                None => v,
+            },
             Flow::Normal => Value::Void,
         })
     }
@@ -234,6 +306,12 @@ impl Interpreter {
         match stmt {
             Stmt::Let(decl) => {
                 let value = self.eval(&decl.init)?;
+                let value = coerce_to_type(value, &decl.ty, decl.pos)?;
+                // struct 为 Copy 语义：clone 保证后续字段赋值不别名。
+                let value = match &value {
+                    Value::Struct(_, _) => value.clone(),
+                    _ => value,
+                };
                 self.globals.insert(decl.name.clone(), value);
                 Ok(Flow::Normal)
             }
@@ -293,12 +371,59 @@ impl Interpreter {
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
         match &expr.kind {
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
+            ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
             ExprKind::Var(name) => self.lookup(name).ok_or_else(|| RuntimeError {
                 pos: expr.pos,
                 message: format!("未定义的变量 '{}'", name),
             }),
+            ExprKind::StructLiteral { name, fields } => {
+                let def = self.structs.get(name).cloned().ok_or_else(|| RuntimeError {
+                    pos: expr.pos,
+                    message: format!("未定义的 struct 类型 '{}'", name),
+                })?;
+                if fields.len() != def.fields.len() {
+                    return Err(RuntimeError {
+                        pos: expr.pos,
+                        message: format!(
+                            "struct '{}' 需要 {} 个字段，实际提供 {} 个",
+                            name,
+                            def.fields.len(),
+                            fields.len()
+                        ),
+                    });
+                }
+                let mut values: HashMap<String, Value> = HashMap::new();
+                for (fname, fexpr) in fields {
+                    let fdef = def.fields.iter().find(|f| f.name == *fname).ok_or_else(|| {
+                        RuntimeError {
+                            pos: expr.pos,
+                            message: format!("struct '{}' 无字段 '{}'", name, fname),
+                        }
+                    })?;
+                    let v = self.eval(fexpr)?;
+                    let v = coerce_to_type(v, &fdef.ty, fexpr.pos)?;
+                    values.insert(fname.clone(), v);
+                }
+                Ok(Value::Struct(name.clone(), values))
+            }
+            ExprKind::FieldAccess { object, field } => {
+                let base = self.eval(object)?;
+                match base {
+                    Value::Struct(name, mut fields) => {
+                        let v = fields.remove(field).ok_or_else(|| RuntimeError {
+                            pos: expr.pos,
+                            message: format!("struct '{}' 无字段 '{}'", name, field),
+                        })?;
+                        Ok(v)
+                    }
+                    other => Err(RuntimeError {
+                        pos: expr.pos,
+                        message: format!("字段访问需要 struct 值，发现 {}", other.type_name()),
+                    }),
+                }
+            }
             ExprKind::Unary { op, operand } => {
                 let v = self.eval(operand)?;
                 match op {
@@ -320,24 +445,50 @@ impl Interpreter {
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 if *op == BinOp::Assign {
-                    let name = match &lhs.kind {
-                        ExprKind::Var(n) => n.clone(),
+                    match &lhs.kind {
+                        ExprKind::Var(n) => {
+                            let value = self.eval(rhs)?;
+                            if !self.globals.contains_key(n) {
+                                return Err(RuntimeError {
+                                    pos: expr.pos,
+                                    message: format!("未定义的变量 '{}'", n),
+                                });
+                            }
+                            self.globals.insert(n.clone(), value.clone());
+                            return Ok(value);
+                        }
+                        ExprKind::FieldAccess { object, field } => {
+                            let base = self.eval(object)?;
+                            let value = self.eval(rhs)?;
+                            let updated = match base {
+                                Value::Struct(name, mut fields) => {
+                                    if !fields.contains_key(field) {
+                                        return Err(RuntimeError {
+                                            pos: expr.pos,
+                                            message: format!("struct '{}' 无字段 '{}'", name, field),
+                                        });
+                                    }
+                                    fields.insert(field.clone(), value.clone());
+                                    Value::Struct(name, fields)
+                                }
+                                other => {
+                                    return Err(RuntimeError {
+                                        pos: expr.pos,
+                                        message: format!("字段赋值需要 struct 值，发现 {}", other.type_name()),
+                                    });
+                                }
+                            };
+                            // 将更新后的 struct 写回对象变量（支持 p 与 p.field 隔离语义）。
+                            self.assign_field(object, updated, expr.pos)?;
+                            return Ok(value);
+                        }
                         _ => {
                             return Err(RuntimeError {
                                 pos: expr.pos,
-                                message: "赋值运算符左侧必须是变量".to_owned(),
+                                message: "赋值运算符左侧必须是变量或结构体字段".to_owned(),
                             });
                         }
-                    };
-                    let value = self.eval(rhs)?;
-                    if !self.globals.contains_key(&name) {
-                        return Err(RuntimeError {
-                            pos: expr.pos,
-                            message: format!("未定义的变量 '{}'", name),
-                        });
                     }
-                    self.globals.insert(name, value.clone());
-                    return Ok(value);
                 }
 
                 let l = self.eval(lhs)?;
@@ -369,6 +520,32 @@ impl Interpreter {
                 for arg in args {
                     values.push(self.eval(arg)?);
                 }
+                if name == "u8_to_i32" || name == "i32_to_u8" {
+                    if values.len() != 1 {
+                        return Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!("'{}' 需要 1 个参数", name),
+                        });
+                    }
+                    return match (name.as_str(), &values[0]) {
+                        ("u8_to_i32", Value::U8(v)) => Ok(Value::Int(*v as i64)),
+                        ("i32_to_u8", Value::Int(v)) if (0..=255).contains(v) => {
+                            Ok(Value::U8(*v as u8))
+                        }
+                        ("i32_to_u8", Value::Int(v)) => Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!("i32 值 {} 超出 u8 范围 0..=255（需显式处理）", v),
+                        }),
+                        (_, other) => Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!(
+                                "'{}' 参数类型错误，发现 {}",
+                                name,
+                                other.type_name()
+                            ),
+                        }),
+                    };
+                }
                 if name == "print" {
                     let line = values
                         .iter()
@@ -385,7 +562,16 @@ impl Interpreter {
                     pos: expr.pos,
                     message: format!("调用未定义的函数 '{}'", name),
                 })?;
-                self.call_user(&f, values)
+                // 按形参类型做校验 / 上下文推断；struct clone 保证值拷贝语义。
+                let mut checked = Vec::new();
+                for (v, p) in values.iter().zip(f.params.iter()) {
+                    let cv = coerce_to_type(v.clone(), &p.ty, expr.pos)?;
+                    checked.push(match cv {
+                        Value::Struct(_, _) => cv.clone(),
+                        other => other,
+                    });
+                }
+                self.call_user(&f, checked)
             }
         }
     }
@@ -540,6 +726,41 @@ fn op_symbol(op: BinOp) -> &'static str {
     }
 }
 
+/// 将运行时值按声明类型做一致性校验 / 上下文推断（不做跨语义隐式转换）。
+fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, RuntimeError> {
+    // 上下文推断：整数字面量按 u8 声明推断（仅 0..=255）。
+    if let (AstType::U8, Value::Int(v)) = (ty, &value) {
+        if (0..=255).contains(v) {
+            return Ok(Value::U8(*v as u8));
+        }
+        return Err(RuntimeError {
+            pos,
+            message: format!("整数字面量 {} 超出 u8 范围 0..=255", v),
+        });
+    }
+    let ok = match ty {
+        AstType::I32 => matches!(value, Value::Int(_)),
+        AstType::U8 => matches!(value, Value::U8(_)),
+        AstType::Bool => matches!(value, Value::Bool(_)),
+        AstType::Str => matches!(value, Value::Str(_)),
+        AstType::Named(name) => matches!(&value, Value::Struct(n, _) if n == name),
+        AstType::I64 | AstType::F64 => {
+            return Err(RuntimeError {
+                pos,
+                message: format!("类型 '{}' 尚未实现", ty),
+            });
+        }
+    };
+    if ok {
+        Ok(value)
+    } else {
+        Err(RuntimeError {
+            pos,
+            message: format!("类型不匹配：需要 {}，发现 {}", ty, value.type_name()),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,6 +771,43 @@ mod tests {
         let tokens = Lexer::new(src).tokenize().unwrap();
         let program = Parser::new(tokens).parse_program().unwrap();
         Interpreter::new(&program)?.run()
+    }
+
+    #[test]
+    fn runs_struct_basic() {
+        let src = r#"
+            struct P { pid: i32, tag: u8 }
+            fn make(n: i32) -> P { return P { pid: n, tag: 7u8 }; }
+            fn main() {
+                let p: P = P { pid: 1, tag: 3 };
+                print(p.pid);
+                p.pid = 42;
+                print(p.pid);
+                let q: P = make(100);
+                print(q.pid);
+                print(u8_to_i32(q.tag));
+                print(i32_to_u8(200));
+            }
+        "#;
+        assert_eq!(
+            run(src).unwrap(),
+            vec!["1", "42", "100", "7", "200"]
+        );
+    }
+
+    #[test]
+    fn struct_copy_is_by_value() {
+        let src = r#"
+            struct P { n: i32 }
+            fn main() {
+                let a: P = P { n: 1 };
+                let b: P = a;
+                b.n = 2;
+                print(a.n);
+                print(b.n);
+            }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["1", "2"]);
     }
 
     #[test]

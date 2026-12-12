@@ -1,0 +1,40 @@
+// 测试：struct 定义、构造、字段读写、作为返回值（v0.3 阶段一）
+// 验收：injex run tests/struct_basic.ix
+//       injex build tests/struct_basic.ix -m pkg -o struct_basic.injx
+//       injex-runtime struct_basic.injx
+// 三者输出必须一致。
+
+struct Process {
+    pid: i32,
+    name: string,
+    tag: u8,
+}
+
+fn make(pid: i32) -> Process {
+    return Process { pid: pid, name: "unknown", tag: 7u8 };
+}
+
+fn main() {
+    let p: Process = Process { pid: 1, name: "init", tag: 3 };
+    print(p.pid);
+    print(p.name);
+    print(p.tag);
+
+    // 字段写入
+    p.pid = 42;
+    p.tag = 9u8;
+    print(p.pid);
+    print(p.tag);
+
+    // 作为返回值 + 值拷贝语义
+    let q: Process = make(100);
+    print(q.pid);
+    print(q.name);
+    print(q.tag);
+
+    // 显式转换
+    let n: i32 = u8_to_i32(q.tag);
+    print(n);
+    let b: u8 = i32_to_u8(200);
+    print(b);
+}

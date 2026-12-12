@@ -47,6 +47,10 @@ const IOV_BASE: i32 = 24576;
 const NWRITTEN: i32 = 32768;
 /// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
 const HOST_STR_SLOT: i32 = 40960;
+/// struct 实例区：SP 槽（4 字节）+ 实例堆。2 页共 131072 字节，预留 64 KiB。
+const STRUCT_SP_ADDR: i32 = 65536;
+const STRUCT_BASE: i32 = 65540;
+const STRUCT_END: i32 = 131072;
 
 fn memarg(align: u32, offset: u64) -> MemArg {
     MemArg {
@@ -135,6 +139,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     // 字符串常量：每槽 [124 字节内容][4 字节小端长度]。
     // Data section (id 11) 必须在 Code section (id 10) 之后。
     let mut data = DataSection::new();
+    // struct bump 分配器 SP 初值 = STRUCT_BASE（小端 i32）。
+    data.active(0, &ConstExpr::i32_const(STRUCT_SP_ADDR), STRUCT_BASE.to_le_bytes());
     for (idx, s) in ix.strings.iter().enumerate() {
         let base = STR_BASE + (idx as i32) * STR_SLOT;
         let mut bytes = vec![0u8; STR_SLOT as usize];
@@ -168,6 +174,10 @@ struct LocalMap {
     tmp_neg: u32,
     tmp_base: u32,
     tmp_len: u32,
+    /// struct 分配器临时指针（源指针，不可被分配器覆盖）。
+    tmp_struct: u32,
+    /// struct 分配器内部临时（old_sp）。
+    tmp_alloc: u32,
 }
 
 impl LocalMap {
@@ -186,7 +196,11 @@ impl LocalMap {
         next += 1;
         let tmp_len = next;
         next += 1;
-        decls.push((6, ValType::I32));
+        let tmp_struct = next;
+        next += 1;
+        let tmp_alloc = next;
+        next += 1;
+        decls.push((8, ValType::I32));
         Self {
             regs: HashMap::new(),
             decls,
@@ -197,6 +211,8 @@ impl LocalMap {
             tmp_neg,
             tmp_base,
             tmp_len,
+            tmp_struct,
+            tmp_alloc,
         }
     }
 
@@ -234,7 +250,11 @@ fn encode_function(
                 Instr::Alloca { id, .. }
                 | Instr::Load { id, .. }
                 | Instr::Bin { id, .. }
-                | Instr::Unary { id, .. } => Some(*id),
+                | Instr::Unary { id, .. }
+                | Instr::StructNew { id, .. }
+                | Instr::FieldLoad { id, .. }
+                | Instr::StructCopy { id, .. }
+                | Instr::Cast { id, .. } => Some(*id),
                 Instr::Call { id: Some(id), .. } => Some(*id),
                 _ => None,
             };
@@ -360,6 +380,32 @@ fn emit_from(
     }
 }
 
+/// 在 struct 堆区分配 `size` 字节，结果指针留在 WASM 栈上。
+/// SP 单调增长；越界时触发 `unreachable` trap（v0.3 无所有权/回收）。
+fn emit_struct_alloc(size: i32, locals: &LocalMap, sink: &mut InstructionSink<'_>) {
+    // old_sp = load(STRUCT_SP_ADDR)
+    sink.i32_const(STRUCT_SP_ADDR);
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_alloc);
+    // if old_sp + size > STRUCT_END -> unreachable
+    sink.local_get(locals.tmp_alloc);
+    sink.i32_const(size);
+    sink.i32_add();
+    sink.i32_const(STRUCT_END);
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    sink.unreachable();
+    sink.end();
+    // SP = old_sp + size
+    sink.i32_const(STRUCT_SP_ADDR);
+    sink.local_get(locals.tmp_alloc);
+    sink.i32_const(size);
+    sink.i32_add();
+    sink.i32_store(memarg(2, 0));
+    // 结果 = old_sp
+    sink.local_get(locals.tmp_alloc);
+}
+
 fn br_target(term: &Option<Terminator>) -> Option<BlockId> {
     match term {
         Some(Terminator::Br(t)) => Some(*t),
@@ -374,6 +420,9 @@ fn lower_operand(
 ) -> Result<(), CodegenError> {
     match op {
         Operand::ConstI32(v) => {
+            sink.i32_const(*v as i32);
+        }
+        Operand::ConstU8(v) => {
             sink.i32_const(*v as i32);
         }
         Operand::ConstBool(v) => {
@@ -486,6 +535,67 @@ fn encode_instr(
             if let Some(id) = id {
                 sink.local_set(locals.get(*id)?);
             }
+        }
+        Instr::StructNew {
+            id, fields,
+            field_offsets,
+            ..
+        } => {
+            if fields.len() != field_offsets.len() {
+                return Err(err("StructNew 字段与偏移数量不一致"));
+            }
+            // 分配一块 size 字节的实例内存，指针留在栈上。
+            let size = field_offsets.len() as i32 * 4;
+            emit_struct_alloc(size, locals, sink);
+            // 用 tmp_struct 持有基址，逐字段 store。
+            sink.local_set(locals.tmp_struct);
+            for (val, offset) in fields.iter().zip(field_offsets.iter()) {
+                sink.local_get(locals.tmp_struct);
+                lower_operand(val, locals, sink)?;
+                sink.i32_store(memarg(2, *offset as u64));
+            }
+            sink.local_get(locals.tmp_struct);
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::FieldLoad {
+            id, base, offset, ..
+        } => {
+            lower_operand(base, locals, sink)?;
+            sink.i32_load(memarg(2, *offset as u64));
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::FieldStore {
+            base, offset, val, ..
+        } => {
+            lower_operand(base, locals, sink)?;
+            lower_operand(val, locals, sink)?;
+            sink.i32_store(memarg(2, *offset as u64));
+        }
+        Instr::StructCopy { id, src, size } => {
+            // 源指针 -> tmp_struct；分配新块 → tmp_val；memory.copy(dst, src, size)。
+            lower_operand(src, locals, sink)?;
+            sink.local_set(locals.tmp_struct);
+            emit_struct_alloc(*size as i32, locals, sink);
+            sink.local_set(locals.tmp_val);
+            sink.local_get(locals.tmp_val); // dst
+            sink.local_get(locals.tmp_struct); // src
+            sink.i32_const(*size as i32); // len
+            sink.memory_copy(0, 0);
+            sink.local_get(locals.tmp_val);
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::Cast { id, op, val } => {
+            lower_operand(val, locals, sink)?;
+            match op {
+                injex_ir::CastOp::U8ToI32 => {
+                    // 已在 i32 中，恒等。
+                }
+                injex_ir::CastOp::I32ToU8 => {
+                    sink.i32_const(255);
+                    sink.i32_and();
+                }
+            }
+            sink.local_set(locals.get(*id)?);
         }
     }
     Ok(())

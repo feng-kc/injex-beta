@@ -35,6 +35,8 @@ pub enum TokenKind {
     Ident(String),
     /// 整数字面量。
     Int(i64),
+    /// u8 整数字面量（`0u8` 后缀）。
+    IntU8(u8),
     /// 字符串字面量（已解码转义）。
     Str(String),
 
@@ -52,6 +54,8 @@ pub enum TokenKind {
     While,
     /// `use`
     Use,
+    /// `struct`
+    Struct,
     /// `true`
     True,
     /// `false`
@@ -59,6 +63,8 @@ pub enum TokenKind {
 
     /// `i32`
     KwI32,
+    /// `u8`
+    KwU8,
     /// `i64`
     KwI64,
     /// `f64`
@@ -117,6 +123,8 @@ pub enum TokenKind {
     Colon,
     /// `::`（路径分隔符，如 host::list）
     ColonColon,
+    /// `.`（字段访问，如 p.name）
+    Dot,
 }
 
 impl fmt::Display for TokenKind {
@@ -125,6 +133,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Eof => write!(f, "文件结束"),
             TokenKind::Ident(s) => write!(f, "标识符 '{}'", s),
             TokenKind::Int(v) => write!(f, "整数 '{}'", v),
+            TokenKind::IntU8(v) => write!(f, "u8 整数 '{}u8'", v),
             TokenKind::Str(s) => write!(f, "字符串 \"{}\"", s),
             TokenKind::Let => write!(f, "`let`"),
             TokenKind::Fn => write!(f, "`fn`"),
@@ -133,9 +142,11 @@ impl fmt::Display for TokenKind {
             TokenKind::Else => write!(f, "`else`"),
             TokenKind::While => write!(f, "`while`"),
             TokenKind::Use => write!(f, "`use`"),
+            TokenKind::Struct => write!(f, "`struct`"),
             TokenKind::True => write!(f, "`true`"),
             TokenKind::False => write!(f, "`false`"),
             TokenKind::KwI32 => write!(f, "类型 `i32`"),
+            TokenKind::KwU8 => write!(f, "类型 `u8`"),
             TokenKind::KwI64 => write!(f, "类型 `i64`"),
             TokenKind::KwF64 => write!(f, "类型 `f64`"),
             TokenKind::KwBool => write!(f, "类型 `bool`"),
@@ -164,6 +175,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Semicolon => write!(f, "`;`"),
             TokenKind::Colon => write!(f, "`:`"),
             TokenKind::ColonColon => write!(f, "`::`"),
+            TokenKind::Dot => write!(f, "`.`"),
         }
     }
 }
@@ -227,7 +239,18 @@ impl Lexer {
 
             if c.is_ascii_digit() {
                 let value = self.lex_int(pos)?;
-                out.push(Token { kind: TokenKind::Int(value), pos });
+                // `0u8` 后缀：u8 字面量，范围 0..=255。
+                if self.peek() == Some('u') && self.peek2() == Some('8') {
+                    self.bump();
+                    self.bump();
+                    let byte = u8::try_from(value).map_err(|_| LexError {
+                        pos,
+                        message: format!("u8 字面量 '{}' 超出范围 0..=255", value),
+                    })?;
+                    out.push(Token { kind: TokenKind::IntU8(byte), pos });
+                } else {
+                    out.push(Token { kind: TokenKind::Int(value), pos });
+                }
                 continue;
             }
             if c.is_alphabetic() || c == '_' {
@@ -442,6 +465,7 @@ impl Lexer {
                     TokenKind::Colon
                 }
             }
+            '.' => TokenKind::Dot,
             other => {
                 return Err(LexError {
                     pos,
@@ -462,9 +486,11 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "else" => TokenKind::Else,
         "while" => TokenKind::While,
         "use" => TokenKind::Use,
+        "struct" => TokenKind::Struct,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
         "i32" => TokenKind::KwI32,
+        "u8" => TokenKind::KwU8,
         "i64" => TokenKind::KwI64,
         "f64" => TokenKind::KwF64,
         "bool" => TokenKind::KwBool,
@@ -494,6 +520,16 @@ mod tests {
                 TokenKind::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn tokenizes_u8_suffix_and_struct_keyword() {
+        let tokens = Lexer::new("struct P { n: u8 = 255u8; }").tokenize().unwrap();
+        let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert!(kinds.contains(&TokenKind::Struct));
+        assert!(kinds.contains(&TokenKind::KwU8));
+        assert!(kinds.contains(&TokenKind::IntU8(255)));
+        assert!(Lexer::new("256u8").tokenize().is_err());
     }
 
     #[test]

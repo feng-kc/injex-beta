@@ -87,7 +87,19 @@
   - 验收 3：解释器与 WASM 行为一致（结构性比对，进程列表因运行时不同不逐字节比较）
 - [x] 仓库已推送至 https://github.com/feng-kc/injex-beta （main 分支）
 
-## 阶段 6：symbiosis 真实实现（进行中）
+## 阶段 7：v0.3 阶段一 — struct 定义与构造（已完成）
+
+- [x] lexer：`struct` / `u8` 关键字、`Nu8` 字面量、`.` 字段访问符号
+- [x] parser：StructDef / StructLiteral / FieldAccess AST；编译期校验（重名/重复字段/未知类型/递归）带行列号
+- [x] IR：IrType::U8 / IrType::Struct + StructNew / FieldLoad / FieldStore / StructCopy / Cast 指令；struct 布局注册表
+- [x] 解释器：Value::U8 / Value::Struct；Copy 语义（深拷贝）；字段读写与 u8 显式转换
+- [x] WASM codegen：线性内存 bump 分配器（64 KiB），FieldAccess 为 load offset，memory.copy 深拷贝
+- [x] LLVM 原生后端：u8 支持；struct 指令给出清晰错误（引导 -m pkg）
+- [x] 测试：`tests/struct_basic.ix` 解释器与 `-m pkg` 输出完全一致；3 个编译期错误 fixture；CI 验收
+- [x] `cargo build --workspace`、24 个单测、`cargo clippy -- -D warnings` 全通过
+- [ ] 提交与推送；后续阶段（方法 / Vec / 与 symbiosis 对接）
+
+## 阶段 6：symbiosis 真实实现（已完成）
 
 - [x] 四个占位 API 全部实现：`host::spawn`（启动进程返回句柄）、`inject::library`（Windows LoadLibraryW 注入）、
   `mem::write`（Linux /proc、Windows WriteProcessMemory）、`net::request`（HTTP GET + chunked 解码）

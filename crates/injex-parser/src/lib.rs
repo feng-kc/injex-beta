@@ -23,10 +23,12 @@ impl fmt::Display for ParseError {
 }
 
 /// 类型标注。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     /// 32 位有符号整数。
     I32,
+    /// 8 位无符号整数。
+    U8,
     /// 64 位有符号整数（预留，解释器暂不支持）。
     I64,
     /// 双精度浮点（预留，解释器暂不支持）。
@@ -35,6 +37,22 @@ pub enum Type {
     Bool,
     /// 字符串。
     Str,
+    /// 用户自定义 struct 类型（按名称引用）。
+    Named(String),
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::I32 => write!(f, "i32"),
+            Type::U8 => write!(f, "u8"),
+            Type::I64 => write!(f, "i64"),
+            Type::F64 => write!(f, "f64"),
+            Type::Bool => write!(f, "bool"),
+            Type::Str => write!(f, "string"),
+            Type::Named(n) => write!(f, "{}", n),
+        }
+    }
 }
 
 /// 二元运算符。
@@ -93,12 +111,28 @@ pub struct Expr {
 pub enum ExprKind {
     /// 整数字面量。
     IntLit(i64),
+    /// u8 字面量。
+    U8Lit(u8),
     /// 字符串字面量。
     StrLit(String),
     /// 布尔字面量。
     BoolLit(bool),
     /// 变量引用。
     Var(String),
+    /// 结构体字面量 `Name { field: expr, ... }`。
+    StructLiteral {
+        /// 结构体名。
+        name: String,
+        /// 按源码顺序的字段初始化列表。
+        fields: Vec<(String, Expr)>,
+    },
+    /// 字段访问 `obj.field`。
+    FieldAccess {
+        /// 对象表达式。
+        object: Box<Expr>,
+        /// 字段名。
+        field: String,
+    },
     /// 二元运算。
     Binary {
         /// 运算符。
@@ -206,6 +240,28 @@ pub struct FnDecl {
     pub pos: Position,
 }
 
+/// 结构体字段定义。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructField {
+    /// 字段名。
+    pub name: String,
+    /// 字段类型。
+    pub ty: Type,
+    /// 位置。
+    pub pos: Position,
+}
+
+/// 结构体定义。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    /// 结构体名。
+    pub name: String,
+    /// 字段列表（按声明顺序）。
+    pub fields: Vec<StructField>,
+    /// 位置。
+    pub pos: Position,
+}
+
 /// `use` 声明。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UseDecl {
@@ -220,6 +276,8 @@ pub struct UseDecl {
 pub enum Item {
     /// `use` 声明。
     Use(UseDecl),
+    /// 结构体定义。
+    Struct(StructDef),
     /// 全局变量声明。
     Var(VarDecl),
     /// 函数声明。
@@ -245,13 +303,15 @@ impl Parser {
         Self { tokens, idx: 0 }
     }
 
-    /// 解析整个程序。
+    /// 解析整个程序，并在返回前做 struct 静态校验。
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
         let mut items = Vec::new();
         while !self.check(&TokenKind::Eof) {
             items.push(self.parse_item()?);
         }
-        Ok(Program { items })
+        let program = Program { items };
+        validate_program(&program)?;
+        Ok(program)
     }
 
     fn peek(&self) -> &TokenKind {
@@ -313,6 +373,7 @@ impl Parser {
         let pos = self.peek_pos();
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
+            TokenKind::Struct => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Let => {
                 let decl = self.parse_var_decl()?;
                 self.expect(&TokenKind::Semicolon)?;
@@ -321,9 +382,35 @@ impl Parser {
             TokenKind::Fn => Ok(Item::Fn(self.parse_fn_decl()?)),
             other => Err(ParseError {
                 pos,
-                message: format!("顶层只支持 use / let / fn，发现 {}", other),
+                message: format!("顶层只支持 use / struct / let / fn，发现 {}", other),
             }),
         }
+    }
+
+    fn parse_struct_def(&mut self) -> Result<StructDef, ParseError> {
+        let pos = self.peek_pos();
+        self.bump(); // struct
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut fields: Vec<StructField> = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let fpos = self.peek_pos();
+            let (fname, _) = self.expect_ident()?;
+            self.expect(&TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            fields.push(StructField {
+                name: fname,
+                ty,
+                pos: fpos,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        // 结构体定义是语句，允许可选分号。
+        self.eat(&TokenKind::Semicolon);
+        Ok(StructDef { name, fields, pos })
     }
 
     fn parse_use(&mut self) -> Result<UseDecl, ParseError> {
@@ -347,17 +434,19 @@ impl Parser {
 
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         let pos = self.peek_pos();
-        let ty = match self.peek() {
+        let ty = match self.peek().clone() {
             TokenKind::KwI32 => Type::I32,
+            TokenKind::KwU8 => Type::U8,
             TokenKind::KwI64 => Type::I64,
             TokenKind::KwF64 => Type::F64,
             TokenKind::KwBool => Type::Bool,
             TokenKind::KwString => Type::Str,
+            TokenKind::Ident(name) => Type::Named(name),
             other => {
                 return Err(ParseError {
                     pos,
                     message: format!(
-                        "此处需要类型标注（i32 / i64 / f64 / bool / string），发现 {}",
+                        "此处需要类型标注（i32 / u8 / i64 / f64 / bool / string / 自定义 struct），发现 {}",
                         other
                     ),
                 });
@@ -507,31 +596,44 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr, ParseError> {
         let pos = self.peek_pos();
-        match self.peek() {
+        let mut expr = match self.peek() {
             TokenKind::Bang => {
                 self.bump();
                 let operand = self.parse_unary()?;
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::Unary {
                         op: UnOp::Not,
                         operand: Box::new(operand),
                     },
                     pos,
-                })
+                }
             }
             TokenKind::Minus => {
                 self.bump();
                 let operand = self.parse_unary()?;
-                Ok(Expr {
+                Expr {
                     kind: ExprKind::Unary {
                         op: UnOp::Neg,
                         operand: Box::new(operand),
                     },
                     pos,
-                })
+                }
             }
-            _ => self.parse_primary(),
+            _ => self.parse_primary()?,
+        };
+        // 后缀字段访问：p.name、a.b.c
+        while self.eat(&TokenKind::Dot) {
+            let (field, _) = self.expect_ident()?;
+            let fpos = expr.pos;
+            expr = Expr {
+                kind: ExprKind::FieldAccess {
+                    object: Box::new(expr),
+                    field,
+                },
+                pos: fpos,
+            };
         }
+        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
@@ -541,6 +643,13 @@ impl Parser {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::IntLit(v),
+                    pos,
+                })
+            }
+            TokenKind::IntU8(v) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::U8Lit(v),
                     pos,
                 })
             }
@@ -569,10 +678,12 @@ impl Parser {
                 self.bump();
                 // 路径调用：host::list() / mem::read(...) → 名称拼接为 "host::list"。
                 let mut path = name;
+                let mut is_path = false;
                 while self.eat(&TokenKind::ColonColon) {
                     let (seg, _) = self.expect_ident()?;
                     path.push_str("::");
                     path.push_str(&seg);
+                    is_path = true;
                 }
                 if self.eat(&TokenKind::LParen) {
                     let mut args = Vec::new();
@@ -587,6 +698,24 @@ impl Parser {
                     self.expect(&TokenKind::RParen)?;
                     Ok(Expr {
                         kind: ExprKind::Call { name: path, args },
+                        pos,
+                    })
+                } else if !is_path && self.check(&TokenKind::LBrace) {
+                    // 结构体字面量：Name { field: expr, ... }
+                    self.bump();
+                    let mut fields: Vec<(String, Expr)> = Vec::new();
+                    while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+                        let (fname, _) = self.expect_ident()?;
+                        self.expect(&TokenKind::Colon)?;
+                        let value = self.parse_expr()?;
+                        fields.push((fname, value));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RBrace)?;
+                    Ok(Expr {
+                        kind: ExprKind::StructLiteral { name: path, fields },
                         pos,
                     })
                 } else {
@@ -608,6 +737,119 @@ impl Parser {
             }),
         }
     }
+}
+
+/// 对程序做 struct 相关的静态校验：
+/// - struct 名重复
+/// - 字段重复
+/// - 未知类型（含未定义的 struct）
+/// - 递归定义（含间接递归）
+fn validate_program(program: &Program) -> Result<(), ParseError> {
+    use std::collections::{HashMap, HashSet};
+
+    // 1. 收集 struct 定义，检查重名与字段重复。
+    let mut defs: HashMap<String, &StructDef> = HashMap::new();
+    for item in &program.items {
+        if let Item::Struct(def) = item {
+            if defs.insert(def.name.clone(), def).is_some() {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!("struct '{}' 重复定义", def.name),
+                });
+            }
+            let mut seen = HashSet::new();
+            for field in &def.fields {
+                if !seen.insert(field.name.clone()) {
+                    return Err(ParseError {
+                        pos: field.pos,
+                        message: format!(
+                            "struct '{}' 中字段 '{}' 重复定义",
+                            def.name, field.name
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. 校验所有类型标注（struct 字段、变量、函数参数与返回值）中的命名类型。
+    let check_ty = |ty: &Type, pos: Position| -> Result<(), ParseError> {
+        match ty {
+            Type::Named(name) if !defs.contains_key(name) => Err(ParseError {
+                pos,
+                message: format!("未知类型 '{}'（未定义的 struct）", name),
+            }),
+            Type::I64 | Type::F64 => Err(ParseError {
+                pos,
+                message: format!("类型 '{}' 尚未实现", ty),
+            }),
+            _ => Ok(()),
+        }
+    };
+    for def in defs.values() {
+        for field in &def.fields {
+            check_ty(&field.ty, field.pos)?;
+        }
+    }
+    for item in &program.items {
+        match item {
+            Item::Var(v) => check_ty(&v.ty, v.pos)?,
+            Item::Fn(f) => {
+                for p in &f.params {
+                    check_ty(&p.ty, p.pos)?;
+                }
+                if let Some(ret) = &f.ret {
+                    check_ty(ret, f.pos)?;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. 检测递归定义（含间接递归）：在字段类型图上做 DFS。
+    fn visit(
+        name: &str,
+        defs: &HashMap<String, &StructDef>,
+        state: &mut HashMap<String, u8>,
+        stack: &mut Vec<String>,
+    ) -> Result<(), ParseError> {
+        state.insert(name.to_owned(), 1);
+        stack.push(name.to_owned());
+        if let Some(def) = defs.get(name) {
+            for field in &def.fields {
+                if let Type::Named(next) = &field.ty {
+                    match state.get(next).copied().unwrap_or(0) {
+                        1 => {
+                            let cycle_start = stack.iter().position(|n| n == next).unwrap_or(0);
+                            let mut cycle: Vec<String> =
+                                stack[cycle_start..].to_vec();
+                            cycle.push(next.clone());
+                            return Err(ParseError {
+                                pos: field.pos,
+                                message: format!(
+                                    "struct 递归定义不被允许: {}",
+                                    cycle.join(" -> ")
+                                ),
+                            });
+                        }
+                        0 => visit(next, defs, state, stack)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        stack.pop();
+        state.insert(name.to_owned(), 2);
+        Ok(())
+    }
+    let mut state: HashMap<String, u8> = HashMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    for name in defs.keys() {
+        if state.get(name).copied().unwrap_or(0) == 0 {
+            visit(name, &defs, &mut state, &mut stack)?;
+        }
+    }
+    Ok(())
 }
 
 fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
@@ -653,6 +895,33 @@ mod tests {
             }
             other => panic!("expected Fn, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn struct_validation_errors() {
+        let cases = [
+            "struct A { a: i32, a: i32 } fn main() {}",
+            "struct A { a: Nope } fn main() {}",
+            "struct A { b: B } struct B { a: A } fn main() {}",
+        ];
+        for src in cases {
+            let tokens = Lexer::new(src).tokenize().unwrap();
+            assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
+        }
+    }
+
+    #[test]
+    fn parses_struct_literal_and_field_access() {
+        let src = r#"
+            struct P { pid: i32, name: string }
+            fn main() {
+                let p: P = P { pid: 1, name: "init" };
+                print(p.pid);
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        assert!(matches!(program.items[0], Item::Struct(_)));
     }
 
     #[test]

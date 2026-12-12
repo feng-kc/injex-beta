@@ -5,6 +5,20 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（v0.3 阶段一：struct + u8）
+
+- **`u8` 基础类型**：`Nu8` 字面量、上下文推断、`u8_to_i32` / `i32_to_u8` 显式转换（无隐式转换）
+- **struct 定义与构造**：顶层 `struct Name { field: Type, ... }`，结构体字面量 `Name { ... }`，
+  字段访问 `obj.field` 与字段赋值 `obj.field = value`
+- **Copy 语义**：赋值/传参/返回值均深拷贝 struct；禁止递归定义（编译期带行列号报错）
+- **WASM struct 后端**：线性内存 bump 分配器（每字段 4 字节对齐），`FieldAccess` 为 `i32.load(base+offset)`；
+  解释器与 `-m pkg` 行为一致
+- **测试**：`tests/struct_basic.ix`（双路径输出一致）+ 3 个编译期错误 fixture；CI 新增对应验收
+
+### Changed
+
+- 原生后端（ELF/EXE）遇到 struct 指令给出清晰错误，引导使用 `-m pkg`
+
 ### Added
 
 - **symbiosis 真实实现**：四个占位 API 全部实现，均在任何系统调用前先做权限与句柄检查
