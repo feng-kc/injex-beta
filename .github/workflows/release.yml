@@ -1,0 +1,94 @@
+name: Release binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload assets to'
+        required: true
+        type: string
+        default: 'v0.2.0-beta.1'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TARGET_DIR: target
+  LLVM_VERSION: '19'
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (glibc 2.35)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 19
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+          # llvm.sh may write an LD_LIBRARY_PATH with empty entries; overwrite with a clean value
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p injex-cli -p injex-runtime
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          ./target/release/injex --version
+          out=$(./target/release/injex run tests/hello.ix)
+          echo "$out"
+          test "$out" = $'big\n45'
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          cp target/release/injex target/release/injex-runtime pkg/
+          # Ship the LLVM shared library that injex links against, so end users
+          # do not need a system LLVM install.
+          ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
+            if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
+          done
+          cat > pkg/README.txt <<'EOF'
+Injex v0.2.0-beta.1 - Linux x86_64 binary package
+==================================================
+
+Contents
+--------
+injex            Compiler / interpreter (run + build)
+injex-runtime    .injx package runtime
+libLLVM-19.so*   LLVM 19 runtime library required by injex (bundled)
+
+Usage
+-----
+Extract, then set the library search path:
+  export LD_LIBRARY_PATH="$(pwd):$LD_LIBRARY_PATH"
+
+Then:
+  ./injex run examples/01_hello.ix
+  ./injex build examples/01_hello.ix -m pkg -o hello.injx
+  ./injex-runtime hello.injx
+
+Compatibility
+-------------
+Built on Ubuntu 22.04 (glibc 2.35); works on Linux distros with glibc >= 2.35
+(Ubuntu 22.04+, Debian 12+, etc.).
+
+Notes
+-----
+- symbiosis APIs are denied by default; grant explicitly with --allow.
+- Write/inject/spawn/network APIs are placeholders (NotImplemented).
+- See injex-beta-syntax-and-examples.zip for syntax docs and 10 examples.
+EOF
+          (cd pkg && zip -r ../injex-beta-linux-x86_64.zip .)
+          ls -lh injex-beta-linux-x86_64.zip
+
+      - name: Upload asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ inputs.tag }}" injex-beta-linux-x86_64.zip --clobber
