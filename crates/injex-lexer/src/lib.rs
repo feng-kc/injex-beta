@@ -216,6 +216,145 @@ impl fmt::Display for TokenKind {
     }
 }
 
+impl TokenKind {
+    /// 返回该 token 种类在 `.ixlib` 宏表 codec v1 下的稳定数值编码。
+    ///
+    /// 编号一经发布不得改动；新增 variant 只能追加新编号并递增 codec 版本，
+    /// 以保证旧版 `.ixlib` 产物仍可被读取。带载荷 variant 仅编码种类，
+    /// payload 由格式层按下面的 variant 单独写入。
+    pub fn code(&self) -> u8 {
+        match self {
+            TokenKind::Eof => 1,
+            TokenKind::Ident(_) => 2,
+            TokenKind::Int(_) => 3,
+            TokenKind::IntU8(_) => 4,
+            TokenKind::IntI64(_) => 5,
+            TokenKind::Str(_) => 6,
+            TokenKind::Let => 7,
+            TokenKind::Fn => 8,
+            TokenKind::Return => 9,
+            TokenKind::If => 10,
+            TokenKind::Else => 11,
+            TokenKind::While => 12,
+            TokenKind::Use => 13,
+            TokenKind::Struct => 14,
+            TokenKind::Class => 15,
+            TokenKind::Permission => 16,
+            TokenKind::Throw => 17,
+            TokenKind::Try => 18,
+            TokenKind::Catch => 19,
+            TokenKind::Impl => 20,
+            TokenKind::Vec => 21,
+            TokenKind::True => 22,
+            TokenKind::False => 23,
+            TokenKind::KwI32 => 24,
+            TokenKind::KwU8 => 25,
+            TokenKind::KwI64 => 26,
+            TokenKind::KwF64 => 27,
+            TokenKind::KwBool => 28,
+            TokenKind::KwString => 29,
+            TokenKind::Plus => 30,
+            TokenKind::Minus => 31,
+            TokenKind::Star => 32,
+            TokenKind::Slash => 33,
+            TokenKind::Percent => 34,
+            TokenKind::EqEq => 35,
+            TokenKind::NotEq => 36,
+            TokenKind::Lt => 37,
+            TokenKind::Gt => 38,
+            TokenKind::Le => 39,
+            TokenKind::Ge => 40,
+            TokenKind::AndAnd => 41,
+            TokenKind::OrOr => 42,
+            TokenKind::Bang => 43,
+            TokenKind::Dollar => 44,
+            TokenKind::FatArrow => 45,
+            TokenKind::Assign => 46,
+            TokenKind::Arrow => 47,
+            TokenKind::LParen => 48,
+            TokenKind::RParen => 49,
+            TokenKind::LBracket => 50,
+            TokenKind::RBracket => 51,
+            TokenKind::LBrace => 52,
+            TokenKind::RBrace => 53,
+            TokenKind::Comma => 54,
+            TokenKind::Semicolon => 55,
+            TokenKind::Colon => 56,
+            TokenKind::ColonColon => 57,
+            TokenKind::Dot => 58,
+        }
+    }
+
+    /// 由 codec v1 编码还原 token 种类。
+    ///
+    /// 带载荷的 variant（`Ident`/`Int`/`IntU8`/`IntI64`/`Str`）返回空载荷占位，
+    /// 调用方需按 variant 读取并填入实际 payload；无载荷 variant 可直接使用。
+    /// 未知编码返回 `None`。
+    pub fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            1 => TokenKind::Eof,
+            2 => TokenKind::Ident(String::new()),
+            3 => TokenKind::Int(0),
+            4 => TokenKind::IntU8(0),
+            5 => TokenKind::IntI64(0),
+            6 => TokenKind::Str(String::new()),
+            7 => TokenKind::Let,
+            8 => TokenKind::Fn,
+            9 => TokenKind::Return,
+            10 => TokenKind::If,
+            11 => TokenKind::Else,
+            12 => TokenKind::While,
+            13 => TokenKind::Use,
+            14 => TokenKind::Struct,
+            15 => TokenKind::Class,
+            16 => TokenKind::Permission,
+            17 => TokenKind::Throw,
+            18 => TokenKind::Try,
+            19 => TokenKind::Catch,
+            20 => TokenKind::Impl,
+            21 => TokenKind::Vec,
+            22 => TokenKind::True,
+            23 => TokenKind::False,
+            24 => TokenKind::KwI32,
+            25 => TokenKind::KwU8,
+            26 => TokenKind::KwI64,
+            27 => TokenKind::KwF64,
+            28 => TokenKind::KwBool,
+            29 => TokenKind::KwString,
+            30 => TokenKind::Plus,
+            31 => TokenKind::Minus,
+            32 => TokenKind::Star,
+            33 => TokenKind::Slash,
+            34 => TokenKind::Percent,
+            35 => TokenKind::EqEq,
+            36 => TokenKind::NotEq,
+            37 => TokenKind::Lt,
+            38 => TokenKind::Gt,
+            39 => TokenKind::Le,
+            40 => TokenKind::Ge,
+            41 => TokenKind::AndAnd,
+            42 => TokenKind::OrOr,
+            43 => TokenKind::Bang,
+            44 => TokenKind::Dollar,
+            45 => TokenKind::FatArrow,
+            46 => TokenKind::Assign,
+            47 => TokenKind::Arrow,
+            48 => TokenKind::LParen,
+            49 => TokenKind::RParen,
+            50 => TokenKind::LBracket,
+            51 => TokenKind::RBracket,
+            52 => TokenKind::LBrace,
+            53 => TokenKind::RBrace,
+            54 => TokenKind::Comma,
+            55 => TokenKind::Semicolon,
+            56 => TokenKind::Colon,
+            57 => TokenKind::ColonColon,
+            58 => TokenKind::Dot,
+            _ => return None,
+        })
+    }
+}
+
 /// 一个带位置信息的 token。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {

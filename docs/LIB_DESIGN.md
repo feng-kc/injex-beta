@@ -140,6 +140,23 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
 | F9 | 保留库源文件路径/名称元数据，供"调用点 + 库内规则位置"双定位诊断 | 必 | 可选 | 必 |
 | F10 | `use` 的语义定义为"加载库符号表"；宏表必须在消费者 `expand_program` 之前装载 | 必 | 不适用 | 必 |
 
+### 节 2 落地对照（已实现，方案 a）
+
+实现位于 `crates/injex-codegen/src/ixlib.rs`，格式说明见 `INJX_FORMAT.md` 的 Foreign libraries 章节。
+
+| 编号 | 落地情况 |
+| --- | --- |
+| F1 | `manifest.toml` 的 `[injex].version = "0.1"` 与 `macro_model = none/restricted/full`（`MacroModel` 枚举） |
+| F2 | ZIP 内含可选 `macros.bin`；`none` 时宏表须为空且 `read_library` 拒绝非空，消费者忽略宏段 |
+| F3 | `SrcPos { file_id, line, column }` 随宏/规则/token 一同序列化，`file_id` 由 `sources.toml` 映射路径 |
+| F4 | `ExportedMacro.name` / `exports.symbols` 强制 `库名::` 前缀，构建时校验，否则拒绝 |
+| F5 | `[macros].hash` = FNV-1a 64（覆盖 `macros.bin` + `exports.symbols`）；`read_library` 校验一致性，节 5 据此失效全部消费者 |
+| F6 | `macros.bin` 存 `pattern`/`template` 原始 `Vec<Token>`（codec 1，小端）+ `rule_pos`/`def_pos`；token 字节序列往返无损 |
+| F7 | 格式只容纳完整未展开宏定义；`none` 与宏表非空互斥校验，不存在半展开态 |
+| F8 | `macros.bin` 不含任何类型信息；类型由消费者上下文推断（架构约束，测试 `macro_table_stores_raw_tokens_only_no_type_info`） |
+| F9 | `sources.toml` 的 `[files].files` 数组保存库源路径，索引即 `FileId`，供双定位诊断 |
+| F10 | 本节仅提供 `read_library` 供节 4 在消费者 `expand_program` 前装载；`use` 语义本身属节 3/4，未实现 |
+
 ## 4. 明确不做
 
 - ISSUE-7（异常元数据二进制分发）——单独阶段。

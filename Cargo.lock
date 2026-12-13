@@ -872,6 +872,7 @@ name = "injex-codegen"
 version = "0.1.0"
 dependencies = [
  "injex-ir",
+ "injex-lexer",
  "injex-std",
  "inkwell",
  "wasm-encoder 0.263.0",

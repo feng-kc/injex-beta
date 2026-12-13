@@ -14,6 +14,19 @@
 - **下一步**：逐个出 Prompt 实施库系统节 2（`.ixlib` 格式）→ 节 3/4（use 装载、宏表注册与展开）→ 节 5（缓存）。
   每节独立 commit `v0.5-lib: sN ...`，全量测试 + clippy 全绿后再 push。
 
+## 库系统节 2 状态小结（截至 2026-12-13）
+
+- **范围**：仅 `.ixlib` 文件格式（物理容器与序列化），不装载 `use`、不预展开宏、不实现链接与缓存。
+- **实现**：`crates/injex-codegen/src/ixlib.rs` 提供 `build_library` / `read_library` / `write_library`：
+  - ZIP 容器 = `manifest.toml`（宏模型 / 限定名导出表 / 宏表 hash / 权限）+ `macros.bin`（原始 token 流，
+    codec 1 小端，`TokenKind::code()` 稳定编码 1..=58）+ `sources.toml`（`FileId -> 源路径`）。
+  - `injex-lexer` 新增 `TokenKind::code/from_code` 稳定数值编码。
+  - 强制约束：限定名前缀校验、`none` 与宏表非空互斥、hash 不一致拒绝加载、宏产物零类型信息。
+- **文档**：`INJX_FORMAT.md` 新增 Foreign libraries 章节；`LIB_DESIGN.md` 第 3 节追加 F1-F10 节 2 落地对照；
+  `KNOWN_ISSUES.md` ISSUE-6 同步。
+- **验收**：`ixlib` 模块 8 个单测（含往返 token 流/位置/hash、hash 篡改拒绝、限定名与宏模型校验）全绿。
+- **下一步**：节 3（`use` 装载与库符号表）→ 节 4（消费者侧宏表注册与调用点展开，启用验收锚点）→ 节 5（缓存）。
+
 ## macOS 阶段节 2 状态小结（截至 2026-12-13）
 
 - **范围**：真实系统调用（root 路径已获用户确认）。不引入 Apple Silicon 专属优化、不做
@@ -324,5 +337,5 @@
 - [ ] 全局缓存 `~/.injex/cache/<name>-<version>/`
 - [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验
 - [ ] Injex ABI 校验 + 权限联合校验（库 manifest `[exports]` 签名）
-- [ ] `docs/INJX_FORMAT.md` 新增 Foreign libraries 章节
+- [x] 节 2：`.ixlib` 格式层（`injex-codegen::ixlib`）与 `docs/INJX_FORMAT.md` Foreign libraries 章节——已实现；`build --lib` CLI 待节 3/4
 - [ ] 明确：`.ixlib` 是编译产物容器，内部 wasm 可由第三方语言生成
