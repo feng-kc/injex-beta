@@ -215,6 +215,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: 构建 / 测试 / Clippy
+        env:
+          # rustc/clippy 自带 LLVM 23；全局 DYLD_LIBRARY_PATH 指向 llvm@19 会让它们
+          # 启动时误加载 LLVM 19 的 libLLVM.dylib 而报版本不匹配。此步不运行 injex
+          # 二进制，仅需 LLVM_LIB_DIR 供 build.rs 链接，故清空 DYLD_LIBRARY_PATH。
+          # 真正运行 Mach-O 产物的后续步骤仍使用全局的 llvm@19 路径。
+          DYLD_LIBRARY_PATH: ""
         run: |
           set -o pipefail
           {
@@ -365,6 +371,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: 构建 / 测试 / Clippy
+        env:
+          # rustc/clippy 自带 LLVM 23；全局 DYLD_LIBRARY_PATH 指向 llvm@19 会让它们
+          # 启动时误加载 LLVM 19 的 libLLVM.dylib 而报版本不匹配。此步不运行 injex
+          # 二进制，仅需 LLVM_LIB_DIR 供 build.rs 链接，故清空 DYLD_LIBRARY_PATH。
+          # 真正运行 Mach-O 产物的后续步骤仍使用全局的 llvm@19 路径。
+          DYLD_LIBRARY_PATH: ""
         run: |
           set -o pipefail
           {
