@@ -261,6 +261,7 @@ class PermissionDenied : Error {}
 class ProcessNotFound : Error {}
 class InvalidHandle : Error {}
 class NotImplemented : Error {}
+class UnsupportedPlatform : Error {}
 class Io : Error {}
 class InvalidArgument : Error {}
 ```
@@ -303,7 +304,9 @@ fn main() {
 ### 12.3 宿主 API 错误
 
 `injex-std` 内部保留错误类别枚举，宿主 API 失败时映射为同名的内置异常类：
-`PermissionDenied` / `ProcessNotFound` / `InvalidHandle` / `NotImplemented` / `Io` / `InvalidArgument`。
+`PermissionDenied` / `ProcessNotFound` / `InvalidHandle` / `NotImplemented` / `UnsupportedPlatform` /
+`Io` / `InvalidArgument`。`UnsupportedPlatform` 用于当前平台不提供该 API（如节 1 的 macOS 宿主 API），
+消息明确指出后续支持安排；权限检查仍先于平台能力检查。
 权限检查仍发生在任何系统调用之前；拒绝现在是可 catch 的异常，但检查顺序与行为不变。
 例如：
 

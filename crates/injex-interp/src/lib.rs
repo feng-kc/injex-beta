@@ -261,6 +261,7 @@ impl Interpreter {
             StdError::ProcessNotFound { .. } => "ProcessNotFound",
             StdError::InvalidHandle { .. } => "InvalidHandle",
             StdError::NotImplemented { .. } => "NotImplemented",
+            StdError::UnsupportedPlatform { .. } => "UnsupportedPlatform",
             StdError::Io(_) => "Io",
             StdError::InvalidArgument(_) => "InvalidArgument",
         };

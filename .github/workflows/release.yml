@@ -70,3 +70,175 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "$GITHUB_REF_NAME" injex-beta-linux-x86_64.zip --clobber
+
+  windows-x86_64:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 19
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'LLVM-19.1.7-win64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-win64.exe' -OutFile $installer
+          $p = Start-Process -FilePath $installer -ArgumentList @('/S', '/D=C:\LLVM') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "LLVM install failed: $($p.ExitCode)" }
+          'C:\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'LLVM_LIB_DIR=C:\LLVM\lib' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p injex-cli -p injex-runtime
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $out = & .\target\release\injex.exe run tests/hello.ix
+          if (($out -join "`n") -ne "big`n45") { throw "smoke test failed: $out" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item target\release\injex.exe, target\release\injex-runtime.exe pkg\
+          Copy-Item C:\LLVM\bin\LLVM-C.dll pkg\
+          @(
+            "Injex $env:GITHUB_REF_NAME - Windows x86_64 binary package",
+            "",
+            "Contents: injex.exe, injex-runtime.exe, LLVM-C.dll (LLVM 19 runtime).",
+            "Keep the three files in the same directory." ,
+            "",
+            "Usage:",
+            "  .\injex.exe run examples\01_hello.ix",
+            "  .\injex.exe build examples\01_hello.ix -m exe -o hello.exe",
+            "symbiosis APIs are denied by default; use --allow to grant."
+          ) | Set-Content -Encoding utf8 pkg\README.txt
+          $asset = "injex-$env:GITHUB_REF_NAME-windows-x86_64.zip"
+          Compress-Archive -Path pkg\* -DestinationPath $asset
+          ls -lh $asset
+
+      - name: Upload asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: gh release upload "$env:GITHUB_REF_NAME" "injex-$env:GITHUB_REF_NAME-windows-x86_64.zip" --clobber
+
+  macos-aarch64:
+    name: macOS aarch64 (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 19
+        run: |
+          set -euo pipefail
+          brew install llvm@19
+          PREFIX="$(brew --prefix llvm@19)"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p injex-cli -p injex-runtime
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          ./target/release/injex --version
+          out=$(./target/release/injex run tests/hello.ix)
+          echo "$out"
+          test "$out" = $'big\n45'
+          ./target/release/injex build tests/hello.ix -m macho -o /tmp/hello_macho
+          test "$(/tmp/hello_macho)" = "$out"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          cp target/release/injex target/release/injex-runtime pkg/
+          printf '%s\n' \
+            "Injex ${GITHUB_REF_NAME} - macOS aarch64 binary package" \
+            '' \
+            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime).' \
+            '' \
+            'Prerequisite for native -m macho: brew install llvm@19' \
+            '(the CLI dynamically links libLLVM from Homebrew).' \
+            '' \
+            'Usage:' \
+            '  ./injex run examples/01_hello.ix' \
+            '  ./injex build examples/01_hello.ix -m macho -o hello' \
+            '  ./injex build examples/01_hello.ix -m pkg -o hello.injx' \
+            '  ./injex-runtime hello.injx' \
+            > pkg/README.txt
+          (cd pkg && zip -r "../injex-${GITHUB_REF_NAME}-macos-aarch64.zip" .)
+          ls -lh "injex-${GITHUB_REF_NAME}-macos-aarch64.zip"
+
+      - name: Upload asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "injex-${GITHUB_REF_NAME}-macos-aarch64.zip" --clobber
+
+  macos-x86_64:
+    name: macOS x86_64 (Intel)
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 19
+        run: |
+          set -euo pipefail
+          brew install llvm@19
+          PREFIX="$(brew --prefix llvm@19)"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p injex-cli -p injex-runtime
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          ./target/release/injex --version
+          out=$(./target/release/injex run tests/hello.ix)
+          echo "$out"
+          test "$out" = $'big\n45'
+          ./target/release/injex build tests/hello.ix -m macho -o /tmp/hello_macho
+          test "$(/tmp/hello_macho)" = "$out"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          cp target/release/injex target/release/injex-runtime pkg/
+          printf '%s\n' \
+            "Injex ${GITHUB_REF_NAME} - macOS x86_64 binary package" \
+            '' \
+            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime).' \
+            '' \
+            'Prerequisite for native -m macho: brew install llvm@19' \
+            '(the CLI dynamically links libLLVM from Homebrew).' \
+            '' \
+            'Usage:' \
+            '  ./injex run examples/01_hello.ix' \
+            '  ./injex build examples/01_hello.ix -m macho -o hello' \
+            '  ./injex build examples/01_hello.ix -m pkg -o hello.injx' \
+            '  ./injex-runtime hello.injx' \
+            > pkg/README.txt
+          (cd pkg && zip -r "../injex-${GITHUB_REF_NAME}-macos-x86_64.zip" .)
+          ls -lh "injex-${GITHUB_REF_NAME}-macos-x86_64.zip"
+
+      - name: Upload asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "injex-${GITHUB_REF_NAME}-macos-x86_64.zip" --clobber

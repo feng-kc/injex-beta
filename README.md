@@ -9,6 +9,7 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 - 转译器映射表：[`docs/TRANSPILE.md`](docs/TRANSPILE.md)
 - 包格式：[`docs/INJX_FORMAT.md`](docs/INJX_FORMAT.md)
 - 安全模型：[`docs/SECURITY.md`](docs/SECURITY.md)
+- macOS 本地构建：[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)
 - 已知限制：[`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)
 - 版本历史：[`CHANGELOG.md`](CHANGELOG.md)
 
@@ -18,9 +19,23 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 - 异常类与 `throw` / `catch`（解释器与 WASM 一致）
 - 纯编译期声明宏（parser 产出 AST 后展开，后端零改动）
 - symbiosis 权限系统：宿主 API 默认全部拒绝，按类显式授权
-- 三个执行后端：`injex run`（解释器）、`-m elf`/`-m exe`（LLVM 原生）、`-m pkg`（WASM 包）
+- 四个执行后端：`injex run`（解释器）、`-m elf`/`-m exe`/`-m macho`（LLVM 原生）、`-m pkg`（WASM 包）
 - `injex check`：只做词法、语法与静态校验，不执行、不生成产物
 - `injex transpile`：将受限 C / Python L1 子集转为 `.ix`，不可转译语法输出 TODO 并计入报告
+
+## 平台支持矩阵
+
+| 能力 | Windows x86_64 | Linux x86_64 | macOS ARM64 / x86_64 |
+| --- | --- | --- | --- |
+| 编译器 / 解释器 | ✅ | ✅ | ✅ |
+| `-m pkg`（WASM 包） | ✅ | ✅ | ✅ |
+| LLVM 原生 | `-m exe` ✅ | `-m elf` ✅ | `-m macho` ✅ |
+| `host::*` / `mem::*` / `net::request` | ✅ | ✅ | 🚧 返回 `UnsupportedPlatform`（真实实现见节 2） |
+| `inject::library` | ✅ | ❌ 未实现 | ❌ SIP 限制，无计划支持 |
+
+macOS 上原生后端需要 `brew install llvm@19`（CLI 动态链接 libLLVM）；本地步骤见
+[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 `macos-latest`（ARM64）与 `macos-13`（x86_64）
+上验证全 workspace 编译、测试、clippy、Mach-O 产物与三后端异常一致性。
 
 ## 快速开始
 

@@ -2,6 +2,23 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## macOS 阶段节 1 状态小结（截至 2026-12-13）
+
+- **范围**：CI 层 macOS 验证 + `-m macho` 产物可运行 + symbiosis 友好错误路径；节 2 的真实系统调用
+  尚未实施，需先给 `task_for_pid` 可行性结论并获确认。
+- **代码**：`CodegenTarget::MachO` / `BuildMode::MachO`；triple 与 CPU 由 `std::env::consts::ARCH`
+  决定；`build.rs` 在 macOS 链接 `libLLVM.dylib`；新增内置异常 `UnsupportedPlatform`（追加在 prelude
+  末尾，runtime ID 9，既有异常 ID 不变），macOS 未实现 API 不再静默返回空值。
+- **CI / 发布**：`ci.yml` 新增 `macos`（ARM64）与 `macos-intel`（x86_64）job；`release.yml` 保留 linux，
+  补 windows 与两个 macOS 平台附件。
+- **本地验证**：`cargo check --workspace` / `cargo clippy --workspace -- -D warnings` / YAML 解析 /
+  `git diff --check` 通过；`UnsupportedPlatform` 的 IR ID 与 runtime ID 一致（解释器与 WASM 均输出
+  `id-check`）。本机未安装 macOS target 且非 macOS 主机，Mach-O 链接与两个 macOS job 只能在 push 后由
+  CI 验证，验收报告需附 CI 链接。
+- **文档**：README 平台矩阵、`docs/BUILD_MACOS.md`、`CHANGELOG.md`、`LANGUAGE.md`、`OVERVIEW.md`、
+  `KNOWN_ISSUES.md` 已更新。明确不做：`inject::library` 的 macOS 实现、Apple Silicon 专属优化、
+  codesign / 公证、`.ixlib` / ISSUE-6 / ISSUE-7。
+
 ## v0.4 清债阶段状态小结（截至 2026-12-13）
 
 - **范围**：仅清偿 ISSUE-4（宏 Vec 类型推断）与 ISSUE-5（原生后端异常）；验收后端只含 ELF 与 EXE，

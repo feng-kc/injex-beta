@@ -5,6 +5,20 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（platform-macos 节 1：CI 验证 + Mach-O 后端）
+
+- **`-m macho`**：`CodegenTarget::MachO` 与 CLI `BuildMode::MachO`（命令行值 `macho`）。LLVM triple 与
+  target machine 的架构由 `std::env::consts::ARCH` 决定（aarch64 / x86_64），不再写死 x86_64；
+  macOS 用 clang 与 `-Wl,-no_pie` 链接，未捕获异常仍经 `fprintf(stderr, ...)` 上报。
+- **macOS 友好错误路径**：新增内置异常 `UnsupportedPlatform`；macOS 上 `host::list`、`mem::read`、
+  `mem::write` 在权限授予后返回该异常（消息含「macOS 支持在节 2」），`inject::library` 因 SIP 限制
+  明确拒绝且不记为缺陷。权限检查仍先于平台能力检查。
+- **CI / 发布**：新增 `macos`（`macos-latest`, ARM64）与 `macos-intel`（`macos-13`, x86_64）job，
+  覆盖 build/test/clippy、Mach-O 端到端、WASM 一致性与异常三后端护栏；release 扩展为 Linux /
+  Windows / macOS ARM64 / macOS x86_64 四个附件。
+- **文档**：README 新增平台支持矩阵；新增 `docs/BUILD_MACOS.md`；更新 `LANGUAGE.md` /
+  `OVERVIEW.md` / `KNOWN_ISSUES.md`。
+
 ### Fixed（v0.4 清债：ISSUE-4 / ISSUE-5）
 
 - **ISSUE-4 空 Vec 上下文类型推断**：`lower_expr_expected` 把 `let` / `return` / 调用实参的期望类型传入

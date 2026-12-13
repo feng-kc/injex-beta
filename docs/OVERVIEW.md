@@ -41,7 +41,7 @@ Lexer ──► TokenKind / Position ──► Parser
 | 后端 | 命令 | 状态 |
 | --- | --- | --- |
 | 解释器 | `injex run file.ix` | 完整支持 v0.4 全部语言特性 |
-| LLVM 原生 | `injex build -m elf` / `-m exe` | 基础类型、struct（含 `class`）、impl 方法与 Vec 均支持；struct/Vec 使用 `malloc` 堆 |
+| LLVM 原生 | `injex build -m elf` / `-m exe` / `-m macho` | 基础类型、struct（含 `class`）、impl 方法与 Vec 均支持；struct/Vec 使用 `malloc` 堆；target 架构由 `std::env::consts::ARCH` 决定 |
 | WASM 包 | `injex build -m pkg` + `injex-runtime` | 完整支持 v0.4 全部语言特性 |
 
 解释器、WASM 包与 LLVM 原生路径共享同一套 IR 语义（见第 5 节），行为保证一致；这是 CI 的核心验收方式。

@@ -279,6 +279,7 @@ fn host_error_info(err: &IxError) -> (i32, &'static str, String) {
         IxError::ProcessNotFound { .. } => (EXC_PROCESS_NOT_FOUND, "ProcessNotFound"),
         IxError::InvalidHandle { .. } => (EXC_INVALID_HANDLE, "InvalidHandle"),
         IxError::NotImplemented { .. } => (EXC_NOT_IMPLEMENTED, "NotImplemented"),
+        IxError::UnsupportedPlatform { .. } => (EXC_UNSUPPORTED_PLATFORM, "UnsupportedPlatform"),
         IxError::Io(_) => (EXC_IO, "Io"),
         IxError::InvalidArgument(_) => (EXC_INVALID_ARGUMENT, "InvalidArgument"),
     };
@@ -394,6 +395,8 @@ const EXC_INVALID_HANDLE: i32 = 3;
 const EXC_NOT_IMPLEMENTED: i32 = 4;
 const EXC_IO: i32 = 5;
 const EXC_INVALID_ARGUMENT: i32 = 6;
+// prelude 中 UnsupportedPlatform 追加在 Handle 之后，保持既有 ID 不变。
+const EXC_UNSUPPORTED_PLATFORM: i32 = 9;
 
 // 宿主构造的异常实例/字符串槽；远离异常位图区，位于 5 页线性内存内。
 const HOST_EXC_NAME_SLOT: i32 = 310000;

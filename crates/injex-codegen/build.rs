@@ -32,10 +32,15 @@ fn main() {
 
         if let Some(dir) = libdir {
             println!("cargo:rustc-link-search=native={}", dir);
-            // Ubuntu 的 llvm-19-dev 提供 libLLVM-19.so（带 SONAME）。
-            println!("cargo:rustc-link-lib=dylib=LLVM-19");
+            if cfg!(target_os = "macos") {
+                // Homebrew llvm@19 提供 libLLVM.dylib，不带 "-19" 后缀。
+                println!("cargo:rustc-link-lib=dylib=LLVM");
+            } else {
+                // Ubuntu 的 llvm-19-dev 提供 libLLVM-19.so（带 SONAME）。
+                println!("cargo:rustc-link-lib=dylib=LLVM-19");
+            }
         } else {
-            // 兜底：系统默认库路径中的 libLLVM.so。
+            // 兜底：系统默认库路径中的 libLLVM.so / libLLVM.dylib。
             println!("cargo:rustc-link-lib=dylib=LLVM");
         }
     }

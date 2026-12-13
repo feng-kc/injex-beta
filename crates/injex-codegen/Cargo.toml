@@ -6,6 +6,6 @@ edition.workspace = true
 [dependencies]
 injex-ir = { path = "../injex-ir" }
 injex-std = { path = "../injex-std" }
-inkwell = { version = "0.11", default-features = false, features = ["llvm19-1-no-llvm-linking", "target-x86"] }
+inkwell = { version = "0.11", default-features = false, features = ["llvm19-1-no-llvm-linking", "target-x86", "target-aarch64"] }
 wasm-encoder = "0.263"
 zip = { version = "2", default-features = false, features = ["deflate"] }

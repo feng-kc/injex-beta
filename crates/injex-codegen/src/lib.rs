@@ -22,7 +22,9 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::{Linkage, Module};
-use inkwell::targets::{CodeModel, FileType, InitializationConfig, RelocMode, TargetTriple};
+use inkwell::targets::{
+    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetTriple,
+};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue, ValueKind,
@@ -49,18 +51,34 @@ impl std::fmt::Display for CodegenError {
 /// 输出目标平台。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodegenTarget {
-    /// Linux ELF（x86_64-unknown-linux-gnu）。
+    /// Linux ELF（如 x86_64-unknown-linux-gnu）。
     Elf,
-    /// Windows PE（x86_64-pc-windows-msvc）。
+    /// Windows PE（如 x86_64-pc-windows-msvc）。
     Exe,
+    /// macOS Mach-O（如 aarch64-apple-darwin）。
+    MachO,
 }
 
-/// 返回目标对应的 LLVM triple 字符串。
-pub fn target_triple(target: CodegenTarget) -> &'static str {
-    match target {
-        CodegenTarget::Elf => "x86_64-unknown-linux-gnu",
-        CodegenTarget::Exe => "x86_64-pc-windows-msvc",
+/// 当前主机架构在 LLVM triple / target machine 中的规范名。
+/// 禁止写死 x86_64：Apple Silicon CI 与 Intel CI 必须各自生成正确架构的产物。
+fn host_arch() -> Result<&'static str, CodegenError> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64"),
+        "aarch64" => Ok("aarch64"),
+        other => Err(CodegenError {
+            message: format!("暂不支持的主机架构: {}", other),
+        }),
     }
+}
+
+/// 返回目标对应的 LLVM triple 字符串；架构由 `std::env::consts::ARCH` 决定。
+pub fn target_triple(target: CodegenTarget) -> Result<String, CodegenError> {
+    let arch = host_arch()?;
+    Ok(match target {
+        CodegenTarget::Elf => format!("{}-unknown-linux-gnu", arch),
+        CodegenTarget::Exe => format!("{}-pc-windows-msvc", arch),
+        CodegenTarget::MachO => format!("{}-apple-darwin", arch),
+    })
 }
 
 /// 生成 LLVM IR 文本（主要供调试与测试）。
@@ -85,15 +103,23 @@ pub fn emit_object_file(
         .verify()
         .map_err(|e| CodegenError { message: format!("LLVM 模块校验失败: {}", e) })?;
 
-    inkwell::targets::Target::initialize_x86(&InitializationConfig::default());
-    let triple = TargetTriple::create(target_triple(target));
-    let target = inkwell::targets::Target::from_triple(&triple).map_err(|e| CodegenError {
+    Target::initialize_x86(&InitializationConfig::default());
+    // Apple Silicon 需要 AArch64 target；仅在 macOS 初始化，避免 Windows LLVM-C.lib
+    // 未导出这些符号时产生链接错误。
+    #[cfg(target_os = "macos")]
+    Target::initialize_aarch64(&InitializationConfig::default());
+    let arch = host_arch()?;
+    let triple_str = target_triple(target)?;
+    let triple = TargetTriple::create(&triple_str);
+    let target = Target::from_triple(&triple).map_err(|e| CodegenError {
         message: format!("无法获取目标平台: {}", e),
     })?;
+    // x86_64 用 "x86-64"，aarch64 用 "generic"，避免把 CPU 写死为 x86-64。
+    let cpu = if arch == "aarch64" { "generic" } else { "x86-64" };
     let tm = target
         .create_target_machine(
             &triple,
-            "x86-64",
+            cpu,
             "",
             OptimizationLevel::Default,
             RelocMode::Default,
@@ -111,8 +137,23 @@ pub fn emit_object_file(
 ///
 /// - Exe（Windows PE）：用 clang（LLVM 19，需 VS Build Tools 提供 CRT）。
 /// - Elf（Linux）：优先 clang，找不到则用 gcc/cc；产物为非 PIE（IR 使用绝对地址重定位）。
+/// - MachO（macOS）：用 clang（Xcode Command Line Tools），`-Wl,-no_pie` 对齐 IR 的绝对地址重定位。
 pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> Result<(), CodegenError> {
     let (linker, args): (std::path::PathBuf, Vec<String>) = match target {
+        CodegenTarget::MachO => {
+            if cfg!(not(target_os = "macos")) {
+                return Err(CodegenError {
+                    message: "Mach-O 只能在 macOS 本机链接（需 Xcode Command Line Tools）。\n目标文件已生成，请在 macOS 上运行 injex build -m macho。".to_owned(),
+                });
+            }
+            let clang = find_in_path(&["clang"]).or_else(|| {
+                let p = std::path::PathBuf::from("/usr/bin/clang");
+                if p.exists() { Some(p) } else { None }
+            }).ok_or_else(|| CodegenError {
+                message: "找不到 clang。请安装 Xcode Command Line Tools（xcode-select --install）。".to_owned(),
+            })?;
+            (clang, vec!["-Wl,-no_pie".to_owned()])
+        }
         CodegenTarget::Exe => {
             let clang = find_clang().ok_or_else(|| CodegenError {
                 message: "找不到 clang。请安装 LLVM 19 并将其 bin 目录加入 PATH。".to_owned(),
@@ -378,7 +419,7 @@ fn define_report_uncaught<'ctx>(
     // stderr 的取法随 CRT 不同：glibc 导出全局 FILE* stderr；MSVC（VS2015+ UCRT）
     // 把 stderr 定义为宏 __acrt_iob_func(2)，不导出同名符号，直接引用会 LNK2019。
     let stderr_val: BasicValueEnum<'ctx> = match target {
-        CodegenTarget::Elf => {
+        CodegenTarget::Elf | CodegenTarget::MachO => {
             let stderr = module
                 .get_global("stderr")
                 .unwrap_or_else(|| module.add_global(i8ptr, None, "stderr"));
@@ -625,7 +666,8 @@ fn build_module<'ctx>(
     target: CodegenTarget,
 ) -> Result<Module<'ctx>, CodegenError> {
     let module = ctx.create_module("injex");
-    module.set_triple(&TargetTriple::create(target_triple(target)));
+    let triple_str = target_triple(target)?;
+    module.set_triple(&TargetTriple::create(&triple_str));
     let builder = ctx.create_builder();
 
     declare_printf(ctx, &module);

@@ -1939,6 +1939,8 @@ fn prelude_structs() -> Vec<Item> {
             parent: None,
             is_error: false,
         }),
+        // 追加在末尾，避免改变既有 struct / 异常 ID（runtime 的 EXC_* 常量依赖固定顺序）。
+        builtin_error("UnsupportedPlatform"),
     ]
 }
 
@@ -1972,13 +1974,13 @@ mod tests {
         let src = "let x: i32 = 42; fn add(a: i32, b: i32) -> i32 { return a + b; }";
         let tokens = Lexer::new(src).tokenize().unwrap();
         let program = Parser::new(tokens).parse_program().unwrap();
-        // 预置 7 个异常类 + Process/Handle 两个 struct，加上用户的 let 与 fn，共 11 项。
-        assert_eq!(program.items.len(), 11);
-        match &program.items[9] {
+        // 预置 8 个异常类（含 UnsupportedPlatform）+ Process/Handle 两个 struct，加上用户的 let 与 fn，共 12 项。
+        assert_eq!(program.items.len(), 12);
+        match &program.items[10] {
             Item::Var(v) => assert_eq!(v.name, "x"),
             other => panic!("expected Var, got {:?}", other),
         }
-        match &program.items[10] {
+        match &program.items[11] {
             Item::Fn(f) => {
                 assert_eq!(f.name, "add");
                 assert_eq!(f.params.len(), 2);

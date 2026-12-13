@@ -187,6 +187,184 @@ jobs:
           Write-Host "exit=$code stderr=$err"
           if (-not $err.Contains('Uncaught Fatal: uncaught-boom')) { throw 'stderr 与预期不符' }
 
+  # ---------------------------------------------------------------- macOS（Apple Silicon）：全 workspace + Mach-O 端到端
+  macos:
+    runs-on: macos-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 LLVM 19（Homebrew）
+        run: |
+          set -euo pipefail
+          brew install llvm@19
+          PREFIX="$(brew --prefix llvm@19)"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 / 测试 / Clippy
+        run: |
+          cargo build --workspace
+          cargo test --workspace
+          cargo clippy --workspace -- -D warnings
+
+      - name: Mach-O 端到端（arm64）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/hello.ix -m macho -o /tmp/hello_macho
+          file /tmp/hello_macho | tee /tmp/hello_macho.file
+          grep -q 'Mach-O' /tmp/hello_macho.file
+          grep -q 'arm64' /tmp/hello_macho.file
+          native=$(/tmp/hello_macho)
+          echo "$native"
+          interp=$("$CLI" run tests/hello.ix)
+          test "$native" = "$interp"
+          "$CLI" build tests/hello.ix -m pkg -o /tmp/hello.injx
+          wasm=$("$RT" /tmp/hello.injx)
+          echo "$wasm"
+          test "$native" = "$wasm"
+
+      - name: 异常三后端护栏（Mach-O）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/exceptions_native.ix -m macho -o /tmp/exceptions_native_macho
+          native=$(/tmp/exceptions_native_macho)
+          interp=$("$CLI" run tests/exceptions_native.ix)
+          echo "$native"
+          test "$native" = "$interp"
+          "$CLI" build tests/exceptions_uncaught.ix -m macho -o /tmp/exceptions_uncaught_macho
+          set +e
+          /tmp/exceptions_uncaught_macho > /tmp/unc.out 2> /tmp/unc.err
+          code=$?
+          "$CLI" build tests/exceptions_uncaught.ix -m pkg -o /tmp/exceptions_uncaught.injx
+          "$RT" /tmp/exceptions_uncaught.injx > /tmp/unc_wasm.out 2> /tmp/unc_wasm.err
+          wcode=$?
+          set -e
+          test "$code" -ne 0
+          test "$wcode" -ne 0
+          test "$(cat /tmp/unc.err)" = 'Uncaught Fatal: uncaught-boom'
+          test "$(cat /tmp/unc_wasm.err)" = 'Uncaught Fatal: uncaught-boom'
+
+      - name: symbiosis 友好错误路径（UnsupportedPlatform）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          cat > /tmp/macos_unsupported.ix <<'EOF'
+          fn main() {
+              try {
+                  let ps: Vec<Process> = host::list();
+                  print(ps.len());
+              } catch e: UnsupportedPlatform {
+                  print(e.message);
+              }
+          }
+          EOF
+          interp=$("$CLI" run /tmp/macos_unsupported.ix --allow process-read)
+          echo "$interp"
+          echo "$interp" | grep -q 'macOS 支持在节 2'
+          "$CLI" build /tmp/macos_unsupported.ix -m pkg --allow process-read -o /tmp/macos_unsupported.injx
+          wasm=$("$RT" /tmp/macos_unsupported.injx)
+          echo "$wasm"
+          test "$interp" = "$wasm"
+
+  # ---------------------------------------------------------------- macOS（Intel）：x86_64 对称验证
+  macos-intel:
+    runs-on: macos-13
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 LLVM 19（Homebrew）
+        run: |
+          set -euo pipefail
+          brew install llvm@19
+          PREFIX="$(brew --prefix llvm@19)"
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 / 测试 / Clippy
+        run: |
+          cargo build --workspace
+          cargo test --workspace
+          cargo clippy --workspace -- -D warnings
+
+      - name: Mach-O 端到端（x86_64）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/hello.ix -m macho -o /tmp/hello_macho
+          file /tmp/hello_macho | tee /tmp/hello_macho.file
+          grep -q 'Mach-O' /tmp/hello_macho.file
+          grep -q 'x86_64' /tmp/hello_macho.file
+          native=$(/tmp/hello_macho)
+          echo "$native"
+          interp=$("$CLI" run tests/hello.ix)
+          test "$native" = "$interp"
+          "$CLI" build tests/hello.ix -m pkg -o /tmp/hello.injx
+          wasm=$("$RT" /tmp/hello.injx)
+          echo "$wasm"
+          test "$native" = "$wasm"
+
+      - name: 异常三后端护栏（Mach-O）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          "$CLI" build tests/exceptions_native.ix -m macho -o /tmp/exceptions_native_macho
+          native=$(/tmp/exceptions_native_macho)
+          interp=$("$CLI" run tests/exceptions_native.ix)
+          echo "$native"
+          test "$native" = "$interp"
+          "$CLI" build tests/exceptions_uncaught.ix -m macho -o /tmp/exceptions_uncaught_macho
+          set +e
+          /tmp/exceptions_uncaught_macho > /tmp/unc.out 2> /tmp/unc.err
+          code=$?
+          "$CLI" build tests/exceptions_uncaught.ix -m pkg -o /tmp/exceptions_uncaught.injx
+          "$RT" /tmp/exceptions_uncaught.injx > /tmp/unc_wasm.out 2> /tmp/unc_wasm.err
+          wcode=$?
+          set -e
+          test "$code" -ne 0
+          test "$wcode" -ne 0
+          test "$(cat /tmp/unc.err)" = 'Uncaught Fatal: uncaught-boom'
+          test "$(cat /tmp/unc_wasm.err)" = 'Uncaught Fatal: uncaught-boom'
+
+      - name: symbiosis 友好错误路径（UnsupportedPlatform）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          cat > /tmp/macos_unsupported.ix <<'EOF'
+          fn main() {
+              try {
+                  let ps: Vec<Process> = host::list();
+                  print(ps.len());
+              } catch e: UnsupportedPlatform {
+                  print(e.message);
+              }
+          }
+          EOF
+          interp=$("$CLI" run /tmp/macos_unsupported.ix --allow process-read)
+          echo "$interp"
+          echo "$interp" | grep -q 'macOS 支持在节 2'
+          "$CLI" build /tmp/macos_unsupported.ix -m pkg --allow process-read -o /tmp/macos_unsupported.injx
+          wasm=$("$RT" /tmp/macos_unsupported.injx)
+          echo "$wasm"
+          test "$interp" = "$wasm"
+
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
     runs-on: ubuntu-24.04

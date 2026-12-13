@@ -185,6 +185,9 @@ enum BuildMode {
     Elf,
     /// Windows PE 可执行文件（支持交叉编译）
     Exe,
+    /// macOS Mach-O 可执行文件（macOS 本机构建）
+    #[value(name = "macho")]
+    MachO,
     /// 跨平台 .injx 包（WASM + manifest）
     Pkg,
 }
@@ -409,16 +412,17 @@ fn build_file(
     let target = match mode {
         BuildMode::Elf => CodegenTarget::Elf,
         BuildMode::Exe => CodegenTarget::Exe,
+        BuildMode::MachO => CodegenTarget::MachO,
         BuildMode::Pkg => unreachable!(),
     };
 
     let out = output.unwrap_or_else(|| {
         let stem = file.file_stem().unwrap_or_default();
-        let ext = if mode == BuildMode::Elf { "" } else { ".exe" };
+        let ext = if mode == BuildMode::Exe { ".exe" } else { "" };
         file.with_file_name(format!("{}{}", stem.to_string_lossy(), ext))
     });
 
-    let obj = out.with_extension(if mode == BuildMode::Elf { "o" } else { "obj" });
+    let obj = out.with_extension(if mode == BuildMode::Exe { "obj" } else { "o" });
 
     codegen::emit_object_file(&module, target, &obj)
         .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;

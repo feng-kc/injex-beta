@@ -162,6 +162,13 @@ pub enum Error {
         /// 被调用的 API 名。
         api: &'static str,
     },
+    /// 当前平台不支持该 API（macOS 的系统调用留待后续阶段）。
+    UnsupportedPlatform {
+        /// 被调用的 API 名。
+        api: &'static str,
+        /// 面向用户的说明（如「macOS 支持在节 2」）。
+        detail: String,
+    },
     /// 底层 I/O 或系统调用失败。
     Io(String),
     /// 参数非法。
@@ -190,6 +197,9 @@ impl fmt::Display for Error {
             Error::NotImplemented { api } => {
                 write!(f, "NotImplemented: '{}' 权限检查通过，但本阶段尚未实现", api)
             }
+            Error::UnsupportedPlatform { api, detail } => {
+                write!(f, "UnsupportedPlatform: '{}' — {}", api, detail)
+            }
             Error::Io(msg) => write!(f, "Io: {}", msg),
             Error::InvalidArgument(msg) => write!(f, "InvalidArgument: {}", msg),
         }
@@ -199,6 +209,15 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// macOS 阶段 1：未实现的宿主 API 统一返回明确异常，禁止静默成功。
+#[cfg(target_os = "macos")]
+fn unsupported_platform(api: &'static str) -> Error {
+    Error::UnsupportedPlatform {
+        api,
+        detail: "macOS 支持在节 2".to_owned(),
+    }
+}
 
 /// 权限映射表：API → 所需权限类，一次定型。
 ///
@@ -682,9 +701,13 @@ pub fn host_list(ctx: &HostContext) -> Result<Vec<ProcessInfo>> {
         out.sort_by_key(|p| p.pid);
         Ok(out)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        // 非 Linux 上不产生任何未授权访问；仍保持签名与权限语义一致。
+        Err(unsupported_platform("host::list"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        // 其它非 Linux 平台不产生任何未授权访问；仍保持签名与权限语义一致。
         Ok(Vec::new())
     }
 }
@@ -733,7 +756,12 @@ pub fn mem_read(ctx: &HostContext, handle: i32, addr: u64, len: usize) -> Result
         f.read_exact(&mut buf).map_err(|e| Error::Io(e.to_string()))?;
         Ok(buf)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (h, addr, len);
+        Err(unsupported_platform("mem::read"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (h, addr, len);
         Err(Error::Io("mem::read 仅支持 Linux".to_owned()))
@@ -769,7 +797,12 @@ pub fn mem_write(ctx: &HostContext, handle: i32, addr: u64, data: &[u8]) -> Resu
     {
         win32::write_process_memory(h.pid as u32, addr, data)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (h, addr);
+        Err(unsupported_platform("mem::write"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (h, addr);
         Err(Error::Io("mem::write 仅支持 Linux / Windows".to_owned()))
@@ -794,7 +827,15 @@ pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> 
     {
         win32::inject_library(h.pid as u32, path)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = h;
+        Err(Error::UnsupportedPlatform {
+            api: "inject::library",
+            detail: "macOS 无远程库加载机制（SIP 限制），无计划支持".to_owned(),
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = h;
         Err(Error::Io("inject::library 目前仅支持 Windows（Linux 的 dlopen 注入暂未实现）".to_owned()))
