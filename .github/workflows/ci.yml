@@ -386,6 +386,9 @@ jobs:
           /tmp/tfp_probe | tee /tmp/tfp_probe.log
           echo "--- PROBE RESULT (${{ matrix.arch }}) ---"
           cat /tmp/tfp_probe.log
+          while IFS= read -r line; do
+            echo "::notice title=PROBE_${{ matrix.arch }}::$line"
+          done < /tmp/tfp_probe.log
 
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
