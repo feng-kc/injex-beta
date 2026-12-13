@@ -2,6 +2,21 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## macOS 阶段节 2 前置：task_for_pid 可行性实测（截至 2026-12-13）
+
+- 探针：`tests/macos/task_for_pid_probe.c`；CI job `macos-probe` 在 `macos-latest`（arm64）与
+  `macos-15-intel`（x86_64）各跑一次，分别以普通用户和 `sudo` 执行。
+  CI 记录： https://github.com/feng-kc/injex-beta/actions/runs/49084311106
+- **普通用户（两架构一致）**：`PLAIN` / `SUSPENDED` / `TRACED` 三种 spawn 方式的 `task_for_pid`
+  均返回 `kr=5 ((os/kern) failure)`。即使子进程用 `PT_TRACE_ME` 建立 trace 关系，也拿不到 task port，
+  故非 root 读取自 spawn 子进程内存**不可行**。
+- **sudo（两架构一致）**：`PLAIN` 与 `SUSPENDED` 的 `task_for_pid kr=0`、`mach_vm_region kr=0`、
+  `mach_vm_read_overwrite kr=0, bytes=16`，即 root 路径可完整读取子进程内存；`TRACED` 的
+  `task_for_pid kr=0` 但后续 region 查询未继续（子进程停在 exec 的 SIGTRAP）。
+- **结论与影响**：节 2 原始验收口径「非提权读自己 spawn 的子进程」与 GitHub macOS runner 实际环境不符；
+  可行域是 root（runner 提供免密 sudo）+ 非 hardened 目标。未提权的任意进程 attach 应返回
+  `PermissionDenied`（message 含 "requires root"）。节 2 实施路径待用户基于本结果确认。
+
 ## macOS 阶段节 1 状态小结（截至 2026-12-13）
 
 - **范围**：CI 层 macOS 验证 + `-m macho` 产物可运行 + symbiosis 友好错误路径；节 2 的真实系统调用

@@ -816,6 +816,11 @@ jobs:
     needs: build
     steps:
       - uses: actions/checkout@v4
+      - name: 安装 LLVM 19（CLI 构建依赖）
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
