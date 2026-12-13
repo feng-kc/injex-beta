@@ -230,6 +230,36 @@ jobs:
             grep -q "语法错误" /tmp/exc_err.out
           done
 
+      - name: 声明宏 basic（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'3\n1\n3\n2\n8\n41\n0\n99\ntwice\ntwice'
+          interp=$("$CLI" run tests/macros_basic.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/macros_basic.ix -m pkg -o /tmp/macros_basic.injx
+          wasm=$("$RT" /tmp/macros_basic.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: 声明宏编译期错误与位置链
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          for f in macro_err_undefined macro_err_no_rule macro_err_recursion macro_err_expanded_type; do
+            if "$CLI" run "tests/$f.ix" > /tmp/macro_err.out 2>&1; then
+              echo "预期编译失败却成功: $f"; exit 1
+            fi
+            cat /tmp/macro_err.out
+            grep -q "宏调用链" /tmp/macro_err.out
+          done
+          "$CLI" run tests/macro_err_undefined.ix > /tmp/undef.out 2>&1 || true
+          grep -q "未定义宏" /tmp/undef.out
+          "$CLI" run tests/macro_err_recursion.ix > /tmp/rec.out 2>&1 || true
+          grep -q "超过 64" /tmp/rec.out
+
       - name: 不透明 Handle 字面量编译期拒绝
         run: |
           set -euo pipefail

@@ -8,6 +8,9 @@ use std::fmt;
 pub use injex_lexer::Position;
 use injex_lexer::{Token, TokenKind};
 
+mod macros;
+pub use macros::{append_macro_trace, MacroDef, MacroRule};
+
 /// 语法错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -353,6 +356,8 @@ pub enum Item {
     Var(VarDecl),
     /// 函数声明。
     Fn(FnDecl),
+    /// `macro_rules!` 定义；展开前收集，最终 Program 中不会保留。
+    Macro(MacroDef),
 }
 
 /// 程序（顶层项的序列）。
@@ -376,18 +381,46 @@ impl Parser {
 
     /// 解析整个程序，并在返回前做 struct 静态校验。
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
-        let mut items = Vec::new();
+        macros::reset_traces();
+        let mut parsed = Vec::new();
         while !self.check(&TokenKind::Eof) {
-            items.push(self.parse_item()?);
+            parsed.push(self.parse_item()?);
         }
+
+        // 宏定义只参与展开，不进入最终 AST；同名宏重复定义直接拒绝。
+        let mut defs: HashMap<String, MacroDef> = HashMap::new();
+        let mut items = Vec::new();
+        for item in parsed {
+            if let Item::Macro(def) = item {
+                if defs.insert(def.name.clone(), def.clone()).is_some() {
+                    return Err(ParseError {
+                        pos: def.pos,
+                        message: format!("宏 '{}' 重复定义", def.name),
+                    });
+                }
+            } else {
+                items.push(item);
+            }
+        }
+
         // 注入标准环境预置类型（用户无需自行定义；不透明 Handle 禁止字面量构造）。
         let mut all = prelude_structs();
         all.extend(items);
         let mut program = Program { items: all };
-        prepare_inheritance(&mut program.items)?;
-        validate_program(&program)?;
-        normalize_calls(&mut program)?;
-        validate_throw_types(&program)?;
+
+        // 展开位于 AST 生成之后、继承/校验/归一化之前；展开后的错误附宏调用链。
+        macros::expand_program(&mut program, &defs)?;
+        let validated = (|| -> Result<(), ParseError> {
+            prepare_inheritance(&mut program.items)?;
+            validate_program(&program)?;
+            normalize_calls(&mut program)?;
+            validate_throw_types(&program)?;
+            Ok(())
+        })();
+        validated.map_err(|e| ParseError {
+            pos: e.pos,
+            message: append_macro_trace(e.pos, &e.message),
+        })?;
         Ok(program)
     }
 
@@ -448,6 +481,14 @@ impl Parser {
 
     fn parse_item(&mut self) -> Result<Item, ParseError> {
         let pos = self.peek_pos();
+        let is_macro_rules = matches!(self.peek(), TokenKind::Ident(name) if name == "macro_rules")
+            && matches!(
+                self.tokens.get(self.idx + 1).map(|t| &t.kind),
+                Some(TokenKind::Bang)
+            );
+        if is_macro_rules {
+            return Ok(Item::Macro(self.parse_macro_def()?));
+        }
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
@@ -463,6 +504,65 @@ impl Parser {
                 message: format!("顶层只支持 use / struct / class / impl / let / fn，发现 {}", other),
             }),
         }
+    }
+
+    fn parse_macro_def(&mut self) -> Result<MacroDef, ParseError> {
+        let pos = self.peek_pos();
+        match self.bump() {
+            TokenKind::Ident(name) if name == "macro_rules" => {}
+            _ => unreachable!("parse_item 已确认 macro_rules"),
+        }
+        self.expect(&TokenKind::Bang)?;
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut rules = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let rule_pos = self.peek_pos();
+            let pattern = self.take_group(TokenKind::LParen, TokenKind::RParen)?;
+            self.expect(&TokenKind::FatArrow)?;
+            let template = self.take_group(TokenKind::LBrace, TokenKind::RBrace)?;
+            rules.push(MacroRule {
+                pattern,
+                template,
+                pos: rule_pos,
+            });
+            if !self.eat(&TokenKind::Semicolon) && !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        self.eat(&TokenKind::Semicolon);
+        Ok(MacroDef { name, rules, pos })
+    }
+
+    /// 取一组完整 token（去掉最外层括号/花括号），内部嵌套分隔符成对保留。
+    fn take_group(&mut self, open: TokenKind, close: TokenKind) -> Result<Vec<Token>, ParseError> {
+        self.expect(&open)?;
+        let mut depth = 1usize;
+        let mut out = Vec::new();
+        while depth > 0 {
+            if self.check(&TokenKind::Eof) {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("宏定义中 '{}' 缺少配对的 '{}'", open, close),
+                });
+            }
+            let token = self.tokens[self.idx].clone();
+            self.bump();
+            if token.kind == open {
+                depth += 1;
+                out.push(token);
+            } else if token.kind == close {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+                out.push(token);
+            } else {
+                out.push(token);
+            }
+        }
+        Ok(out)
     }
 
     fn parse_struct_def(&mut self) -> Result<StructDef, ParseError> {
@@ -893,6 +993,14 @@ impl Parser {
                     path.push_str("::");
                     path.push_str(&seg);
                     is_path = true;
+                }
+                if self.eat(&TokenKind::Bang) {
+                    let args = self.take_group(TokenKind::LParen, TokenKind::RParen)?;
+                    let marker = macros::record_call(path, args, pos);
+                    return Ok(Expr {
+                        kind: ExprKind::Var(marker),
+                        pos,
+                    });
                 }
                 if self.eat(&TokenKind::LParen) {
                     let mut args = Vec::new();
@@ -1964,6 +2072,25 @@ mod tests {
             let tokens = Lexer::new(bad).tokenize().unwrap();
             assert!(Parser::new(tokens).parse_program().is_err(), "src={}", bad);
         }
+    }
+
+    #[test]
+    fn expands_macro_before_validation() {
+        let src = r#"
+            macro_rules! one { ($x:expr) => { $x } }
+            fn main() { let x: i32 = one!(42); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        assert!(!program.items.iter().any(|it| matches!(it, Item::Macro(_))));
+        let main = program.items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.name == "main" => Some(f),
+            _ => None,
+        }).unwrap();
+        let Stmt::Let(decl) = &main.body.stmts[0] else {
+            panic!("expected let statement");
+        };
+        assert_eq!(decl.init.kind, ExprKind::IntLit(42));
     }
 
     #[test]

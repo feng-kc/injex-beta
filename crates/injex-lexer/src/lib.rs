@@ -116,6 +116,10 @@ pub enum TokenKind {
     OrOr,
     /// `!`
     Bang,
+    /// `$`（声明宏片段引用）
+    Dollar,
+    /// `=>`
+    FatArrow,
     /// `=`
     Assign,
     /// `->`
@@ -190,6 +194,8 @@ impl fmt::Display for TokenKind {
             TokenKind::AndAnd => write!(f, "`&&`"),
             TokenKind::OrOr => write!(f, "`||`"),
             TokenKind::Bang => write!(f, "`!`"),
+            TokenKind::Dollar => write!(f, "`$`"),
+            TokenKind::FatArrow => write!(f, "`=>`"),
             TokenKind::Assign => write!(f, "`=`"),
             TokenKind::Arrow => write!(f, "`->`"),
             TokenKind::LParen => write!(f, "`(`"),
@@ -435,6 +441,9 @@ impl Lexer {
                 if self.peek() == Some('=') {
                     self.bump();
                     TokenKind::EqEq
+                } else if self.peek() == Some('>') {
+                    self.bump();
+                    TokenKind::FatArrow
                 } else {
                     TokenKind::Assign
                 }
@@ -502,6 +511,7 @@ impl Lexer {
                 }
             }
             '.' => TokenKind::Dot,
+            '$' => TokenKind::Dollar,
             other => {
                 return Err(LexError {
                     pos,
@@ -596,6 +606,17 @@ mod tests {
         let tokens = Lexer::new("// hi\nx").tokenize().unwrap();
         assert_eq!(tokens[0].kind, TokenKind::Ident("x".into()));
         assert_eq!(tokens[0].pos, Position::new(2, 1));
+    }
+
+    #[test]
+    fn tokenizes_macro_syntax() {
+        let tokens = Lexer::new("macro_rules! m { ($x:expr) => { $x } }")
+            .tokenize()
+            .unwrap();
+        let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert!(kinds.contains(&TokenKind::Bang));
+        assert!(kinds.contains(&TokenKind::Dollar));
+        assert!(kinds.contains(&TokenKind::FatArrow));
     }
 
     #[test]

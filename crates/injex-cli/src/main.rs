@@ -9,7 +9,7 @@ use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
 use injex_std::{PermissionSet, TargetOs};
-use injex_parser::{ParseError, Parser as IxParser};
+use injex_parser::{append_macro_trace, ParseError, Parser as IxParser};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -199,7 +199,7 @@ fn lower_file(file: &Path) -> Result<ir::Module, AppError> {
         file: file.to_path_buf(),
         pos: e.pos,
         category: "IR 错误",
-        message: e.message,
+        message: append_macro_trace(e.pos, &e.message),
     })
 }
 
@@ -227,10 +227,17 @@ fn run_file(file: &Path, permissions: PermissionSet) -> Result<Vec<String>, AppE
         if e.message.starts_with("Uncaught ") {
             AppError::Uncaught(e.message)
         } else {
-            AppError::from(e).with_file(file)
+            match AppError::from(e).with_file(file) {
+                AppError::Located { file, pos, category, message } => AppError::Located {
+                    file,
+                    pos,
+                    category,
+                    message: append_macro_trace(pos, &message),
+                },
+                other => other,
+            }
         }
     })
-
 }
 
 /// 编译 `.ix` 源文件为可执行文件。

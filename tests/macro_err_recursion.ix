@@ -1,0 +1,8 @@
+// 编译期错误：宏递归展开超过 64 层。
+macro_rules! forever {
+    () => { forever!(); }
+}
+
+fn main() {
+    forever!();
+}

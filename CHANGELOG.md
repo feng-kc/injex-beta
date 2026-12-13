@@ -5,6 +5,18 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（v0.4 阶段 2：声明宏）
+
+- **`macro_rules!`**：顶层宏定义、全局唯一命名、按书写顺序匹配的规则；
+  宏定义不进入最终 AST，展开是纯编译期行为。
+- **片段说明符**：`expr` / `ident` / `literal` / `ty` / `stmt`；支持 `$($x),*` 重复、
+  嵌套宏调用，递归上限 64 层，超限报友好错误。
+- **展开时机**：AST 生成后、struct 校验与调用归一化之前；展开产物重新进入校验流程，
+  编译错误附 `宏调用链`，指向展开后代码与调用点。
+- **零后端改动**：IR/解释器/WASM/codegen 不感知宏；`tests/macros_basic.ix` 验证解释器与 WASM 输出一致。
+- **测试/CI**：新增未定义宏、无匹配规则、递归超限、展开后类型错误四个 fixture；
+  `docs/LANGUAGE.md` 新增声明宏章节。宏导出/跨库共享暂不做。
+
 ### Added（v0.4 阶段 1：异常机制）
 
 - **内置异常类**：prelude 预置 `Error` 及 `PermissionDenied` / `ProcessNotFound` /

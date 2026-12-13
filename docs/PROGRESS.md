@@ -4,7 +4,7 @@
 
 ## v0.4 当前状态小结（截至 2026-12-13）
 
-- **版本**：v0.4 阶段 1「异常机制」完成（待提交/CI）；上一提交 `2df416b`。
+- **版本**：v0.4 阶段 2「声明宏」完成（待提交/CI）；上一提交 `2df416b`。
 - **阶段 0（已验证）**：已知缺陷清偿 + `class` 关键字。三项指定缺陷全部修复：
   - [x] A1 `print(i64)` 不截断：IR/LLVM `printf("%lld")`/WASM 逐位输出，回归 `tests/print_i64.ix`。
   - [x] A2 WASM `Vec.push` 扩容：倍增分配 + `memory.copy` + 更新 `{ptr,len,cap}`，回归 `tests/vec_grow.ix`。
@@ -21,10 +21,17 @@
   - [x] 宿主 API 错误映射为内置异常，权限检查仍先于系统调用；`sym_denied.ix` 迁为异常断言。
   - [x] 回归：`exceptions_basic`（解释器和 WASM stdout 一致）、`exceptions_uncaught`（stderr/退出码一致）、
     两个异常编译期错误 fixture；既有 struct/class/Vec/symbiosis 用例无回归。
+- **阶段 2（本轮完成）**：声明宏。
+  - [x] `macro_rules!` 顶层定义、宏名唯一、五类片段（`expr/ident/literal/ty/stmt`）、
+    `$($x),*` 重复、嵌套宏调用、按书写顺序匹配。
+  - [x] 展开发生在 AST 生成后、继承/校验/归一化之前；宏定义不进入最终 AST，
+    IR/解释器/WASM/codegen 逻辑零改动。
+  - [x] 递归深度上限 64；未定义宏/无匹配规则/超限/展开后类型错误均带 `宏调用链` 编译期诊断。
+  - [x] 回归：`macros_basic` 解释器与 WASM 输出一致；四个宏错误 fixture 覆盖诊断路径。
 - **验证**：`cargo test --workspace` 通过；`cargo clippy --workspace -- -D warnings` 零 warning；
   CI YAML 语法校验通过；阶段 0 的 Linux 实机 ELF 验证保持有效记录。
 - **仍开放**：ISSUE-4 空 Vec `[]` 的非 `i32` 元素类型推断；ISSUE-5 原生后端暂不支持异常；
-  `.ixlib` 库系统与阶段 2 声明宏尚未开始。
+  `.ixlib` 库系统与宏导出/跨库共享尚未开始。
 - **文档**：架构/能力矩阵 [`OVERVIEW.md`](OVERVIEW.md)、语法 [`LANGUAGE.md`](LANGUAGE.md)、
   包格式与内存 ABI [`INJX_FORMAT.md`](INJX_FORMAT.md)、缺陷状态 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
 

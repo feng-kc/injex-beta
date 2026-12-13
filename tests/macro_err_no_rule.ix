@@ -1,0 +1,8 @@
+// 编译期错误：宏存在但没有匹配的规则。
+macro_rules! pair {
+    ($a:expr, $b:expr) => { [$a, $b] }
+}
+
+fn main() {
+    let p: Vec<i32> = pair!(1);
+}

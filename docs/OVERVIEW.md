@@ -165,4 +165,5 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
 当前版本 v0.4，已完成 struct、impl 方法、Vec/i64、symbiosis 结构化 API 重构，以及 `print(i64)`、
 WASM `Vec.push` 扩容和原生后端 struct/Vec 三项缺陷修复；`class` 作为 `struct` 等价关键字加入。
 阶段 1 已完成异常类与 `throw/catch`（解释器/WASM 一致），原生异常支持仍开放。
-尚未实现：`.ixlib` 库系统、空 Vec 的元素类型推断；已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
+阶段 2 已完成纯编译期声明宏：parser 产出 AST 后展开、校验前完成，后端零改动。
+尚未实现：`.ixlib` 库系统、宏导出/跨库共享、空 Vec 的元素类型推断；已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。

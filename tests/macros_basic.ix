@@ -1,0 +1,45 @@
+// 测试：声明宏（v0.4 阶段 2）
+// 覆盖：顶层定义、expr/ident/literal/ty/stmt 片段、重复展开、嵌套宏调用、
+//       表达式位置与语句位置调用。解释器与 WASM 输出必须一致。
+
+macro_rules! vec_of {
+    ($($x),*) => { [ $($x),* ] }
+}
+
+macro_rules! one {
+    ($x:expr) => { $x }
+}
+
+macro_rules! declare {
+    ($n:ident, $v:expr) => { let $n: i32 = $v; }
+}
+
+macro_rules! typed_zero {
+    ($t:ty) => { let z: $t = 0; print(z); }
+}
+
+macro_rules! run_stmt {
+    ($s:stmt) => { $s }
+}
+
+macro_rules! twice {
+    ($v:literal) => { print($v); print($v); }
+}
+
+fn main() {
+    let v: Vec<i32> = vec_of!(1, 2, 3);
+    print(v.len());
+    print(v.get(0));
+    print(v.get(2));
+
+    let nested: Vec<i32> = vec_of!(one!(7), one!(8));
+    print(nested.len());
+    print(nested.get(1));
+
+    declare!(x, 41);
+    print(x);
+
+    typed_zero!(i32);
+    run_stmt!(print(99););
+    twice!("twice");
+}
