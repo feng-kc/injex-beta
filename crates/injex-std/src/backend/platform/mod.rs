@@ -3,6 +3,9 @@
 //! 调用方（`lib.rs` 的公开 API、解释器、IR、runtime）不写平台条件；每个后端
 //! 实现同一组函数。权限检查与句柄校验始终留在 `lib.rs`，系统调用只发生在这里。
 
+// 仅 Linux/Windows 共用的 spawn_via_command 使用；macOS 走独立的 posix_spawn 后端，
+// 若无条件导入会在 macOS 的 `-D warnings` 下触发 unused-imports。
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::{Error, Result};
 
 #[cfg(target_os = "linux")]
