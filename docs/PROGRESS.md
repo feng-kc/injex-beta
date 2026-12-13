@@ -2,31 +2,38 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
-## v0.3 当前状态小结（截至 2026-12-13）
+## v0.4 当前状态小结（截至 2026-12-13）
 
-- **版本**：v0.3，代码位于 `main` 分支，最新提交 `856ccdd`。
-- **已交付能力**：struct / u8、impl 方法与 self、Vec\<T\> / i64、symbiosis 结构化 API；
+- **版本**：v0.4 阶段 1「异常机制」完成（待提交/CI）；上一提交 `2df416b`。
+- **阶段 0（已验证）**：已知缺陷清偿 + `class` 关键字。三项指定缺陷全部修复：
+  - [x] A1 `print(i64)` 不截断：IR/LLVM `printf("%lld")`/WASM 逐位输出，回归 `tests/print_i64.ix`。
+  - [x] A2 WASM `Vec.push` 扩容：倍增分配 + `memory.copy` + 更新 `{ptr,len,cap}`，回归 `tests/vec_grow.ix`。
+  - [x] A3 原生后端 struct/Vec：x86_64 独立字段布局 + `malloc`/`memcpy` + 16 字节 Vec 描述符；
+    回归 `struct_basic` / `struct_methods` / `vec_basic` / `vec_grow` / `class_interop` 五个 ELF 用例。
+  - `class X { ... }` 与 `struct X { ... }` 完全等价，当前不引入引用语义差异。
+- **阶段 1（本轮完成）**：异常类 + `throw/catch`。
+  - [x] prelude 预置 `Error` 与 6 个内置异常类，用户不可重定义；`class E : Error` 单继承，
+    `message` 平铺，保持 Copy struct 语义与 `impl` 可用。
+  - [x] `throw` / `try` / `catch`：静态类型校验、throw 后不可达警告、按书写顺序匹配、`Error` 兜底、
+    捕获值副本；嵌套 try 未匹配异常逐级回退。
+  - [x] WASM 错误槽 + 异常函数状态机发射器；runtime/CLI 未捕获异常统一输出
+    `Uncaught <类型名>: <message>` 并以退出码 1 结束。
+  - [x] 宿主 API 错误映射为内置异常，权限检查仍先于系统调用；`sym_denied.ix` 迁为异常断言。
+  - [x] 回归：`exceptions_basic`（解释器和 WASM stdout 一致）、`exceptions_uncaught`（stderr/退出码一致）、
+    两个异常编译期错误 fixture；既有 struct/class/Vec/symbiosis 用例无回归。
+- **验证**：`cargo test --workspace` 通过；`cargo clippy --workspace -- -D warnings` 零 warning；
+  CI YAML 语法校验通过；阶段 0 的 Linux 实机 ELF 验证保持有效记录。
+- **仍开放**：ISSUE-4 空 Vec `[]` 的非 `i32` 元素类型推断；ISSUE-5 原生后端暂不支持异常；
+  `.ixlib` 库系统与阶段 2 声明宏尚未开始。
+- **文档**：架构/能力矩阵 [`OVERVIEW.md`](OVERVIEW.md)、语法 [`LANGUAGE.md`](LANGUAGE.md)、
+  包格式与内存 ABI [`INJX_FORMAT.md`](INJX_FORMAT.md)、缺陷状态 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
+
+## v0.3 历史状态小结（截至 2026-12-13）
+
+- v0.3 已交付 struct / u8、impl 方法与 self、Vec\<T\> / i64、symbiosis 结构化 API；
   解释器与 WASM（`-m pkg`）双路径一致，权限默认全部拒绝。
-- **CI 状态**：`856ccdd` 的 4 个 job（build / native-backends / symbiosis / wasm-backend）全部 success。
-- **本轮 CI 修复**（`cbb6910` → `d9f0c9b` → `856ccdd`）：
-  - `wasm-backend` 失败：`tests/struct_basic.ix` 自定义 `struct Process` 与阶段三预置 `Process` 重名，改名 `Point`。
-  - `symbiosis` 验收 2a 失败：解释器 `coerce_to_type` 的 Vec 元素校验只认基础类型，Linux 上非空
-    `Vec<Process>` 触发类型不匹配（Windows 因空 Vec 侥幸通过）；新增递归 `value_matches_type`
-    支持 Named / 嵌套 Vec，并加回归单测。
-  - `symbiosis` 验收 5 失败：脚本在 `host::attach`（需 `process_read`）就被拒绝，到不了要验证的
-    `h.write`（inject）权限门；为该步 CLI 增加 `--allow process-read`。
-  - 三个 bug 均只在 Linux 触发，借助 Linux 实机（Debian 12 + LLVM 19）复现确认后修复。
-- **已知缺陷**：见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。ISSUE-2（`Vec.push` 扩容）与 ISSUE-3
-  （`print(i64)` 截断）已在 v0.4 修复；ISSUE-1（原生后端 struct/Vec）、ISSUE-4（空 Vec 的 i64 推断）仍开放。
-- **v0.4 修复进度**（按用户指定优先级）：
-  - [x] `print(i64)` 不截断：`ix_print_i64` 三后端支持（IR/LLVM printf %lld/WASM 逐位），回归 `tests/print_i64.ix`。
-  - [x] WASM `Vec.push` 扩容：倍增分配 + `memory.copy` + 更新描述符，回归 `tests/vec_grow.ix`（双路径一致）。
-  - [ ] 原生后端 struct/Vec：v0.4 头号目标，尚未开始；`-m elf/exe` 遇 struct/Vec 已明确提示"请使用 -m pkg"（保持）。
-  - [ ] 空 Vec `[]` 的 i64 类型推断（本轮发现的附带缺陷，ISSUE-4）。
-- **文档**：设计与架构见 [`OVERVIEW.md`](OVERVIEW.md)；语法见 [`LANGUAGE.md`](LANGUAGE.md)；
-  包格式见 [`INJX_FORMAT.md`](INJX_FORMAT.md)；已知缺陷见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
-- **下一阶段**：`.ixlib` 库系统（`injex build --lib` / `use` 真实导入 / 全局缓存 / 严格 `[exports]`
-  签名校验 / 权限联合校验），尚未开始。
+- 提交 `856ccdd` 的 4 个 CI job（build / native-backends / symbiosis / wasm-backend）全部 success；
+  期间修复了 struct 名冲突、Linux `Vec<Process>` 类型校验与 symbiosis 验收 5 的 `--allow` 缺失三项问题。
 
 ## 阶段 0：项目骨架（已完成）
 

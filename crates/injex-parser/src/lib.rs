@@ -213,6 +213,22 @@ pub enum Stmt {
         /// 位置。
         pos: Position,
     },
+    /// 抛出异常。
+    Throw {
+        /// 异常值表达式（类型必须是 Error 或其子类）。
+        value: Expr,
+        /// 位置。
+        pos: Position,
+    },
+    /// try/catch 语句。
+    Try {
+        /// try 块。
+        body: Block,
+        /// catch 子句（按书写顺序匹配）。
+        catches: Vec<CatchClause>,
+        /// 位置。
+        pos: Position,
+    },
     /// 表达式语句。
     Expr(Expr),
 }
@@ -222,6 +238,19 @@ pub enum Stmt {
 pub struct Block {
     /// 块内语句。
     pub stmts: Vec<Stmt>,
+}
+
+/// `catch e: Type { ... }` 子句。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatchClause {
+    /// 捕获值绑定的变量名。
+    pub var: String,
+    /// 捕获类型（必须是 Error 或其子类）。
+    pub ty: Type,
+    /// 子句体。
+    pub body: Block,
+    /// 位置。
+    pub pos: Position,
 }
 
 /// 变量声明（`let name: Type = expr`）。
@@ -279,12 +308,16 @@ pub struct StructField {
 pub struct StructDef {
     /// 结构体名。
     pub name: String,
-    /// 字段列表（按声明顺序）。
+    /// 字段列表（按声明顺序；子类含平铺后的父类字段）。
     pub fields: Vec<StructField>,
     /// 位置。
     pub pos: Position,
     /// 是否为不透明类型（预置 Handle：禁止用户构造字面量）。
     pub opaque: bool,
+    /// 父类名；只允许 `Error` 或其子类，普通 struct 为 `None`。
+    pub parent: Option<String>,
+    /// 是否为预置异常基类 `Error` 或其内置子类。
+    pub is_error: bool,
 }
 
 /// impl 块（为顶层 struct 绑定方法）。
@@ -351,8 +384,10 @@ impl Parser {
         let mut all = prelude_structs();
         all.extend(items);
         let mut program = Program { items: all };
+        prepare_inheritance(&mut program.items)?;
         validate_program(&program)?;
         normalize_calls(&mut program)?;
+        validate_throw_types(&program)?;
         Ok(program)
     }
 
@@ -415,7 +450,7 @@ impl Parser {
         let pos = self.peek_pos();
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
-            TokenKind::Struct => Ok(Item::Struct(self.parse_struct_def()?)),
+            TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
             TokenKind::Let => {
                 let decl = self.parse_var_decl()?;
@@ -425,15 +460,21 @@ impl Parser {
             TokenKind::Fn => Ok(Item::Fn(self.parse_fn_decl()?)),
             other => Err(ParseError {
                 pos,
-                message: format!("顶层只支持 use / struct / impl / let / fn，发现 {}", other),
+                message: format!("顶层只支持 use / struct / class / impl / let / fn，发现 {}", other),
             }),
         }
     }
 
     fn parse_struct_def(&mut self) -> Result<StructDef, ParseError> {
         let pos = self.peek_pos();
-        self.bump(); // struct
+        self.bump(); // struct / class
         let (name, _) = self.expect_ident()?;
+        // `class Child : Parent { ... }`：本阶段只允许 Parent 为 Error 或其子类。
+        let parent = if self.eat(&TokenKind::Colon) {
+            Some(self.expect_ident()?.0)
+        } else {
+            None
+        };
         self.expect(&TokenKind::LBrace)?;
         let mut fields: Vec<StructField> = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -453,7 +494,7 @@ impl Parser {
         self.expect(&TokenKind::RBrace)?;
         // 结构体定义是语句，允许可选分号。
         self.eat(&TokenKind::Semicolon);
-        Ok(StructDef { name, fields, pos, opaque: false })
+        Ok(StructDef { name, fields, pos, opaque: false, parent, is_error: false })
     }
 
     fn parse_impl_block(&mut self) -> Result<ImplBlock, ParseError> {
@@ -587,6 +628,13 @@ impl Parser {
                 message: "代码块缺少结束 '}'".to_owned(),
             });
         }
+        for (i, stmt) in stmts.iter().enumerate() {
+            if let Stmt::Throw { pos, .. } = stmt {
+                if i + 1 < stmts.len() {
+                    eprintln!("警告 at {}: throw 后的语句不可达", pos);
+                }
+            }
+        }
         Ok(Block { stmts })
     }
 
@@ -610,6 +658,13 @@ impl Parser {
             }
             TokenKind::If => self.parse_if_stmt(),
             TokenKind::While => self.parse_while_stmt(),
+            TokenKind::Throw => {
+                self.bump();
+                let value = self.parse_expr()?;
+                self.expect(&TokenKind::Semicolon)?;
+                Ok(Stmt::Throw { value, pos })
+            }
+            TokenKind::Try => self.parse_try_stmt(),
             _ => {
                 let expr = self.parse_expr()?;
                 self.expect(&TokenKind::Semicolon)?;
@@ -647,6 +702,32 @@ impl Parser {
         let cond = self.parse_expr()?;
         let body = self.parse_block()?;
         Ok(Stmt::While { cond, body, pos })
+    }
+
+    fn parse_try_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let pos = self.peek_pos();
+        self.bump(); // try
+        let body = self.parse_block()?;
+        let mut catches = Vec::new();
+        while self.eat(&TokenKind::Catch) {
+            let cpos = self.peek_pos();
+            let parenthesized = self.eat(&TokenKind::LParen);
+            let (var, _) = self.expect_ident()?;
+            self.expect(&TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            if parenthesized {
+                self.expect(&TokenKind::RParen)?;
+            }
+            let cbody = self.parse_block()?;
+            catches.push(CatchClause { var, ty, body: cbody, pos: cpos });
+        }
+        if catches.is_empty() {
+            return Err(ParseError {
+                pos,
+                message: "try 块至少需要一个 catch 子句".to_owned(),
+            });
+        }
+        Ok(Stmt::Try { body, catches, pos })
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
@@ -892,6 +973,41 @@ fn check_vec_elem(
     }
 }
 
+/// 处理异常类单继承：把 Error 的 `message` 字段平铺到子类字段表，并标记 `is_error`。
+/// 本阶段只允许直接继承 `Error`。
+fn prepare_inheritance(items: &mut [Item]) -> Result<(), ParseError> {
+    let error_fields = items
+        .iter()
+        .find_map(|it| match it {
+            Item::Struct(def) if def.name == "Error" => Some(def.fields.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| ParseError {
+            pos: Position::default(),
+            message: "预置异常基类 Error 缺失".to_owned(),
+        })?;
+    for item in items.iter_mut() {
+        if let Item::Struct(def) = item {
+            match def.parent.as_deref() {
+                Some("Error") => {
+                    let mut fields = error_fields.clone();
+                    fields.append(&mut def.fields);
+                    def.fields = fields;
+                    def.is_error = true;
+                }
+                Some(other) => {
+                    return Err(ParseError {
+                        pos: def.pos,
+                        message: format!("class '{}' 只能继承 Error，发现 '{}'", def.name, other),
+                    });
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 对程序做 struct 相关的静态校验：
 /// - struct 名重复
 /// - 字段重复
@@ -997,6 +1113,77 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
         }
     }
 
+    // 2b. 异常静态校验：catch 类型必须是 Error/子类；throw 字面量必须是异常类。
+    fn check_error_block(block: &Block, defs: &HashMap<String, &StructDef>) -> Result<(), ParseError> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Throw { value, .. } => {
+                    if let ExprKind::StructLiteral { name, .. } = &value.kind {
+                        match defs.get(name) {
+                            Some(def) if def.is_error => {}
+                            _ => {
+                                return Err(ParseError {
+                                    pos: value.pos,
+                                    message: format!("throw 的类型 '{}' 不是 Error 或其子类", name),
+                                });
+                            }
+                        }
+                    }
+                }
+                Stmt::Try { body, catches, .. } => {
+                    check_error_block(body, defs)?;
+                    for c in catches {
+                        if let Type::Named(name) = &c.ty {
+                            match defs.get(name) {
+                                Some(def) if def.is_error => {}
+                                _ => {
+                                    return Err(ParseError {
+                                        pos: c.pos,
+                                        message: format!("catch 类型 '{}' 不是 Error 或其子类", name),
+                                    });
+                                }
+                            }
+                        } else {
+                            return Err(ParseError {
+                                pos: c.pos,
+                                message: format!("catch 类型 '{}' 必须是 Error 或其子类", c.ty),
+                            });
+                        }
+                        check_error_block(&c.body, defs)?;
+                    }
+                }
+                Stmt::If { then, otherwise, .. } => {
+                    check_error_block(then, defs)?;
+                    if let Some(o) = otherwise { check_error_block(o, defs)?; }
+                }
+                Stmt::While { body, .. } => check_error_block(body, defs)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => check_error_block(&f.body, &defs)?,
+            Item::Impl(block) => {
+                for m in &block.methods { check_error_block(&m.body, &defs)?; }
+            }
+            Item::Var(v) => {
+                if let ExprKind::StructLiteral { name, .. } = &v.init.kind {
+                    if let Some(def) = defs.get(name) {
+                        if def.is_error {
+                            return Err(ParseError {
+                                pos: v.pos,
+                                message: format!("异常类型 '{}' 只能由 throw 抛出", name),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     // 3. 检测递归定义（含间接递归）：在字段类型图上做 DFS。
     fn visit(
         name: &str,
@@ -1088,6 +1275,13 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                 Stmt::While { cond, body, .. } => {
                     walk_expr_check_opaque(cond, defs)?;
                     walk_block_check_opaque(body, defs)?;
+                }
+                Stmt::Throw { value, .. } => walk_expr_check_opaque(value, defs)?,
+                Stmt::Try { body, catches, .. } => {
+                    walk_block_check_opaque(body, defs)?;
+                    for c in catches {
+                        walk_block_check_opaque(&c.body, defs)?;
+                    }
                 }
                 Stmt::Expr(e) => walk_expr_check_opaque(e, defs)?,
                 _ => {}
@@ -1204,6 +1398,102 @@ fn infer_type(
             UnOp::Neg => Some(Type::I32),
         },
     }
+}
+
+/// throw 表达式的静态类型校验：解释器路径不经过 IR，因此必须在解析阶段拒绝非 Error 类型。
+/// 推断不出类型时交给 IR lowering 兜底，避免误伤返回异常类型的方法调用。
+fn validate_throw_types(program: &Program) -> Result<(), ParseError> {
+    use std::collections::HashMap;
+
+    let defs: HashMap<String, &StructDef> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(def) => Some((def.name.clone(), def)),
+            _ => None,
+        })
+        .collect();
+    let methods = collect_methods(program);
+    let fields = collect_struct_fields(program);
+
+    fn is_error_type(ty: &Type, defs: &HashMap<String, &StructDef>) -> bool {
+        matches!(ty, Type::Named(name) if defs.get(name).is_some_and(|def| def.is_error))
+    }
+
+    fn walk_block(
+        block: &Block,
+        env: &HashMap<String, Type>,
+        defs: &HashMap<String, &StructDef>,
+        methods: &HashMap<(String, String), MethodInfo>,
+        fields: &HashMap<String, HashMap<String, Type>>,
+    ) -> Result<(), ParseError> {
+        let mut local = env.clone();
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(decl) => {
+                    local.insert(decl.name.clone(), decl.ty.clone());
+                }
+                Stmt::Throw { value, pos } => {
+                    if let Some(ty) = infer_type(value, &local, methods, fields) {
+                        if !is_error_type(&ty, defs) {
+                            return Err(ParseError {
+                                pos: *pos,
+                                message: format!("throw 需要 Error 或其子类，发现 {}", ty),
+                            });
+                        }
+                    }
+                }
+                Stmt::Try { body, catches, .. } => {
+                    walk_block(body, &local, defs, methods, fields)?;
+                    for clause in catches {
+                        let mut cenv = local.clone();
+                        cenv.insert(clause.var.clone(), clause.ty.clone());
+                        walk_block(&clause.body, &cenv, defs, methods, fields)?;
+                    }
+                }
+                Stmt::If { then, otherwise, .. } => {
+                    walk_block(then, &local, defs, methods, fields)?;
+                    if let Some(other) = otherwise {
+                        walk_block(other, &local, defs, methods, fields)?;
+                    }
+                }
+                Stmt::While { body, .. } => {
+                    walk_block(body, &local, defs, methods, fields)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    let empty = HashMap::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(func) => {
+                let mut local = empty.clone();
+                for param in &func.params {
+                    local.insert(param.name.clone(), param.ty.clone());
+                }
+                walk_block(&func.body, &local, &defs, &methods, &fields)?;
+            }
+            Item::Impl(block) => {
+                for method in &block.methods {
+                    let mut local = empty.clone();
+                    for param in &method.params {
+                        let ty = if param.ty == Type::SelfType {
+                            Type::Named(block.type_name.clone())
+                        } else {
+                            param.ty.clone()
+                        };
+                        local.insert(param.name.clone(), ty);
+                    }
+                    walk_block(&method.body, &local, &defs, &methods, &fields)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// 将方法调用 / 关联函数调用归一化为对修饰名的普通 `Call`。
@@ -1398,6 +1688,15 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                     norm_expr(cond, &local, methods, fields, structs)?;
                     norm_block(body, &local, methods, fields, structs)?;
                 }
+                Stmt::Throw { value, .. } => norm_expr(value, &local, methods, fields, structs)?,
+                Stmt::Try { body, catches, .. } => {
+                    norm_block(body, &local, methods, fields, structs)?;
+                    for c in catches {
+                        let mut cenv = local.clone();
+                        cenv.insert(c.var.clone(), c.ty.clone());
+                        norm_block(&mut c.body, &cenv, methods, fields, structs)?;
+                    }
+                }
                 Stmt::Expr(e) => norm_expr(e, &local, methods, fields, structs)?,
                 _ => {}
             }
@@ -1436,10 +1735,35 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// 标准环境预置 struct：Process / Handle。
+/// 标准环境预置 struct：异常基类/内置异常类，以及 Process / Handle。
 fn prelude_structs() -> Vec<Item> {
     let p = Position::default();
+    let error_field = || StructField { name: "message".to_owned(), ty: Type::Str, pos: p };
+    let builtin_error = |name: &str| {
+        Item::Struct(StructDef {
+            name: name.to_owned(),
+            fields: Vec::new(),
+            pos: p,
+            opaque: false,
+            parent: Some("Error".to_owned()),
+            is_error: true,
+        })
+    };
     vec![
+        Item::Struct(StructDef {
+            name: "Error".to_owned(),
+            fields: vec![error_field()],
+            pos: p,
+            opaque: false,
+            parent: None,
+            is_error: true,
+        }),
+        builtin_error("PermissionDenied"),
+        builtin_error("ProcessNotFound"),
+        builtin_error("InvalidHandle"),
+        builtin_error("NotImplemented"),
+        builtin_error("Io"),
+        builtin_error("InvalidArgument"),
         Item::Struct(StructDef {
             name: "Process".to_owned(),
             fields: vec![
@@ -1448,6 +1772,8 @@ fn prelude_structs() -> Vec<Item> {
             ],
             pos: p,
             opaque: false,
+            parent: None,
+            is_error: false,
         }),
         Item::Struct(StructDef {
             name: "Handle".to_owned(),
@@ -1457,6 +1783,8 @@ fn prelude_structs() -> Vec<Item> {
             ],
             pos: p,
             opaque: true,
+            parent: None,
+            is_error: false,
         }),
     ]
 }
@@ -1491,13 +1819,13 @@ mod tests {
         let src = "let x: i32 = 42; fn add(a: i32, b: i32) -> i32 { return a + b; }";
         let tokens = Lexer::new(src).tokenize().unwrap();
         let program = Parser::new(tokens).parse_program().unwrap();
-        // 预置 Process/Handle 两个 struct，加上用户的 let 与 fn，共 4 项。
-        assert_eq!(program.items.len(), 4);
-        match &program.items[2] {
+        // 预置 7 个异常类 + Process/Handle 两个 struct，加上用户的 let 与 fn，共 11 项。
+        assert_eq!(program.items.len(), 11);
+        match &program.items[9] {
             Item::Var(v) => assert_eq!(v.name, "x"),
             other => panic!("expected Var, got {:?}", other),
         }
-        match &program.items[3] {
+        match &program.items[10] {
             Item::Fn(f) => {
                 assert_eq!(f.name, "add");
                 assert_eq!(f.params.len(), 2);
@@ -1566,6 +1894,75 @@ mod tests {
         for src in cases {
             let tokens = Lexer::new(src).tokenize().unwrap();
             assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
+        }
+    }
+
+    #[test]
+    fn class_is_equivalent_to_struct() {
+        let src = r#"
+        class A { n: i32 }
+        struct B { n: i32 }
+        impl A {
+            fn new(n: i32) -> A { return A { n: n }; }
+            fn get(self) -> i32 { return self.n; }
+        }
+        impl B {
+            fn new(n: i32) -> B { return B { n: n }; }
+            fn get(self) -> i32 { return self.n; }
+        }
+        fn main() {
+            let a: A = A::new(1);
+            let b: B = B::new(2);
+            print(a.get() + b.get());
+        }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let names: Vec<_> = program
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Struct(def) => Some(def.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"A".to_owned()));
+        assert!(names.contains(&"B".to_owned()));
+        let text = format!("{:?}", program);
+        assert!(text.contains("__impl_A_get"));
+        assert!(text.contains("__impl_B_get"));
+    }
+
+    #[test]
+    fn parses_exceptions_and_rejects_bad_types() {
+        let src = r#"
+        class NotFound : Error { code: i32 }
+        fn main() {
+            try {
+                throw NotFound { code: 404, message: "missing" };
+            } catch e: NotFound {
+                print(e.code);
+            } catch (e: Error) {
+                print(e.message);
+            }
+        }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let def = program.items.iter().find_map(|it| match it {
+            Item::Struct(d) if d.name == "NotFound" => Some(d),
+            _ => None,
+        }).unwrap();
+        assert!(def.is_error);
+        assert_eq!(def.parent.as_deref(), Some("Error"));
+        assert_eq!(def.fields.len(), 2); // message + code
+
+        for bad in [
+            "class Bad : Process { } fn main() {}",
+            "fn main() { throw Process { pid: 1i64, name: \"x\" }; }",
+        ] {
+            let tokens = Lexer::new(bad).tokenize().unwrap();
+            assert!(Parser::new(tokens).parse_program().is_err(), "src={}", bad);
         }
     }
 

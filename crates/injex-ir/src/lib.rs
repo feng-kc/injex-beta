@@ -70,10 +70,14 @@ pub struct StructFieldInfo {
 pub struct StructInfo {
     /// 类型名（源码中的 struct 名）。
     pub name: String,
-    /// 字段（按声明顺序）。
+    /// 字段（按声明顺序；异常子类已平铺 Error 的字段）。
     pub fields: Vec<StructFieldInfo>,
     /// 实例总字节大小。
     pub size: u32,
+    /// 父类索引（异常类为 Error 的索引；普通 struct 为 `None`）。
+    pub parent: Option<usize>,
+    /// 是否属于 Error 异常类层次。
+    pub is_error: bool,
 }
 
 impl StructInfo {
@@ -294,6 +298,34 @@ pub enum Instr {
         /// 元素类型。
         elem_ty: IrType,
     },
+    /// 把异常值写入错误槽（类型 id + 值指针 + name/message 槽指针），并置标志位。
+    SetError {
+        /// 异常类型索引。
+        struct_id: usize,
+        /// 异常实例值（struct 指针）。
+        value: Operand,
+    },
+    /// 读取错误槽标志到虚拟寄存器（0 = 无异常）。
+    IsError {
+        /// 结果寄存器（i32）。
+        id: VarId,
+    },
+    /// 清除错误槽标志（进入 catch 后调用）。
+    ClearError,
+    /// 判断当前异常是否匹配指定类型（含 Error 兜底）。
+    ErrorMatches {
+        /// 结果寄存器（i32 布尔）。
+        id: VarId,
+        /// 目标异常类型索引。
+        struct_id: usize,
+    },
+    /// 把当前异常值复制并绑定到 catch 变量。
+    BindCaught {
+        /// 结果寄存器（异常实例指针）。
+        id: VarId,
+        /// 异常类型索引。
+        struct_id: usize,
+    },
     /// 显式类型转换（不做隐式转换；仅 u8_to_i32 / i32_to_u8）。
     Cast {
         /// 结果值编号。
@@ -332,6 +364,15 @@ pub enum Terminator {
         /// 假分支。
         else_bb: BlockId,
     },
+    /// 抛出当前块求得的异常值；写入错误槽后从函数返回。
+    Throw {
+        /// 异常类型索引。
+        struct_id: usize,
+        /// 异常实例指针。
+        value: Operand,
+    },
+    /// 继续向调用者传播错误槽中已有的异常。
+    Rethrow,
 }
 
 /// 基本块。
@@ -386,6 +427,14 @@ pub struct Module {
     pub strings: Vec<String>,
     /// struct 类型注册表（索引即 `IrType::Struct` 的值）。
     pub structs: Vec<StructInfo>,
+    /// 异常类名字表（按 struct 索引；非异常类为空串），供 runtime 输出未捕获异常。
+    pub exception_names: Vec<String>,
+    /// 每个异常类类型名在 `strings` 池中的索引（非异常类为 usize::MAX）。
+    /// 供 codegen 在 SetError 时写入错误槽的 name_ptr。
+    pub exception_name_string_ids: Vec<usize>,
+    /// 每个异常类的匹配位图：自身及所有祖先类型对应的 bit 置 1。
+    /// 供 ErrorMatches 用单个位测试完成继承链匹配（最多 64 个异常类）。
+    pub exception_match_bits: Vec<u64>,
 }
 
 /// Lowering 错误。
@@ -449,6 +498,8 @@ fn ty_name(ty: &AstType) -> String {
 pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     // 1. 构建 struct 注册表（i64 占 8 字节且 8 字节对齐；其余 4 字节）。
     let mut structs: Vec<StructInfo> = Vec::new();
+    let mut struct_ids: HashMap<String, usize> = HashMap::new();
+    let mut parent_names: Vec<Option<String>> = Vec::new();
     for item in &program.items {
         if let Item::Struct(def) = item {
             let mut fields = Vec::new();
@@ -467,13 +518,24 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
                 cursor += size;
             }
             let size = if !cursor.is_multiple_of(8) { cursor + 4 } else { cursor };
+            struct_ids.insert(def.name.clone(), structs.len());
+            parent_names.push(def.parent.clone());
             structs.push(StructInfo {
                 name: def.name.clone(),
                 fields,
                 size,
+                parent: None,
+                is_error: def.is_error,
             });
         }
     }
+    for (i, parent) in parent_names.iter().enumerate() {
+        structs[i].parent = parent.as_ref().and_then(|name| struct_ids.get(name).copied());
+    }
+    let exception_names: Vec<String> = structs
+        .iter()
+        .map(|s| if s.is_error { s.name.clone() } else { String::new() })
+        .collect();
 
     // 2. 收集函数签名（含 impl 方法，名字已由 parser 修饰）。
     let effective = effective_functions(program);
@@ -492,6 +554,38 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     }
 
     let mut strings: Vec<String> = Vec::new();
+    // 异常类名率先写入字符串池，使 exception_name_string_ids 索引稳定
+    // （后续 lowering 只会向 strings 追加，不会重排）。
+    let mut exception_name_string_ids: Vec<usize> = Vec::new();
+    for name in exception_names.iter() {
+        if name.is_empty() {
+            exception_name_string_ids.push(usize::MAX);
+        } else {
+            exception_name_string_ids.push(strings.len());
+            strings.push(name.clone());
+        }
+    }
+    // 匹配位图：自身及祖先类型位置 1。异常类数量超过 64 时无法用 u64 位图，
+    // lowering 阶段直接报错（规格限定本阶段异常类数量很小）。
+    if exception_names.iter().filter(|n| !n.is_empty()).count() > 64 {
+        return Err(LowerError {
+            pos: Position::default(),
+            message: "异常类数量超过 64，超出匹配位图上限".to_owned(),
+        });
+    }
+    let mut exception_match_bits: Vec<u64> = vec![0; structs.len()];
+    for i in 0..structs.len() {
+        if !structs[i].is_error {
+            continue;
+        }
+        let mut cur = Some(i);
+        let mut bits = 0u64;
+        while let Some(idx) = cur {
+            bits |= 1u64 << idx;
+            cur = structs[idx].parent;
+        }
+        exception_match_bits[i] = bits;
+    }
     let mut next_var: VarId = 0;
     let mut globals = Vec::new();
     let mut global_map = HashMap::new();
@@ -533,6 +627,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
                 term: None,
             }],
             current: 0,
+            try_stack: Vec::new(),
         };
         functions.push(lowerer.lower_fn(f)?);
     }
@@ -542,6 +637,9 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         globals,
         strings,
         structs,
+        exception_names,
+        exception_name_string_ids,
+        exception_match_bits,
     })
 }
 
@@ -649,6 +747,8 @@ struct FnLowerer<'a> {
     var_counter: &'a mut VarId,
     blocks: Vec<BasicBlock>,
     current: BlockId,
+    /// 当前 try 上下文栈：(catch 分派块, try 结束块)。
+    try_stack: Vec<(BlockId, BlockId)>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -714,7 +814,30 @@ impl<'a> FnLowerer<'a> {
         Operand::Var(id)
     }
 
+    /// 在一次可能抛出的调用之后插入错误检查：在 try 内跳到 catch 分派链，否则继续上抛。
+    fn check_pending_error(&mut self) {
+        let flag = self.next_id();
+        self.types.insert(flag, IrType::I32);
+        self.emit(Instr::IsError { id: flag });
+        let error_bb = self.new_block();
+        let next_bb = self.new_block();
+        self.terminate(Terminator::CondBr {
+            cond: Operand::Var(flag),
+            then_bb: error_bb,
+            else_bb: next_bb,
+        });
+        self.current = error_bb;
+        if let Some((dispatch, _)) = self.try_stack.last().copied() {
+            self.terminate(Terminator::Br(dispatch));
+        } else {
+            self.terminate(Terminator::Rethrow);
+        }
+        self.current = next_bb;
+    }
+
     fn lower_fn(&mut self, f: &FnDecl) -> Result<Function, LowerError> {
+        // 函数入口清空错误槽：正常调用链不应携带未捕获异常进入新函数。
+        self.emit(Instr::ClearError);
         let ret = match &f.ret {
             Some(t) => to_ir_type(t, self.structs)?,
             None => IrType::Void,
@@ -850,6 +973,91 @@ impl<'a> FnLowerer<'a> {
                     self.terminate(Terminator::Br(cond_bb));
                 }
 
+                self.current = after_bb;
+            }
+            Stmt::Throw { value, pos } => {
+                let value = self.lower_expr(value)?;
+                let struct_id = match self.operand_type(&value) {
+                    IrType::Struct(id) if self.structs.get(id).is_some_and(|s| s.is_error) => id,
+                    other => {
+                        return Err(LowerError {
+                            pos: *pos,
+                            message: format!("throw 需要 Error 或其子类，发现 {}", other),
+                        });
+                    }
+                };
+                let value = self.copy_if_struct(value);
+                // 写错误槽后走与"调用抛错"一致的传播路径：
+                // 在 try 内跳到最近 catch 分派链，否则直接向调用者上抛。
+                self.emit(Instr::SetError { struct_id, value });
+                if let Some((dispatch, _)) = self.try_stack.last().copied() {
+                    self.terminate(Terminator::Br(dispatch));
+                } else {
+                    self.terminate(Terminator::Rethrow);
+                }
+            }
+            Stmt::Try { body, catches, .. } => {
+                // 保存外层 try 的分派入口：当前 try 的所有 catch 都不匹配时，
+                // 异常应回到外层 try 继续匹配（而非直接越级上抛出函数）。
+                let outer_dispatch = self.try_stack.last().map(|(d, _)| *d);
+                let after_bb = self.new_block();
+                let dispatch_bbs: Vec<BlockId> = catches.iter().map(|_| self.new_block()).collect();
+                self.try_stack.push((dispatch_bbs[0], after_bb));
+                self.lower_block(body)?;
+                if !self.terminated() {
+                    self.terminate(Terminator::Br(after_bb));
+                }
+                self.try_stack.pop();
+
+                let mut dispatch = dispatch_bbs[0];
+                for (i, clause) in catches.iter().enumerate() {
+                    let catch_bb = self.new_block();
+                    let next_dispatch = if i + 1 < catches.len() {
+                        dispatch_bbs[i + 1]
+                    } else {
+                        self.new_block()
+                    };
+                    let clause_ty = to_ir_type(&clause.ty, self.structs)?;
+                    let struct_id = match clause_ty {
+                        IrType::Struct(id) => id,
+                        _ => {
+                            return Err(LowerError {
+                                pos: clause.pos,
+                                message: format!("catch 类型 {} 不是异常类", clause_ty),
+                            });
+                        }
+                    };
+                    self.current = dispatch;
+                    let matched = self.next_id();
+                    self.types.insert(matched, IrType::I32);
+                    self.emit(Instr::ErrorMatches { id: matched, struct_id });
+                    self.terminate(Terminator::CondBr {
+                        cond: Operand::Var(matched),
+                        then_bb: catch_bb,
+                        else_bb: next_dispatch,
+                    });
+
+                    self.current = catch_bb;
+                    let caught = self.next_id();
+                    self.types.insert(caught, clause_ty.clone());
+                    self.emit(Instr::BindCaught { id: caught, struct_id });
+                    let slot = self.next_id();
+                    self.types.insert(slot, clause_ty.clone());
+                    self.emit(Instr::Alloca { id: slot, ty: clause_ty.clone() });
+                    self.emit(Instr::Store { ptr: slot, val: Operand::Var(caught) });
+                    self.locals.insert(clause.var.clone(), slot);
+                    self.emit(Instr::ClearError);
+                    self.lower_block(&clause.body)?;
+                    if !self.terminated() {
+                        self.terminate(Terminator::Br(after_bb));
+                    }
+                    dispatch = next_dispatch;
+                }
+                self.current = dispatch;
+                match outer_dispatch {
+                    Some(outer) => self.terminate(Terminator::Br(outer)),
+                    None => self.terminate(Terminator::Rethrow),
+                }
                 self.current = after_bb;
             }
             Stmt::Expr(expr) => {
@@ -1090,7 +1298,7 @@ impl<'a> FnLowerer<'a> {
                     return Ok(Operand::Var(id));
                 }
                 // symbiosis 宿主 API：签名在此定型，权限由后端/runtime 检查。
-                let (param_types, ret) = match symbiosis_signature(name) {
+                let (param_types, ret) = match symbiosis_signature(name, self.structs) {
                     Some(sig) => sig,
                     None => self
                         .sigs
@@ -1131,6 +1339,13 @@ impl<'a> FnLowerer<'a> {
                     args: vals,
                     ty: ret,
                 });
+                let can_throw = !name.starts_with("ix_print")
+                    && !name.starts_with("__vec_")
+                    && name != "u8_to_i32"
+                    && name != "i32_to_u8";
+                if can_throw {
+                    self.check_pending_error();
+                }
                 Ok(match id {
                     Some(id) => Operand::Var(id),
                     None => Operand::Void,
@@ -1304,22 +1519,29 @@ impl<'a> FnLowerer<'a> {
 /// - `host::attach(i32) -> i32`：句柄
 /// - `mem::read(i32,i32,i32) -> string`：十六进制字节串
 /// - 占位 API：`mem::write` / `inject::library` / `net::request` 无返回值
-pub fn symbiosis_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
+pub fn symbiosis_signature(
+    name: &str,
+    structs: &[StructInfo],
+) -> Option<(Vec<IrType>, IrType)> {
+    let process = structs.iter().position(|s| s.name == "Process")?;
+    let handle = structs.iter().position(|s| s.name == "Handle")?;
+    let process_ty = IrType::Struct(process);
+    let handle_ty = IrType::Struct(handle);
     let sig = match name {
-        // v0.3 结构化 symbiosis API。
-        "host::list" => (vec![], IrType::Vec(Box::new(IrType::Struct(0)))), // Process = struct#0（预置顺序）
-        "host::attach" => (vec![IrType::I64], IrType::Struct(1)),           // Handle = struct#1
-        "host::spawn" => (vec![IrType::Str], IrType::Struct(1)),
+        // v0.3 结构化 symbiosis API；struct id 按类型名解析，避免 prelude 顺序变化。
+        "host::list" => (vec![], IrType::Vec(Box::new(process_ty))),
+        "host::attach" => (vec![IrType::I64], handle_ty.clone()),
+        "host::spawn" => (vec![IrType::Str], handle_ty.clone()),
         "__handle_read" => (
-            vec![IrType::Struct(1), IrType::I64, IrType::I64],
+            vec![handle_ty.clone(), IrType::I64, IrType::I64],
             IrType::Vec(Box::new(IrType::U8)),
         ),
         "__handle_write" => (
-            vec![IrType::Struct(1), IrType::I64, IrType::Vec(Box::new(IrType::U8))],
+            vec![handle_ty.clone(), IrType::I64, IrType::Vec(Box::new(IrType::U8))],
             IrType::Void,
         ),
-        "__handle_stat" => (vec![IrType::Struct(1)], IrType::Str),
-        "inject::library" => (vec![IrType::Struct(1), IrType::Str], IrType::Void),
+        "__handle_stat" => (vec![handle_ty.clone()], IrType::Str),
+        "inject::library" => (vec![handle_ty.clone(), IrType::Str], IrType::Void),
         "net::request" => (vec![IrType::Str], IrType::Str),
         _ => return None,
     };

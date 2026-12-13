@@ -58,6 +58,14 @@ pub enum TokenKind {
     Use,
     /// `struct`
     Struct,
+    /// `class`（与 `struct` 等价）
+    Class,
+    /// `throw`
+    Throw,
+    /// `try`
+    Try,
+    /// `catch`
+    Catch,
     /// `impl`
     Impl,
     /// `Vec`
@@ -154,6 +162,10 @@ impl fmt::Display for TokenKind {
             TokenKind::While => write!(f, "`while`"),
             TokenKind::Use => write!(f, "`use`"),
             TokenKind::Struct => write!(f, "`struct`"),
+            TokenKind::Class => write!(f, "`class`"),
+            TokenKind::Throw => write!(f, "`throw`"),
+            TokenKind::Try => write!(f, "`try`"),
+            TokenKind::Catch => write!(f, "`catch`"),
             TokenKind::Impl => write!(f, "`impl`"),
             TokenKind::Vec => write!(f, "`Vec`"),
             TokenKind::True => write!(f, "`true`"),
@@ -511,6 +523,10 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "while" => TokenKind::While,
         "use" => TokenKind::Use,
         "struct" => TokenKind::Struct,
+        "class" => TokenKind::Class,
+        "throw" => TokenKind::Throw,
+        "try" => TokenKind::Try,
+        "catch" => TokenKind::Catch,
         "impl" => TokenKind::Impl,
         "Vec" => TokenKind::Vec,
         "true" => TokenKind::True,
@@ -556,6 +572,23 @@ mod tests {
         assert!(kinds.contains(&TokenKind::KwU8));
         assert!(kinds.contains(&TokenKind::IntU8(255)));
         assert!(Lexer::new("256u8").tokenize().is_err());
+    }
+
+    #[test]
+    fn tokenizes_class_keyword() {
+        let tokens = Lexer::new("class P { n: i32 }").tokenize().unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Class);
+    }
+
+    #[test]
+    fn tokenizes_exception_keywords() {
+        let tokens = Lexer::new("try {} catch (e: Error) {} throw e;")
+            .tokenize()
+            .unwrap();
+        let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert!(kinds.contains(&TokenKind::Try));
+        assert!(kinds.contains(&TokenKind::Catch));
+        assert!(kinds.contains(&TokenKind::Throw));
     }
 
     #[test]

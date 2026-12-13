@@ -130,6 +130,8 @@ enum BuildMode {
 enum AppError {
     /// 无位置的普通错误（如文件不存在）。
     Plain(String),
+    /// 未捕获的 Injex 异常：与 WASM runtime 一样只输出核心文本。
+    Uncaught(String),
     /// 带位置的源码错误。
     Located {
         /// 源文件路径。
@@ -147,6 +149,7 @@ impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AppError::Plain(msg) => write!(f, "injex: 错误: {}", msg),
+            AppError::Uncaught(msg) => write!(f, "{}", msg),
             AppError::Located { file, pos, category, message } => write!(
                 f,
                 "{}:{}:{}: {}: {}",
@@ -220,7 +223,14 @@ fn run_file(file: &Path, permissions: PermissionSet) -> Result<Vec<String>, AppE
     let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
     let mut interpreter = Interpreter::with_permissions(&program, permissions)
         .map_err(|e| AppError::from(e).with_file(file))?;
-    interpreter.run().map_err(|e| AppError::from(e).with_file(file))
+    interpreter.run().map_err(|e| {
+        if e.message.starts_with("Uncaught ") {
+            AppError::Uncaught(e.message)
+        } else {
+            AppError::from(e).with_file(file)
+        }
+    })
+
 }
 
 /// 编译 `.ix` 源文件为可执行文件。

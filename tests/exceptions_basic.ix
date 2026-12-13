@@ -1,0 +1,57 @@
+// 测试：异常机制（v0.4 阶段 1）
+// 验收：injex run tests/exceptions_basic.ix
+//       injex build tests/exceptions_basic.ix -m pkg -o exceptions_basic.injx
+//       injex-runtime exceptions_basic.injx
+// 三者 stdout 必须一致。
+
+class NotFound : Error {
+    code: i32,
+}
+
+fn raise_specific() {
+    throw NotFound { code: 404, message: "missing" };
+}
+
+fn raise_generic() {
+    throw Error { message: "boom" };
+}
+
+fn main() {
+    // 1. 子类被自己的 catch 捕获
+    try {
+        raise_specific();
+    } catch e: NotFound {
+        print(e.code);
+        print(e.message);
+    } catch e: Error {
+        print("wrong-handler");
+    }
+
+    // 2. 基类异常被 Error 兜底捕获（子类 catch 不匹配）
+    try {
+        raise_generic();
+    } catch e: NotFound {
+        print("wrong-handler");
+    } catch e: Error {
+        print(e.message);
+    }
+
+    // 3. 子类异常按书写顺序：Error 在前时兜底先生效
+    try {
+        throw NotFound { code: 7, message: "fallback" };
+    } catch e: Error {
+        print("generic:");
+        print(e.message);
+    } catch e: NotFound {
+        print("wrong-handler");
+    }
+
+    // 4. 不抛出时 catch 不执行
+    try {
+        print("safe");
+    } catch e: Error {
+        print("wrong-handler");
+    }
+
+    print("done");
+}

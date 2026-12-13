@@ -1,0 +1,12 @@
+// 测试：未捕获异常（v0.4 阶段 1）
+// 解释器与 WASM runtime 均应在 stderr 输出：
+//   Uncaught Fatal: uncaught-boom
+// 并以非零码退出。
+
+class Fatal : Error {
+    code: i32,
+}
+
+fn main() {
+    throw Fatal { code: 9, message: "uncaught-boom" };
+}

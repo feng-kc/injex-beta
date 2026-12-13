@@ -1,5 +1,13 @@
-// symbiosis 验收：process_read 默认拒绝时调用 host::list 应报 PermissionDenied。
+// symbiosis 验收：process_read 默认拒绝时，host::list 应抛出 PermissionDenied。
+// 权限检查仍在系统调用前；异常可 catch，行为保持不变。
 fn main() {
-    let procs: Vec<Process> = host::list();
-    print(procs.len());
+    try {
+        let procs: Vec<Process> = host::list();
+        print(procs.len());
+    } catch e: PermissionDenied {
+        print("caught PermissionDenied");
+        print(e.message);
+    } catch e: Error {
+        print("wrong-handler");
+    }
 }

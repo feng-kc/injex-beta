@@ -5,28 +5,32 @@
 
 | 编号 | 缺陷 | 状态 |
 | --- | --- | --- |
-| ISSUE-1 | 原生后端不支持 struct/Vec | **开放**（v0.4 头号目标） |
+| ISSUE-1 | 原生后端不支持 struct/Vec | **已修复**（v0.4） |
 | ISSUE-2 | WASM `Vec.push` 不扩容 | **已修复**（v0.4） |
 | ISSUE-3 | `print(i64)` 截断低 32 位 | **已修复**（v0.4） |
 | ISSUE-4 | 空 Vec 字面量 `[ ]` 无法按 `Vec<i64>` 推断 | **开放**（v0.4） |
+| ISSUE-5 | 原生后端（`-m elf` / `-m exe`）不支持异常 | **开放**（v0.4 阶段 1） |
 
 ---
 
-## ISSUE-1：原生后端（`-m elf` / `-m exe`）不支持 struct / Vec
+## ISSUE-1：原生后端（`-m elf` / `-m exe`）不支持 struct / Vec ✅ 已修复（v0.4）
 
-- **影响**
+> 修复：原生后端按 x86_64 ABI 重新计算 struct 字段偏移（指针/i64 8 字节对齐），实例与 Vec 数据区
+> 用 `malloc` 分配，字段读写编译为 `i8*` 字节偏移 + `load/store`，Copy 语义用 `memcpy`。
+> Vec 描述符采用 `{ptr:i64, len:i32, cap:i32}`；`push` 分配新数据区、`memcpy` 旧元素并更新描述符。
+> 回归：`struct_basic` / `struct_methods` / `vec_basic` / `vec_grow` / `class_interop` 五个用例在
+> Linux ELF 实机链接运行，与解释器/WASM 输出一致。
+
+- **影响（修复前）**
   - 使用 LLVM 原生后端编译含 struct 定义、struct 字面量、字段访问、impl 方法或 `Vec<T>` 的程序会失败。
   - codegen 遇到相关指令时返回清晰错误：
-    `原生后端（ELF/EXE）暂不支持 struct/Vec；请使用 injex build -m pkg（WASM 后端）`
-  - 基础类型（`i32` / `u8` / `i64` / `bool` / `string`）的原生编译不受影响。
+    `原生后端（ELF/EXE）暂不支持 struct/Vec；请使用 injex build -m pkg（WASM 后端）`。
   - 用户只能对含 struct/Vec 的程序使用解释器（`injex run`）或 WASM 包（`-m pkg`）。
-- **复现方式**
+- **复现方式（修复前）**
   1. 编写使用 struct 的程序（如 `tests/struct_basic.ix` 或 `tests/struct_methods.ix`）。
-  2. 执行 `injex build tests/struct_basic.ix -m exe -o out.exe`。
+  2. 执行 `injex build tests/struct_basic.ix -m elf -o out`。
   3. 观察到上述错误信息，编译中止；改用 `-m pkg` 可正常生成并运行。
-- **目标修复版本**
-  - v0.4：原生后端补齐 struct 内存布局与 Copy 语义（对齐规则、按值深拷贝），以及 Vec 的堆描述符支持，
-    使其与解释器 / WASM 行为一致。
+- **修复版本**：v0.4。
 
 ---
 
@@ -100,8 +104,21 @@
 
 ---
 
+## ISSUE-5：原生后端（`-m elf` / `-m exe`）不支持异常（开放）
+
+- **影响**
+  - v0.4 阶段 1 的异常语义已在解释器与 WASM（`-m pkg`）后端完整实现并保持一致。
+  - LLVM 原生后端遇到异常指令/终止符会返回明确错误：`原生后端暂不支持异常；请使用解释器或 -m pkg`。
+  - 含 `throw` / `try` / `catch` 或调用可能抛出宿主异常的 API 的程序，暂不能用 `-m elf/exe` 编译。
+- **复现方式**
+  1. 执行 `injex build tests/exceptions_basic.ix -m elf -o /tmp/exceptions_basic`。
+  2. 观察到“原生后端暂不支持异常”的错误；改用 `injex run` 或 `-m pkg` 可正常运行。
+- **目标修复版本**
+  - 后续阶段为 LLVM 后端实现与错误槽等价的低层异常通道（或等价的状态机/跳转方案），
+    再恢复三路径一致性；本阶段验收只要求解释器与 WASM 一致。
+
 ## 备注
 
-- ISSUE-1、ISSUE-4 仍开放；ISSUE-2、ISSUE-3 已在 v0.4 修复并保留记录以便追溯。
-- 修复时保留解释器与 WASM（`-m pkg`）双路径一致性，CI 中已为 ISSUE-2/3 新增验收步骤。
+- ISSUE-1、ISSUE-2、ISSUE-3 已在 v0.4 修复；ISSUE-4、ISSUE-5 仍开放。
+- 修复时保留解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性；CI 已为三项修复新增验收步骤。
 - `.ixlib` 库系统等尚未实现的能力见 [`PROGRESS.md`](PROGRESS.md) 的后续阶段。

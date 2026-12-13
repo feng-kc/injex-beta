@@ -69,6 +69,23 @@ jobs:
           echo "$out"
           test "$out" = $'big\n45'
 
+      - name: ELF struct/Vec/class 端到端（原生后端）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          check_native() {
+            local src="$1" expected="$2" out="/tmp/${1}_native"
+            "$CLI" build "tests/${src}.ix" -m elf -o "$out"
+            actual=$("$out")
+            echo "--- $src ---"; echo "$actual"
+            test "$actual" = "$expected"
+          }
+          check_native struct_basic $'1\ninit\n3\n42\n9\n100\nunknown\n7\n7\n200'
+          check_native struct_methods $'5\n5\n6\n7\n14'
+          check_native vec_basic $'3\n10\n30\n99\n4'
+          check_native vec_grow $'5\n1\n2\n3\n4\n5\n30\n3\n10\n20\n30'
+          check_native class_interop $'5\n4\n5\n15\n4\n4\n15\n3\n30'
+
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
     runs-on: ubuntu-24.04
@@ -152,6 +169,66 @@ jobs:
           wasm=$("$RT" /tmp/vec_grow.injx)
           echo "--- wasm ---"; echo "$wasm"
           test "$wasm" = "$expected"
+
+      - name: class/struct 互操作端到端（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'5\n4\n5\n15\n4\n4\n15\n3\n30'
+          interp=$("$CLI" run tests/class_interop.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/class_interop.ix -m pkg -o /tmp/class_interop.injx
+          wasm=$("$RT" /tmp/class_interop.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: 异常机制 basic（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'404\nmissing\nboom\ngeneric:\nfallback\nsafe\ndone'
+          interp=$("$CLI" run tests/exceptions_basic.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/exceptions_basic.ix -m pkg -o /tmp/exceptions_basic.injx
+          wasm=$("$RT" /tmp/exceptions_basic.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: 未捕获异常（解释器与 WASM stderr/退出码一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected='Uncaught Fatal: uncaught-boom'
+          set +e
+          "$CLI" run tests/exceptions_uncaught.ix > /tmp/unc_interp.out 2> /tmp/unc_interp.err
+          interp_code=$?
+          "$CLI" build tests/exceptions_uncaught.ix -m pkg -o /tmp/exceptions_uncaught.injx
+          "$RT" /tmp/exceptions_uncaught.injx > /tmp/unc_wasm.out 2> /tmp/unc_wasm.err
+          wasm_code=$?
+          set -e
+          echo "--- interp stderr ---"; cat /tmp/unc_interp.err
+          echo "--- wasm stderr ---"; cat /tmp/unc_wasm.err
+          test "$interp_code" -ne 0
+          test "$wasm_code" -ne 0
+          test "$(cat /tmp/unc_interp.err)" = "$expected"
+          test "$(cat /tmp/unc_wasm.err)" = "$expected"
+
+      - name: 异常编译期校验（throw 类型 / Error 不可重定义）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          for f in exception_err_throw_i32 exception_err_redefine_error; do
+            if "$CLI" run "tests/$f.ix" > /tmp/exc_err.out 2>&1; then
+              echo "预期编译失败却成功: $f"; exit 1
+            fi
+            cat /tmp/exc_err.out
+            grep -q "语法错误" /tmp/exc_err.out
+          done
 
       - name: 不透明 Handle 字面量编译期拒绝
         run: |
@@ -237,29 +314,25 @@ jobs:
       - name: 构建 CLI 与 runtime
         run: cargo build -p injex-cli -p injex-runtime
 
-      - name: 验收 1a：解释器 process_read=false → PermissionDenied
+      - name: 验收 1a：解释器 process_read=false → PermissionDenied 异常可 catch
         run: |
           set -euo pipefail
           CLI=target/debug/injex
-          if "$CLI" run tests/sym_denied.ix > /tmp/denied.out 2>&1; then
-            echo "预期失败却成功"; cat /tmp/denied.out; exit 1
-          fi
-          cat /tmp/denied.out
-          grep -q "PermissionDenied" /tmp/denied.out
-          grep -q "process_read" /tmp/denied.out
+          out=$("$CLI" run tests/sym_denied.ix)
+          echo "$out"
+          echo "$out" | grep -q "caught PermissionDenied"
+          echo "$out" | grep -q "process_read"
 
-      - name: 验收 1b：WASM process_read=false → PermissionDenied
+      - name: 验收 1b：WASM process_read=false → PermissionDenied 异常可 catch
         run: |
           set -euo pipefail
           CLI=target/debug/injex
           RT=target/debug/injex-runtime
           "$CLI" build tests/sym_denied.ix -m pkg -o /tmp/denied.injx
-          if "$RT" /tmp/denied.injx > /tmp/denied-wasm.out 2>&1; then
-            echo "预期失败却成功"; cat /tmp/denied-wasm.out; exit 1
-          fi
-          cat /tmp/denied-wasm.out
-          grep -q "PermissionDenied" /tmp/denied-wasm.out
-          grep -q "process_read" /tmp/denied-wasm.out
+          out=$("$RT" /tmp/denied.injx)
+          echo "$out"
+          echo "$out" | grep -q "caught PermissionDenied"
+          echo "$out" | grep -q "process_read"
 
       - name: 验收 2a：解释器 process_read=true → Vec<Process>/Handle 成功
         run: |

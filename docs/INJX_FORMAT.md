@@ -55,3 +55,44 @@ network = false
 生成符合上述结构的包，`injex-runtime` 读取 manifest 与 `code/main.wasm` 执行。
 CLI 的 `--allow process-read|inject|network` 与 manifest 权限一一对应；
 `--target-os any|windows|linux|macos` 与 manifest `[target].os` 一一对应。
+
+## 运行时内存 ABI（v0.4）
+
+IxIR 中 struct 值与 Vec 值都是“指向堆块的指针”，但两种后端的指针宽度不同，因此字段偏移与描述符大小不同。
+
+### struct 实例
+
+- IR 布局（`StructInfo`）：普通字段 4 字节，`i64` 字段 8 字节对齐；`FieldLoad` / `FieldStore` 携带该布局的字节偏移。
+- WASM（`-m pkg`）：直接使用 IR 偏移；实例由 64 KiB bump 分配器分配，`StructCopy` 用 `memory.copy`。
+- 原生（`-m elf/exe`）：按 x86_64 ABI 重新布局——指针（`string` / struct / Vec）与 `i64` 字段 8 字节对齐且占 8 字节，
+  其余字段 4 字节；实例由 `malloc` 分配，`StructCopy` 用 `memcpy`。字段访问前把 IR 偏移翻译为原生偏移。
+
+### Vec 描述符
+
+逻辑布局为 `{ptr, len, cap}`，`len` / `cap` 均为 `i32` 元素计数。
+
+| 后端 | 偏移 0 | 偏移 4 | 偏移 8 | 偏移 12 | 大小 |
+| --- | --- | --- | --- | --- | --- |
+| WASM | `ptr: i32` | `len: i32` | `cap: i32` | — | 12 字节 |
+| 原生 | `ptr: i64` | `ptr` 高位填充 | `len: i32` | `cap: i32` | 16 字节 |
+
+元素大小：WASM 中 `i64` 为 8 字节，其余为 4 字节；原生中指针与 `i64` 为 8 字节，其余为 4 字节。
+`Vec.push` 的扩容路径均为“分配新数据区 → 拷贝旧元素 → 更新描述符 `ptr` / `cap` → 写入新元素 → `len + 1`”。
+
+### 异常错误槽（WASM，v0.4 阶段 1）
+
+WASM 后端不用 `try_table`，而是在线性内存固定地址保存当前异常；codegen 与 `injex-runtime` 共享这些偏移：
+
+| 地址 | 大小 | 含义 |
+| --- | --- | --- |
+| `300000` | 4 | `flag`：0 表示无待处理异常，1 表示正在传播 |
+| `300004` | 4 | `type_id`：异常类的 struct id |
+| `300008` | 4 | `value_ptr`：异常实例指针（字段 0 为 `message` 字符串槽指针） |
+| `300012` | 4 | `name_ptr`：类型名字符串槽指针 |
+| `300016` | 4 | `msg_ptr`：消息字符串槽指针 |
+| `300032` | `8 × 异常类数` | 每类一个 u64 匹配位图（自身 + 祖先链） |
+
+宿主 API 出错时，`injex-runtime` 还使用三段 scratch 区构造最小异常实例：
+`310000` 为类型名字符串槽、`310128` 为消息字符串槽（均为 128 字节），`310256` 为 4 字节异常实例。
+入口函数返回后，runtime 读取 `flag`，非零则按 `name_ptr` / `msg_ptr` 输出
+`Uncaught <类型名>: <message>` 并返回退出码 1。

@@ -6,7 +6,7 @@ Injex 是一门通用编程语言，源码扩展名为 `.ix`。语法风格介�
 
 - 注释：`//` 行注释，直到行尾。
 - 标识符：字母或下划线开头，后接字母、数字、下划线。
-- 关键字（v0.3）：`let` `fn` `return` `if` `else` `while` `use` `struct` `impl` `true` `false`
+- 关键字（v0.4）：`let` `fn` `return` `if` `else` `while` `use` `struct` `class` `impl` `true` `false`
 - 类型关键字：`i32` `u8` `i64` `Vec` `f64`（预留） `bool` `string`
 - 字面量：整数字面量（如 `42`）、u8 整数字面量（如 `0u8` ～ `255u8`）、i64 整数字面量（如 `0i64`）、字符串字面量（如 `"hello"`）、布尔字面量 `true` / `false`、Vec 字面量（如 `[1, 2, 3]`）。
 
@@ -20,7 +20,7 @@ Injex 是一门通用编程语言，源码扩展名为 `.ix`。语法风格介�
 | `string` | 已支持 | UTF-8 字符串 |
 | `i64` | 已支持 | 64 位有符号整数，字面量 `0i64`，上下文推断（见第 11 节） |
 | `Vec<T>` | 已支持 | 动态数组，引用语义（见第 11 节） |
-| 自定义 struct | 已支持 | 见第 9 节；值语义为 Copy，可绑定 impl 方法（第 10 节） |
+| 自定义 struct / class | 已支持 | 见第 9 节；两者完全等价，值语义为 Copy，可绑定 impl 方法（第 10 节） |
 | `f64` | 预留 | 尚未实现 |
 
 **u8 与 i32 之间不做隐式转换**，必须显式调用内置函数：
@@ -103,9 +103,13 @@ fn main() {
 }
 ```
 
-## 9. struct（v0.3 阶段一）
+## 9. struct / class（v0.4）
 
-struct 是用户自定义结构体。方法通过 `impl` 块绑定（见第 10 节）。
+`struct` 与 `class` 是同一概念的两个关键字：`class X { ... }` 与 `struct X { ... }` 完全等价，
+都解析为同一种类型定义，`impl X`、字段访问和值语义对两者一致；两者可以在同一文件中混用。
+`class` 仅作为将来引入引用语义时的推荐写法，**当前没有任何引用语义差异**，仍为 Copy 语义。
+
+用户对自定义结构化类型的通用称呼为“struct”。方法通过 `impl` 块绑定（见第 10 节）。
 
 ### 定义（仅顶层）
 
@@ -114,6 +118,12 @@ struct Process {
     pid: i32,
     name: string,
     tag: u8,
+}
+
+// 等价写法
+class Point {
+    x: i32,
+    y: i32,
 }
 ```
 
@@ -159,12 +169,13 @@ fn make(pid: i32) -> Process {
 
 ### 后端支持
 
-- **解释器**（`injex run`）与 **WASM 包**（`-m pkg` + `injex-runtime`）行为一致。
-- WASM 后端用线性内存 bump 分配器实现 struct 实例（每字段 4 字节，`i64` 字段 8 字节对齐），
+- **解释器**（`injex run`）、**WASM 包**（`-m pkg` + `injex-runtime`）与
+  **原生后端**（`-m elf` / `-m exe`）行为一致。
+- WASM 后端用线性内存 bump 分配器实现 struct 实例（IR 布局：每字段 4 字节，`i64` 字段 8 字节对齐），
   `obj.field` 按字段类型编译为 `i32.load` / `i64.load`（base + offset）。堆区 64 KiB，
-  越界会 trap（v0.3 无回收）。
-- **原生后端**（`-m elf` / `-m exe`）暂不支持 struct：遇到 struct 指令会给出清晰错误，
-  请改用 `-m pkg`。
+  越界会 trap（无回收）。
+- 原生后端用 `malloc` 分配实例，按 x86_64 ABI 重新计算字段偏移（指针与 `i64` 8 字节对齐）；
+  `FieldLoad` / `FieldStore` 编译为 `i8*` 字节偏移 + `load/store`，`StructCopy` 用 `memcpy`。
 
 ## 10. impl 方法与 self（v0.3 阶段二）
 
@@ -218,20 +229,92 @@ fn main() {
 ### 后端支持
 
 - parser 校验通过后，将方法调用归一化为对内部修饰名（如 `__impl_Counter_get`）的普通函数调用；
-  `self` 作为第一个实参传入。IR / 解释器 / WASM codegen 均复用普通函数路径，因此
-  **解释器与 `-m pkg` + `injex-runtime` 行为完全一致**。
-- 原生后端（ELF/EXE）的 struct 限制同第 9 节（暂不支持，请用 `-m pkg`）。
+  `self` 作为第一个实参传入。IR / 解释器 / WASM / LLVM codegen 均复用普通函数路径，因此
+  **解释器、`-m pkg` + `injex-runtime` 与 `-m elf/exe` 行为完全一致**。
+- impl 方法对 `class` 与 `struct` 同样有效；原生后端按第 9 节的 64 位布局处理 `self` 指针。
 
-## 11. Vec\<T\> 与 i64（v0.3 阶段三）
+## 11. Vec\<T\> 与 i64（v0.4 已修复限制）
 
 - **`i64`**：64 位整数，字面量后缀 `0i64`；整数字面量在 `i64` 上下文自动推断。
 - **`Vec<T>`**：动态数组，T 为 `i32`/`i64`/`u8`/`bool`/`string`/已定义 struct/嵌套 Vec。
   字面量 `[a, b, ...]`。**引用语义**：赋值/传参共享同一底层数据（与 struct 的 Copy 语义不同）。
   内置方法：`v.len() -> i32`、`v.get(i) -> T`、`v.push(x)`、`v.set(i, x)`。
-  下标越界报运行时错误。WASM 后端用 `{ptr,len,cap}` 堆描述符实现；解释器用共享数据实现。
-- 已知限制：WASM 的 `Vec.push` 不扩容（cap 固定为初始长度）；`print(i64)` 截断到低 32 位。
+  下标越界报运行时错误。WASM 后端用 `{ptr,len,cap}` 堆描述符实现；解释器用共享数据实现；
+  原生后端用 `malloc` 分配的 `{ptr:i64,len:i32,cap:i32}` 描述符实现。
+- v0.4 已修复：`Vec.push` 在 WASM 上按倍增策略扩容；`print(i64)` 不再截断到低 32 位。
+  仍开放的限制：空 Vec 字面量 `[]` 无法推断为 `Vec<i64>` 等非 `Vec<i32>` 类型（ISSUE-4）。
 
-## 12. symbiosis 注入模块（v0.3 阶段三结构化 API）
+## 12. 异常机制（v0.4 阶段 1）
+
+Injex 的异常基于显式错误槽：调用点检查错误标志并分派到 `try` 的 catch 链。
+函数签名**不标注 `throws`**，也不支持受检异常、`finally`、多重继承、`panic/recover`
+或异常跨 WASM 边界传播。
+
+### 12.1 预置异常类
+
+prelude 预置以下类型，用户不可重定义（重定义会在解析期报“重复定义”）：
+
+```
+class Error { message: string }
+class PermissionDenied : Error {}
+class ProcessNotFound : Error {}
+class InvalidHandle : Error {}
+class NotImplemented : Error {}
+class Io : Error {}
+class InvalidArgument : Error {}
+```
+
+用户只能让异常类单继承 `Error`（或已有 `Error` 子类）；`Error.message` 会被平铺到子类字段表。
+异常子类仍是普通 class/Copy 语义，`impl X` 照常可用；没有虚函数或运行时多态。
+
+### 12.2 throw / try / catch
+
+```
+class NotFound : Error {
+    code: i32,
+}
+
+fn load() {
+    throw NotFound { code: 404, message: "missing" };
+}
+
+fn main() {
+    try {
+        load();
+    } catch e: NotFound {
+        print(e.code);
+        print(e.message);
+    } catch e: Error {
+        print("fallback");
+    }
+}
+```
+
+- `throw <expr>` 的静态类型必须是 `Error` 或其子类，编译期拒绝 `throw 404` 这类表达式；
+  `throw` 之后的语句不可达，会给出编译期警告。
+- `catch e: T` 按书写顺序匹配，首个匹配生效；`Error` 兜底捕获所有异常。
+  `e` 是捕获值的副本（struct Copy 语义），修改它不影响原异常。
+- 未捕获异常在 stderr 输出 `Uncaught <类型名>: <message>` 并以退出码 1 结束。
+  解释器与 `-m pkg` + `injex-runtime` 的输出和退出码一致。
+- 原生后端（`-m elf/exe`）暂不支持异常指令，遇到异常代码会给出明确错误；
+  请使用 `injex run` 或 `-m pkg`。
+
+### 12.3 宿主 API 错误
+
+`injex-std` 内部保留错误类别枚举，宿主 API 失败时映射为同名的内置异常类：
+`PermissionDenied` / `ProcessNotFound` / `InvalidHandle` / `NotImplemented` / `Io` / `InvalidArgument`。
+权限检查仍发生在任何系统调用之前；拒绝现在是可 catch 的异常，但检查顺序与行为不变。
+例如：
+
+```
+try {
+    let procs: Vec<Process> = host::list();
+} catch e: PermissionDenied {
+    print(e.message);
+}
+```
+
+## 13. symbiosis 注入模块（v0.3 阶段三结构化 API）
 
 预置 struct（用户无需定义）：
 
@@ -255,7 +338,7 @@ API（全部默认拒绝，需显式 `--allow`）：
 
 旧 API（`host::list() -> string` 文本、`mem::read` 返回 hex、`mem::write`/`host::spawn` 返回 i32）已移除，无兼容层。
 
-## 13. symbiosis 注入模块（v0.2 旧 API，已废弃）
+## 14. symbiosis 注入模块（v0.2 旧 API，已废弃）
 
 > **合法用途声明**：symbiosis 模块仅面向软件调试、自动化测试、热更新与逆向学习等合法场景。所有 API 必须经过声明式权限检查，禁止用于未授权访问。
 
@@ -279,7 +362,7 @@ symbiosis 是 Injex 标准库中一等公民的注入/操控模块。当前已�
 
 调用方式：源码中写 `host::list()` 这类路径调用；解释器用 `injex run <file> --allow process-read`
 授权，包模式用 `injex build -m pkg --allow process-read` 写入 manifest。无权限调用产生
-`PermissionDenied` 运行时错误（消息明确指出缺失的 permission 字段，禁止裸 panic）。
+`PermissionDenied` 异常（可 catch；消息明确指出缺失的 permission 字段，禁止裸 panic）。
 
 原生模式由 `injex-std` 提供宿主实现；包模式（`.injx`）经 wasmtime host function 桥接，
 权限来自 `manifest.toml` 的 `[permissions]` 段。两种模式行为一致。

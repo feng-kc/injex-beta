@@ -13,7 +13,10 @@ use injex_parser::{
     BinOp, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, StructDef, Type as AstType, UnOp,
 };
 pub use injex_std::{PermissionSet, ProcessInfo};
-use injex_std::{HostContext, Result as StdResult};
+use injex_std::{Error as StdError, HostContext, Result as StdResult};
+
+/// 内部标记：RuntimeError 携带该消息时表示有一个 Injex 异常待传播，值在 `pending_throw` 中。
+const THROW_MARKER: &str = "\0injex-throw\0";
 
 /// 运行时错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +100,10 @@ impl Value {
 enum Flow {
     Normal,
     Return(Value),
+    /// 正在传播的 Injex 异常。
+    Throw(Value),
+    /// 普通运行时错误（非 Injex 异常）。
+    Error(RuntimeError),
 }
 
 /// 解释器的一个作用域。
@@ -110,6 +117,8 @@ pub struct Interpreter {
     output: Vec<String>,
     /// symbiosis 宿主上下文（权限 + 句柄表）。默认全拒绝。
     host: HostContext,
+    /// 正在传播的 Injex 异常（与 THROW_MARKER 配合，避免改动所有 RuntimeError 构造点）。
+    pending_throw: Option<Value>,
 }
 
 impl Interpreter {
@@ -168,6 +177,7 @@ impl Interpreter {
             globals: HashMap::new(),
             output: Vec::new(),
             host: HostContext::new(permissions),
+            pending_throw: None,
         };
         for item in &program.items {
             if let Item::Var(v) = item {
@@ -184,12 +194,82 @@ impl Interpreter {
             pos: Position::default(),
             message: "缺少入口函数 fn main()".to_owned(),
         })?;
-        self.call_user(&main, Vec::new())?;
-        Ok(self.output.clone())
+        match self.call_user(&main, Vec::new()) {
+            Ok(_) => Ok(self.output.clone()),
+            Err(err) if err.message == THROW_MARKER => {
+                let value = self.pending_throw.take().unwrap_or(Value::Void);
+                Err(RuntimeError {
+                    pos: Position::default(),
+                    message: self.uncaught_message(&value),
+                })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<Value> {
         self.globals.get(name).cloned()
+    }
+
+    fn raise(&mut self, value: Value, pos: Position) -> RuntimeError {
+        self.pending_throw = Some(value);
+        RuntimeError { pos, message: THROW_MARKER.to_owned() }
+    }
+
+    fn eval_value(&mut self, expr: &Expr) -> Result<Value, Flow> {
+        match self.eval(expr) {
+            Ok(v) => Ok(v),
+            Err(err) if err.message == THROW_MARKER => {
+                let v = self.pending_throw.take().unwrap_or(Value::Void);
+                Err(Flow::Throw(v))
+            }
+            Err(err) => Err(Flow::Error(err)),
+        }
+    }
+
+    fn uncaught_message(&self, value: &Value) -> String {
+        match value {
+            Value::Struct(name, fields) => {
+                let msg = match fields.get("message") {
+                    Some(Value::Str(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => "".to_owned(),
+                };
+                format!("Uncaught {}: {}", name, msg)
+            }
+            other => format!("Uncaught {}", other.type_name()),
+        }
+    }
+
+    fn is_error_subclass(&self, actual: &str, expected: &str) -> bool {
+        if expected == "Error" {
+            return true;
+        }
+        let mut current = Some(actual.to_owned());
+        while let Some(name) = current {
+            if name == expected {
+                return true;
+            }
+            current = self.structs.get(&name).and_then(|def| def.parent.clone());
+        }
+        false
+    }
+
+    fn std_error_value(err: StdError) -> Value {
+        let class = match &err {
+            StdError::PermissionDenied { .. } => "PermissionDenied",
+            StdError::ProcessNotFound { .. } => "ProcessNotFound",
+            StdError::InvalidHandle { .. } => "InvalidHandle",
+            StdError::NotImplemented { .. } => "NotImplemented",
+            StdError::Io(_) => "Io",
+            StdError::InvalidArgument(_) => "InvalidArgument",
+        };
+        let text = err.to_string();
+        let prefix = format!("{}: ", class);
+        let message = text.strip_prefix(&prefix).unwrap_or(&text).to_owned();
+        let mut fields = HashMap::new();
+        fields.insert("message".to_owned(), Value::Str(message));
+        Value::Struct(class.to_owned(), fields)
     }
 
     /// 将更新后的 struct 写回其存储位置（当前仅支持变量路径，嵌套字段需逐层展开）。
@@ -244,7 +324,7 @@ impl Interpreter {
             let old = self.globals.insert(p.name.clone(), v);
             saved.push((p.name.clone(), old));
         }
-        let flow = self.exec_block(&f.body)?;
+        let flow = self.exec_block(&f.body);
         for (name, old) in saved {
             match old {
                 Some(v) => {
@@ -255,19 +335,15 @@ impl Interpreter {
                 }
             }
         }
-        Ok(match flow {
-            Flow::Return(v) => match &f.ret {
-                Some(ty) => {
-                    let cv = coerce_to_type(v, ty, f.pos)?;
-                    match cv {
-                        Value::Struct(_, _) => cv.clone(),
-                        other => other,
-                    }
-                }
+        match flow {
+            Flow::Normal => Ok(Value::Void),
+            Flow::Return(v) => Ok(match &f.ret {
+                Some(ty) => coerce_to_type(v, ty, f.pos)?,
                 None => v,
-            },
-            Flow::Normal => Value::Void,
-        })
+            }),
+            Flow::Throw(v) => Err(self.raise(v, f.pos)),
+            Flow::Error(err) => Err(err),
+        }
     }
 
     /// 调用 symbiosis 宿主函数（v0.3 结构化 API）。
@@ -333,41 +409,53 @@ impl Interpreter {
                 name
             ))),
         };
-        result.map_err(|e| RuntimeError {
-            pos,
-            message: e.to_string(),
-        })
-    }
-
-    fn exec_block(&mut self, block: &Block) -> Result<Flow, RuntimeError> {
-        for stmt in &block.stmts {
-            match self.exec_stmt(stmt)? {
-                Flow::Normal => {}
-                flow => return Ok(flow),
+        match result {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                let value = Self::std_error_value(err);
+                Err(self.raise(value, pos))
             }
         }
-        Ok(Flow::Normal)
     }
 
-    fn exec_stmt(&mut self, stmt: &Stmt) -> Result<Flow, RuntimeError> {
+    fn exec_block(&mut self, block: &Block) -> Flow {
+        for stmt in &block.stmts {
+            match self.exec_stmt(stmt) {
+                Flow::Normal => {}
+                flow => return flow,
+            }
+        }
+        Flow::Normal
+    }
+
+    fn exec_stmt(&mut self, stmt: &Stmt) -> Flow {
         match stmt {
             Stmt::Let(decl) => {
-                let value = self.eval(&decl.init)?;
-                let value = coerce_to_type(value, &decl.ty, decl.pos)?;
+                let value = match self.eval_value(&decl.init) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let value = match coerce_to_type(value, &decl.ty, decl.pos) {
+                    Ok(v) => v,
+                    Err(e) => return Flow::Error(e),
+                };
                 // struct 为 Copy 语义：clone 保证后续字段赋值不别名。
                 let value = match &value {
                     Value::Struct(_, _) => value.clone(),
                     _ => value,
                 };
                 self.globals.insert(decl.name.clone(), value);
-                Ok(Flow::Normal)
+                Flow::Normal
             }
             Stmt::Return { value, .. } => {
                 let v = match value {
-                    Some(expr) => self.eval(expr)?,
+                    Some(expr) => match self.eval_value(expr) {
+                        Ok(v) => v,
+                        Err(flow) => return flow,
+                    },
                     None => Value::Void,
                 };
-                Ok(Flow::Return(v))
+                Flow::Return(v)
             }
             Stmt::If {
                 cond,
@@ -375,12 +463,15 @@ impl Interpreter {
                 otherwise,
                 pos,
             } => {
-                let cv = self.eval(cond)?;
+                let cv = match self.eval_value(cond) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
                 let branch = match cv {
                     Value::Bool(true) => Some(then),
                     Value::Bool(false) => otherwise.as_ref(),
                     other => {
-                        return Err(RuntimeError {
+                        return Flow::Error(RuntimeError {
                             pos: *pos,
                             message: format!("if 条件需要 bool，发现 {}", other.type_name()),
                         });
@@ -388,30 +479,63 @@ impl Interpreter {
                 };
                 match branch {
                     Some(b) => self.exec_block(b),
-                    None => Ok(Flow::Normal),
+                    None => Flow::Normal,
                 }
             }
             Stmt::While { cond, body, pos } => loop {
-                let cv = self.eval(cond)?;
+                let cv = match self.eval_value(cond) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
                 match cv {
-                    Value::Bool(true) => {
-                        if let Flow::Return(v) = self.exec_block(body)? {
-                            return Ok(Flow::Return(v));
-                        }
-                    }
-                    Value::Bool(false) => return Ok(Flow::Normal),
+                    Value::Bool(true) => match self.exec_block(body) {
+                        Flow::Normal => {}
+                        flow => return flow,
+                    },
+                    Value::Bool(false) => return Flow::Normal,
                     other => {
-                        return Err(RuntimeError {
+                        return Flow::Error(RuntimeError {
                             pos: *pos,
                             message: format!("while 条件需要 bool，发现 {}", other.type_name()),
                         });
                     }
                 }
             },
-            Stmt::Expr(expr) => {
-                self.eval(expr)?;
-                Ok(Flow::Normal)
+            Stmt::Throw { value, .. } => match self.eval_value(value) {
+                Ok(v) => Flow::Throw(v),
+                Err(flow) => flow,
+            },
+            Stmt::Try { body, catches, .. } => {
+                match self.exec_block(body) {
+                    Flow::Throw(value) => {
+                        let name = value.type_name();
+                        for clause in catches {
+                            let AstType::Named(expected) = &clause.ty else {
+                                continue;
+                            };
+                            if self.is_error_subclass(&name, expected) {
+                                let old = self.globals.insert(clause.var.clone(), value.clone());
+                                let flow = self.exec_block(&clause.body);
+                                match old {
+                                    Some(v) => {
+                                        self.globals.insert(clause.var.clone(), v);
+                                    }
+                                    None => {
+                                        self.globals.remove(&clause.var);
+                                    }
+                                }
+                                return flow;
+                            }
+                        }
+                        Flow::Throw(value)
+                    }
+                    other => other,
+                }
             }
+            Stmt::Expr(expr) => match self.eval_value(expr) {
+                Ok(_) => Flow::Normal,
+                Err(flow) => flow,
+            },
         }
     }
 

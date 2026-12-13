@@ -1,0 +1,4 @@
+// 编译期错误：throw 必须是 Error 或其子类，不能抛 i32。
+fn main() {
+    throw 404;
+}

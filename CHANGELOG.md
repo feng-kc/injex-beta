@@ -5,7 +5,36 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
-### Fixed（v0.4：修复 v0.3 遗留的两个静默缺陷）
+### Added（v0.4 阶段 1：异常机制）
+
+- **内置异常类**：prelude 预置 `Error` 及 `PermissionDenied` / `ProcessNotFound` /
+  `InvalidHandle` / `NotImplemented` / `Io` / `InvalidArgument`，用户不可重定义。
+- **用户异常类**：`class NotFound : Error { code: i32, }`；只允许单继承 `Error`，
+  `Error.message` 平铺到子类；异常子类保持普通 class/Copy 语义，`impl` 继续可用。
+- **`throw` / `try` / `catch`**：`throw` 静态类型必须是 `Error` 或其子类，throw 后不可达有警告；
+  catch 按书写顺序匹配，`Error` 兜底，捕获变量是副本。
+- **错误槽后端**：IR 新增异常指令/终止符；WASM 使用固定错误槽 + 异常函数状态机发射器，
+  支持嵌套 try 与未匹配异常的逐级回退；runtime/CLI 对未捕获异常统一输出
+  `Uncaught <类型名>: <message>` 并以退出码 1 结束。
+- **宿主错误异常化**：`injex-std` 错误类别映射为同名内置异常；权限检查仍先于系统调用，
+  权限拒绝测试已迁移为可 catch 的异常断言。
+- **测试/CI**：新增 `exceptions_basic` / `exceptions_uncaught` / 两个异常编译期错误 fixture；
+  CI 覆盖解释器与 WASM 输出/退出码一致性、权限拒绝异常与 throw 静态校验。
+  `docs/LANGUAGE.md` 新增异常章节。原生后端暂不支持异常指令，需使用 `injex run` 或 `-m pkg`。
+
+### Fixed（v0.4 阶段 1）
+
+- 修复 symbiosis 签名表硬编码 `Process = struct#0` / `Handle = struct#1` 的问题；
+  prelude 新增异常类后改为按类型名解析 struct id，既有 struct/Vec/symbiosis 测试无回归。
+- 修复解释器未捕获异常被 CLI 附加 `运行时错误 at ...` 前缀的问题；现在与 WASM runtime 的 stderr 完全一致。
+
+### Added（v0.4 阶段 0）
+
+- **`class` 关键字**：`class X { ... }` 与 `struct X { ... }` 完全等价，均解析为 `StructDef`；
+  `impl X`、字段访问、Copy 语义与三后端行为一致。`class` 仅表达未来引用语义的推荐写法，
+  当前不实现任何引用语义差异。回归测试 `tests/class_interop.ix`（解释器/WASM/原生三路径一致）。
+
+### Fixed（v0.4：清偿三项已知缺陷）
 
 - **`print(i64)` 不再截断到低 32 位**：IR `lower_print` 移除 `CastOp::I64ToI32`，i64 直接分派到
   `ix_print_i64`；LLVM 用 `printf("%lld")`，WASM 新增 `print_i64`（i64 逐位转换，正确处理 i64::MIN、i64::MAX）。
@@ -13,7 +42,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 - **WASM `Vec.push` 支持扩容**：`len >= cap` 时按倍增策略（cap 0→4，否则 ×2）从 VEC_SP bump
   分配新数据区，`memory.copy` 拷贝旧元素并更新 `{ptr,len,cap}` 描述符，再写入新元素；不再越界写入。
   回归测试 `tests/vec_grow.ix`（i32/i64 元素跨多次扩容，解释器与 WASM 一致）。
-- 两项均保持解释器 / WASM 双路径一致；CI 新增对应验收。
+- **原生后端支持 struct / Vec**：`-m elf/exe` 不再要求改用 `-m pkg`。struct 实例与 Vec 数据区由
+  `malloc` 分配，字段偏移按 x86_64 ABI 重算（指针/i64 8 字节对齐），Copy 用 `memcpy`；
+  Vec 描述符为 `{ptr:i64, len:i32, cap:i32}`（16 字节），`push` 分配新数据区并更新描述符。
+  函数签名使用真实参数/返回类型，struct/Vec 走 64 位指针。回归：五个 ELF 用例在 Linux 实机链接运行，
+  与解释器/WASM 输出一致；CI `native-backends` 新增验收。
+- 三项修复均保持解释器 / WASM / 原生三路径一致；`KNOWN_ISSUES.md` 对应项标记为已修复。
 
 ### BREAKING（v0.3 阶段三：Vec\<T\> / i64 / symbiosis 结构化重构）
 
@@ -51,7 +85,7 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ### Changed
 
-- 原生后端（ELF/EXE）遇到 struct 指令给出清晰错误，引导使用 `-m pkg`
+- 原生后端已支持 struct/Vec（见上方 v0.4 Fixed），旧的“请使用 `-m pkg`”回退报错已删除
 
 ### Added
 

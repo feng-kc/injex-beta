@@ -1,0 +1,62 @@
+// 回归：class 与 struct 完全等价，可混用；impl 对两者均有效。
+// 同时覆盖原生后端 struct/Vec 指令与解释器 / WASM 输出一致性。
+
+class Point {
+    x: i32,
+    y: i32,
+}
+
+struct Counter {
+    n: i32,
+}
+
+impl Point {
+    fn new(x: i32, y: i32) -> Point {
+        return Point { x: x, y: y };
+    }
+
+    fn sum(self) -> i32 {
+        return self.x + self.y;
+    }
+
+    fn moved(self, dx: i32) -> Point {
+        self.x = self.x + dx;
+        return self;
+    }
+}
+
+impl Counter {
+    fn new(n: i32) -> Counter {
+        return Counter { n: n };
+    }
+
+    fn get(self) -> i32 {
+        return self.n;
+    }
+}
+
+fn main() {
+    let p: Point = Point::new(2, 3);
+    let q: Counter = Counter::new(4);
+    print(p.sum());
+    print(q.get());
+
+    // self 按值传递：p 不变，p2 是修改后的副本。
+    let p2: Point = p.moved(10);
+    print(p.sum());
+    print(p2.sum());
+
+    let v: Vec<i32> = [1, 2];
+    v.push(3);
+    v.push(4);
+    print(v.len());
+    print(v.get(3));
+    v.set(0, p2.sum());
+    print(v.get(0));
+
+    let e: Vec<i64> = [10i64];
+    e.push(20i64);
+    e.push(30i64);
+    print(e.len());
+    print(e.get(2));
+}

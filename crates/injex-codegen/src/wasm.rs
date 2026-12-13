@@ -23,7 +23,8 @@ use injex_ir::{
 use crate::CodegenError;
 
 const FD_WRITE_INDEX: u32 = 0;
-const MEMORY_PAGES: u64 = 4;
+/// 5 页 = 327680 字节，容纳错误槽（~300544）与 Vec 堆（至 262144）。
+const MEMORY_PAGES: u64 = 5;
 
 // symbiosis host function import 索引（紧跟 fd_write 之后）。
 const SYMBIOSIS_MODULE: &str = "symbiosis";
@@ -66,6 +67,22 @@ const STRUCT_END: i32 = 131072;
 const VEC_SP_ADDR: i32 = 131072;
 const VEC_BASE: i32 = 131076;
 const VEC_END: i32 = 262144;
+
+// ---- 异常错误槽（v0.4 阶段 1）----
+// 线性内存固定布局，codegen 与 runtime 共享。放在 Vec 区之后。
+/// ERR_FLAG: i32，0 = 无待处理异常，非 0 = 正在传播。
+const ERR_FLAG: i32 = 300000;
+/// ERR_TYPE: i32，异常类型索引（struct id）。
+const ERR_TYPE: i32 = 300004;
+/// ERR_VALUE: i32，异常实例指针（struct 堆地址）。
+const ERR_VALUE: i32 = 300008;
+/// ERR_NAME: i32，类型名字符串槽指针（指向 strings 池中的静态槽）。
+const ERR_NAME: i32 = 300012;
+/// ERR_MSG: i32，message 字符串槽指针（指向异常实例 message 字段）。
+const ERR_MSG: i32 = 300016;
+/// 异常匹配位图表基址：每异常类 8 字节（u64），按 struct id 索引。
+/// SetError 时用 type_id 查表得到位图，ErrorMatches 测位完成继承链匹配。
+const ERR_MATCH_BITS_BASE: i32 = 300032;
 
 fn ir_val_type(ty: &IrType) -> ValType {
     if *ty == IrType::I64 { ValType::I64 } else { ValType::I32 }
@@ -164,7 +181,7 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     let func_indices = function_indices(ix);
     let mut code = CodeSection::new();
     for f in &ix.functions {
-        code.function(&encode_function(f, &ix.globals, &func_indices)?);
+        code.function(&encode_function(f, &ix.globals, &func_indices, ix)?);
     }
     module.section(&code);
 
@@ -175,6 +192,15 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     data.active(0, &ConstExpr::i32_const(STRUCT_SP_ADDR), STRUCT_BASE.to_le_bytes());
     // Vec bump 分配器 SP 初值 = VEC_BASE。
     data.active(0, &ConstExpr::i32_const(VEC_SP_ADDR), VEC_BASE.to_le_bytes());
+    // 异常匹配位图表：每个 struct 槽 8 字节（u64 小端）。异常类预计算自身+
+    // 祖先的 bit；非异常类为 0。SetError/ErrorMatches 按 struct id 查表。
+    for (idx, bits) in ix.exception_match_bits.iter().enumerate() {
+        data.active(
+            0,
+            &ConstExpr::i32_const(ERR_MATCH_BITS_BASE + (idx as i32) * 8),
+            bits.to_le_bytes(),
+        );
+    }
     for (idx, s) in ix.strings.iter().enumerate() {
         let base = STR_BASE + (idx as i32) * STR_SLOT;
         let mut bytes = vec![0u8; STR_SLOT as usize];
@@ -221,6 +247,8 @@ struct LocalMap {
     tmp_newcap: u32,
     tmp_newptr: u32,
     tmp_oldptr: u32,
+    /// 状态机 CFG 发射用的程序计数器（当前 IR 块索引）。
+    pc: u32,
 }
 
 impl LocalMap {
@@ -255,10 +283,12 @@ impl LocalMap {
         next += 1;
         let tmp_oldptr = next;
         next += 1;
-        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32。
+        let pc = next;
+        next += 1;
+        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32 + pc。
         decls.push((1, ValType::I32));
         decls.push((1, ValType::I64));
-        decls.push((12, ValType::I32));
+        decls.push((13, ValType::I32));
         Self {
             regs: HashMap::new(),
             decls,
@@ -277,6 +307,7 @@ impl LocalMap {
             tmp_newcap,
             tmp_newptr,
             tmp_oldptr,
+            pc,
         }
     }
 
@@ -303,6 +334,7 @@ fn encode_function(
     f: &IxFunction,
     globals: &[Global],
     func_indices: &HashMap<String, u32>,
+    ix: &IxModule,
 ) -> Result<WasmFunction, CodegenError> {
     let mut locals = LocalMap::new(f.params.len());
     for (n, id) in f.param_ids.iter().enumerate() {
@@ -328,7 +360,10 @@ fn encode_function(
                 | Instr::StructCopy { id, .. }
                 | Instr::Cast { id, .. }
                 | Instr::VecNew { id, .. }
-                | Instr::VecLen { id, .. } => Some((*id, ValType::I32)),
+                | Instr::VecLen { id, .. }
+                | Instr::IsError { id, .. }
+                | Instr::ErrorMatches { id, .. }
+                | Instr::BindCaught { id, .. } => Some((*id, ValType::I32)),
                 _ => None,
             };
             if let Some((id, vt)) = result {
@@ -347,7 +382,11 @@ fn encode_function(
             sink.local_set(locals.get(g.id)?);
         }
         let index = index_blocks(f);
-        emit_from(f, 0, &index, &locals, &mut sink, func_indices, &mut Vec::new())?;
+        if function_uses_exceptions(f) {
+            emit_state_machine(f, &index, &locals, &mut sink, func_indices, ix)?;
+        } else {
+            emit_from(f, &index, &locals, &mut sink, func_indices, &mut Vec::new(), ix)?;
+        }
         if returns_i32(f) {
             sink.i32_const(0);
         }
@@ -360,16 +399,104 @@ fn index_blocks(f: &IxFunction) -> HashMap<BlockId, usize> {
     f.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect()
 }
 
+/// 函数是否使用了异常指令/终止符。含异常的函数改由状态机发射器处理，
+/// 因为其 CFG 含非合流跳转，无法用 emit_from 的结构化模式重建。
+fn function_uses_exceptions(f: &IxFunction) -> bool {
+    f.blocks.iter().any(|b| {
+        b.instrs.iter().any(|i| matches!(
+            i,
+            Instr::SetError { .. }
+                | Instr::IsError { .. }
+                | Instr::ClearError
+                | Instr::ErrorMatches { .. }
+                | Instr::BindCaught { .. }
+        )) || matches!(b.term, Some(Terminator::Throw { .. }) | Some(Terminator::Rethrow))
+    })
+}
+
+/// 状态机式 CFG 发射器：把每个 IR 基本块包装为 `if (pc == idx)`，
+/// 终止符只更新 `pc` 并回到分发循环。可表达任意（含非合流/回边）CFG。
+/// 正常函数不走此路径，避免影响既有 if/while 结构化发射与性能。
+fn emit_state_machine(
+    f: &IxFunction,
+    index: &HashMap<BlockId, usize>,
+    locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+    func_indices: &HashMap<String, u32>,
+    ix: &IxModule,
+) -> Result<(), CodegenError> {
+    // pc = 入口块（块 0 的物理索引）。
+    let entry = *index.get(&0).ok_or_else(|| err("状态机缺少入口块"))?;
+    sink.i32_const(entry as i32);
+    sink.local_set(locals.pc);
+    sink.loop_(BlockType::Empty);
+    for b in &f.blocks {
+        let phys = *index.get(&b.id).ok_or_else(|| err("状态机块索引缺失"))?;
+        sink.local_get(locals.pc);
+        sink.i32_const(phys as i32);
+        sink.i32_eq();
+        sink.if_(BlockType::Empty);
+        for instr in &b.instrs {
+            encode_instr(instr, locals, sink, func_indices, ix)?;
+        }
+        match &b.term {
+            Some(Terminator::Ret(op)) => {
+                if returns_i32(f) {
+                    match op {
+                        Some(o) => lower_operand(o, locals, sink)?,
+                        None => {
+                            sink.i32_const(0);
+                        }
+                    }
+                }
+                sink.return_();
+            }
+            Some(Terminator::Br(target)) => {
+                let t = *index.get(target).ok_or_else(|| err("Br 目标不存在"))?;
+                sink.i32_const(t as i32);
+                sink.local_set(locals.pc);
+                sink.br(1);
+            }
+            Some(Terminator::CondBr { cond, then_bb, else_bb }) => {
+                let t = *index.get(then_bb).ok_or_else(|| err("then 分支不存在"))?;
+                let e = *index.get(else_bb).ok_or_else(|| err("else 分支不存在"))?;
+                lower_operand(cond, locals, sink)?;
+                sink.if_(BlockType::Empty);
+                sink.i32_const(t as i32);
+                sink.local_set(locals.pc);
+                sink.else_();
+                sink.i32_const(e as i32);
+                sink.local_set(locals.pc);
+                sink.end();
+                sink.br(1);
+            }
+            Some(Terminator::Throw { .. }) | Some(Terminator::Rethrow) => {
+                // 错误槽已由 SetError 填好；按函数签名返回一个占位 i32。
+                if returns_i32(f) {
+                    sink.i32_const(0);
+                }
+                sink.return_();
+            }
+            None => {}
+        }
+        sink.end(); // if (pc == phys)
+    }
+    // 非法 pc：不应发生。
+    sink.unreachable();
+    sink.end(); // loop
+    Ok(())
+}
+
 fn emit_from(
     f: &IxFunction,
-    start: usize,
     index: &HashMap<BlockId, usize>,
     locals: &LocalMap,
     sink: &mut InstructionSink<'_>,
     func_indices: &HashMap<String, u32>,
     visited: &mut Vec<usize>,
+    ix: &IxModule,
 ) -> Result<(), CodegenError> {
-    let mut idx = start;
+    let mut idx = 0;
     loop {
         if idx >= f.blocks.len() || visited.contains(&idx) {
             return Ok(());
@@ -377,7 +504,7 @@ fn emit_from(
         visited.push(idx);
         let b = &f.blocks[idx];
         for instr in &b.instrs {
-            encode_instr(instr, locals, sink, func_indices)?;
+            encode_instr(instr, locals, sink, func_indices, ix)?;
         }
 
         match &b.term {
@@ -404,13 +531,13 @@ fn emit_from(
                             sink.block(BlockType::Empty);
                             sink.loop_(BlockType::Empty);
                             for instr in &f.blocks[t_idx].instrs {
-                                encode_instr(instr, locals, sink, func_indices)?;
+                                encode_instr(instr, locals, sink, func_indices, ix)?;
                             }
                             lower_operand(cond, locals, sink)?;
                             sink.i32_eqz();
                             sink.br_if(1); // 条件为假 → 退出 block
                             for instr in &f.blocks[body_idx].instrs {
-                                encode_instr(instr, locals, sink, func_indices)?;
+                                encode_instr(instr, locals, sink, func_indices, ix)?;
                             }
                             sink.br(0); // 回到 loop 判条件
                             sink.end(); // loop
@@ -434,12 +561,12 @@ fn emit_from(
                     lower_operand(cond, locals, sink)?;
                     sink.if_(BlockType::Empty);
                     for instr in &f.blocks[t_idx].instrs {
-                        encode_instr(instr, locals, sink, func_indices)?;
+                        encode_instr(instr, locals, sink, func_indices, ix)?;
                     }
                     visited.push(t_idx);
                     sink.else_();
                     for instr in &f.blocks[e_idx].instrs {
-                        encode_instr(instr, locals, sink, func_indices)?;
+                        encode_instr(instr, locals, sink, func_indices, ix)?;
                     }
                     visited.push(e_idx);
                     sink.end();
@@ -447,6 +574,9 @@ fn emit_from(
                     continue;
                 }
                 return Err(err("WASM：无法识别的条件控制流模式"));
+            }
+            Some(Terminator::Throw { .. }) | Some(Terminator::Rethrow) => {
+                return Err(err("WASM：异常终止符尚未实现"));
             }
             None => return Ok(()),
         }
@@ -578,6 +708,7 @@ fn encode_instr(
     locals: &LocalMap,
     sink: &mut InstructionSink<'_>,
     func_indices: &HashMap<String, u32>,
+    ix: &IxModule,
 ) -> Result<(), CodegenError> {
     match instr {
         Instr::Alloca { .. } => {}
@@ -655,7 +786,7 @@ fn encode_instr(
                 encode_print(callee, args, locals, sink)?;
                 return Ok(());
             }
-            if symbiosis_signature(callee).is_some() {
+            if symbiosis_signature(callee, &ix.structs).is_some() {
                 encode_symbiosis_call(callee, args, id, locals, sink)?;
                 return Ok(());
             }
@@ -907,11 +1038,72 @@ fn encode_instr(
             }
             sink.local_set(locals.get(*id)?);
         }
+        Instr::SetError { struct_id, value } => {
+            // 把异常实例指针写入 ERR_VALUE，并借助它读取 message 字段（offset 0）
+            // 得到 message 字符串槽指针，写入 ERR_MSG；写入类型 id 与类型名槽指针。
+            lower_operand(value, locals, sink)?;
+            sink.local_set(locals.tmp_struct);
+            // ERR_VALUE = value
+            sink.i32_const(ERR_VALUE);
+            sink.local_get(locals.tmp_struct);
+            sink.i32_store(memarg(2, 0));
+            // ERR_TYPE = struct_id
+            sink.i32_const(ERR_TYPE);
+            sink.i32_const(*struct_id as i32);
+            sink.i32_store(memarg(2, 0));
+            // ERR_MSG = load(value + 0)  // Error.message 字段（string 槽指针）
+            sink.i32_const(ERR_MSG);
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 0));
+            sink.i32_store(memarg(2, 0));
+            // ERR_NAME = strings 池中类型名槽地址
+            let name_id = ix.exception_name_string_ids.get(*struct_id).copied().unwrap_or(usize::MAX);
+            if name_id == usize::MAX {
+                return Err(err(format!("异常类型 #{} 缺少类型名字符串", struct_id)));
+            }
+            sink.i32_const(ERR_NAME);
+            sink.i32_const(STR_BASE + (name_id as i32) * STR_SLOT);
+            sink.i32_store(memarg(2, 0));
+            // ERR_FLAG = 1（最后写，作为发布屏障）
+            sink.i32_const(ERR_FLAG);
+            sink.i32_const(1);
+            sink.i32_store(memarg(2, 0));
+        }
+        Instr::IsError { id } => {
+            sink.i32_const(ERR_FLAG);
+            sink.i32_load(memarg(2, 0));
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::ClearError => {
+            sink.i32_const(ERR_FLAG);
+            sink.i32_const(0);
+            sink.i32_store(memarg(2, 0));
+        }
+        Instr::ErrorMatches { id, struct_id } => {
+            // bits = load(ERR_MATCH_BITS_BASE + type_id * 8)
+            // matched = (bits >> struct_id) & 1
+            sink.i32_const(ERR_MATCH_BITS_BASE);
+            sink.i32_const(ERR_TYPE);
+            sink.i32_load(memarg(2, 0)); // type_id
+            sink.i32_const(8);
+            sink.i32_mul();
+            sink.i32_add();
+            sink.i64_load(memarg(3, 0));
+            sink.i64_const(*struct_id as i64);
+            sink.i64_shr_u();
+            sink.i64_const(1);
+            sink.i64_and();
+            sink.i32_wrap_i64();
+            sink.local_set(locals.get(*id)?);
+        }
+        Instr::BindCaught { id, .. } => {
+            sink.i32_const(ERR_VALUE);
+            sink.i32_load(memarg(2, 0));
+            sink.local_set(locals.get(*id)?);
+        }
     }
     Ok(())
 }
-
-/// symbiosis host 调用（v0.3 结构化 ABI）。
 /// 结果由 host 直接写入固定的结构化槽，codegen 将槽地址作为返回值（Vec/Handle/Str 指针）。
 fn encode_symbiosis_call(
     callee: &str,

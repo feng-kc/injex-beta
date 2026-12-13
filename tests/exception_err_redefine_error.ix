@@ -1,0 +1,8 @@
+// 编译期错误：预置异常基类 Error 不可重定义。
+class Error {
+    message: string,
+}
+
+fn main() {
+    print("unreachable");
+}
