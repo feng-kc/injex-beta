@@ -346,9 +346,17 @@ jobs:
           if [ "${SANDBOX}" = "1" ]; then
             # 沙箱里非 root 列表为空，脚本无输出属预期；改用 spawn 句柄验证
             # 「非 root 不能对已知进程 attach」的权限语义。
+            # 注意：posix_spawn 只传 argv[0]，/bin/sleep 无参数会立刻退出，
+            # attach 时 bsd_info 先失败并抛 ProcessNotFound（见 run 49101594879），
+            # 因此用一个长期存活的脚本作为目标，确保 attach 命中 root 门控。
+            cat > /tmp/injex_sleep_target.sh <<'SLEEP_EOF'
+          #!/bin/sh
+          sleep 30
+          SLEEP_EOF
+            chmod +x /tmp/injex_sleep_target.sh
             cat > /tmp/sym_root_denied_spawn.ix <<'EOF'
           fn main() {
-              let h: Handle = host::spawn("/bin/sleep");
+              let h: Handle = host::spawn("/tmp/injex_sleep_target.sh");
               try {
                   let a: Handle = host::attach(h.pid);
                   print(a.pid);
