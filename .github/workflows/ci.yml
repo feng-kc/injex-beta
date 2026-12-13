@@ -194,7 +194,8 @@ jobs:
 
   # ---------------------------------------------------------------- macOS（Apple Silicon）：全 workspace + Mach-O 端到端
   macos:
-    runs-on: macos-latest
+    # Namespace runner（Apple Silicon arm64）；macos-intel job 继续用 GitHub-hosted。
+    runs-on: namespace-profile-injex
     needs: build
     steps:
       - uses: actions/checkout@v4
