@@ -258,6 +258,31 @@ jobs:
           echo "--- wasm ---"; echo "$wasm"
           test "$wasm" = "$expected"
 
+      - name: ISSUE-4 宏展开 Vec 类型推断（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'3\n1\n4\n2\n20\n1\n42'
+          interp=$("$CLI" run tests/macros_vec_infer.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/macros_vec_infer.ix -m pkg -o /tmp/macros_vec_infer.injx
+          wasm=$("$RT" /tmp/macros_vec_infer.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+          # 空 Vec 由声明上下文推断为 Vec<i64>（直接用例，非宏）
+          printf 'fn main() {\n    let e: Vec<i64> = [];\n    e.push(1i64);\n    print(e.len());\n}\n' > /tmp/empty_vec_i64.ix
+          "$CLI" build /tmp/empty_vec_i64.ix -m pkg -o /tmp/empty_vec_i64.injx
+          test "$("$RT" /tmp/empty_vec_i64.injx)" = '1'
+          # 无上下文的空 Vec 必须报错且消息含「宏展开」「无法推断」，不 panic
+          printf 'fn main() {\n    let x: bool = [] == [];\n    print(x);\n}\n' > /tmp/vec_no_ctx.ix
+          if "$CLI" build /tmp/vec_no_ctx.ix -m pkg -o /tmp/vec_no_ctx.injx > /tmp/vec_no_ctx.out 2>&1; then
+            echo "预期 IR 错误却成功"; exit 1
+          fi
+          grep -q '宏展开' /tmp/vec_no_ctx.out
+          grep -q '无法推断' /tmp/vec_no_ctx.out
+
       - name: 声明宏编译期错误与位置链
         run: |
           set -euo pipefail

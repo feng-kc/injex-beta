@@ -627,6 +627,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
                 term: None,
             }],
             current: 0,
+            current_ret: IrType::Void,
             try_stack: Vec::new(),
         };
         functions.push(lowerer.lower_fn(f)?);
@@ -747,6 +748,8 @@ struct FnLowerer<'a> {
     var_counter: &'a mut VarId,
     blocks: Vec<BasicBlock>,
     current: BlockId,
+    /// 当前函数的返回类型（用于 `return []` 的空 Vec 元素推断）。
+    current_ret: IrType,
     /// 当前 try 上下文栈：(catch 分派块, try 结束块)。
     try_stack: Vec<(BlockId, BlockId)>,
 }
@@ -842,6 +845,7 @@ impl<'a> FnLowerer<'a> {
             Some(t) => to_ir_type(t, self.structs)?,
             None => IrType::Void,
         };
+        self.current_ret = ret.clone();
 
         let mut param_ids = Vec::new();
         let mut param_names = Vec::new();
@@ -899,7 +903,7 @@ impl<'a> FnLowerer<'a> {
         match stmt {
             Stmt::Let(decl) => {
                 let ty = to_ir_type(&decl.ty, self.structs)?;
-                let init = self.lower_expr(&decl.init)?;
+                let init = self.lower_expr_expected(&decl.init, Some(&ty))?;
                 let init = self.coerce_operand(init, ty.clone(), decl.pos)?;
                 let init = self.copy_if_struct(init);
                 let ptr = self.next_id();
@@ -914,7 +918,9 @@ impl<'a> FnLowerer<'a> {
             Stmt::Return { value, .. } => {
                 let val = match value {
                     Some(e) => {
-                        let v = self.lower_expr(e)?;
+                        let ret_ty = self.current_ret.clone();
+                        let expected = if ret_ty == IrType::Void { None } else { Some(&ret_ty) };
+                        let v = self.lower_expr_expected(e, expected)?;
                         Some(self.copy_if_struct(v))
                     }
                     None => None,
@@ -1067,7 +1073,17 @@ impl<'a> FnLowerer<'a> {
         Ok(())
     }
 
+    /// 不带上下文类型的表达式降级（保持既有调用点不变）。
     fn lower_expr(&mut self, expr: &Expr) -> Result<Operand, LowerError> {
+        self.lower_expr_expected(expr, None)
+    }
+
+    /// 带上下文期望类型的表达式降级。空 Vec 字面量据此推断元素类型。
+    fn lower_expr_expected(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&IrType>,
+    ) -> Result<Operand, LowerError> {
         match &expr.kind {
             ExprKind::MethodCall { .. } => Err(LowerError {
                 pos: expr.pos,
@@ -1095,7 +1111,22 @@ impl<'a> FnLowerer<'a> {
                     }
                     vals.push(v);
                 }
-                let elem_ty = elem_ty.unwrap_or(IrType::I32); // 空 Vec 默认 I32，由上下文 coerce
+                let elem_ty = if let Some(ty) = elem_ty {
+                    ty
+                } else {
+                    // 空 Vec：从上下文期望类型推断元素类型，不再静默回退为 I32。
+                    match expected {
+                        Some(IrType::Vec(inner)) => (**inner).clone(),
+                        _ => {
+                            return Err(LowerError {
+                                pos: expr.pos,
+                                message: "宏展开产物中无法推断空 Vec 的元素类型："
+                                    .to_owned()
+                                    + "该 [] 无元素且上下文未提供 Vec<T> 期望类型，请显式标注 let x: Vec<T> = [] 或函数参数/返回类型",
+                            });
+                        }
+                    }
+                };
                 let id = self.next_id();
                 self.types.insert(id, IrType::Vec(Box::new(elem_ty.clone())));
                 self.emit(Instr::VecNew { id, elem_ty, items: vals });
@@ -1322,7 +1353,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 let mut vals = Vec::new();
                 for (arg, expected) in args.iter().zip(param_types.iter()) {
-                    let v = self.lower_expr(arg)?;
+                    let v = self.lower_expr_expected(arg, Some(expected))?;
                     let v = self.coerce_operand(v, expected.clone(), arg.pos)?;
                     vals.push(self.copy_if_struct(v));
                 }
@@ -1599,5 +1630,40 @@ mod tests {
         assert_eq!(module.functions[1].name, "main");
         assert!(module.functions[1].blocks.len() >= 4);
         assert!(module.strings.contains(&"big".to_owned()));
+    }
+
+    #[test]
+    fn empty_vec_infers_element_type_from_let() {
+        let src = r#"
+            fn main() {
+                let e: Vec<i64> = [];
+                e.push(1i64);
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+        let vec_new = main
+            .blocks
+            .iter()
+            .flat_map(|b| b.instrs.iter())
+            .find_map(|i| match i {
+                Instr::VecNew { elem_ty, .. } => Some(elem_ty),
+                _ => None,
+            })
+            .expect("应存在 VecNew 指令");
+        assert_eq!(*vec_new, IrType::I64);
+    }
+
+    #[test]
+    fn empty_vec_without_context_reports_error() {
+        // 二元比较两侧的空 Vec 无期望类型：必须报错而非静默回退 I32。
+        let src = "fn main() { let x: bool = [] == []; print(x); }";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let err = lower_program(&program).unwrap_err();
+        assert!(err.message.contains("无法推断"), "{}", err.message);
+        assert!(err.message.contains("宏展开"), "{}", err.message);
     }
 }

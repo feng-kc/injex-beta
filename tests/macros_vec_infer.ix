@@ -1,0 +1,42 @@
+// ISSUE-4 回归：宏展开产物中的 Vec<T> 类型推断
+// 覆盖：宏展开产生 Vec 字面量（元素从参数推断）、Vec push/索引、
+//       嵌套宏中的 Vec、宏展开产生空 Vec（由声明上下文推断 Vec<i64>）。
+// 解释器与 -m pkg 输出必须一致。
+
+macro_rules! vec_of {
+    ($($x),*) => { [ $($x),* ] }
+}
+
+macro_rules! one {
+    ($x:expr) => { $x }
+}
+
+macro_rules! nested_vec {
+    () => { vec_of!(one!(10), one!(20)) }
+}
+
+macro_rules! empty_vec {
+    () => { [] }
+}
+
+fn main() {
+    // 宏展开产生 Vec 字面量，元素类型从参数推断。
+    let a: Vec<i32> = vec_of!(1, 2, 3);
+    print(a.len());
+    print(a.get(0));
+
+    // 宏展开产生 Vec push 与索引操作。
+    a.push(4);
+    print(a.get(3));
+
+    // 嵌套宏展开中的 Vec。
+    let b: Vec<i32> = nested_vec!();
+    print(b.len());
+    print(b.get(1));
+
+    // 宏展开产生空 Vec：由声明期望类型推断为 Vec<i64>。
+    let e: Vec<i64> = empty_vec!();
+    e.push(42i64);
+    print(e.len());
+    print(e.get(0));
+}
