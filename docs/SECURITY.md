@@ -12,8 +12,8 @@ Injex 的注入/进程操控能力只用于合法调试、自动化测试、热�
 - `PermissionSet::check_extra(api, permission)`：库自定义权限的唯一检查入口。
 - `HostContext` 只持有权限集合与句柄表，不提供任何绕过检查的通道。
 
-解释器和 WASM runtime 只做参数/返回值适配，不得自行判断权限。原生后端（`-m elf/exe`）仍不支持异常，
-也不得作为权限绕过路径。
+解释器和 WASM runtime 只做参数/返回值适配，不得自行判断权限。原生后端（`-m elf/exe`）的宿主 API stub
+默认拒绝并写 `PermissionDenied` 错误槽，消息与解释器/WASM 一致，不得作为权限绕过路径。
 
 ## 2. 权限身份与授权集
 

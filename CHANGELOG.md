@@ -5,6 +5,22 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（v0.4 清债：ISSUE-4 / ISSUE-5）
+
+- **ISSUE-4 空 Vec 上下文类型推断**：`lower_expr_expected` 把 `let` / `return` / 调用实参的期望类型传入
+  空 Vec 字面量 lowering，空 `[]` 按上下文推断元素类型；无上下文时明确报错（消息含「宏展开」「无法推断」
+  及 `宏调用链`），不再静默回退为 `Vec<I32>`。新增 `tests/macros_vec_infer.ix`，解释器与 WASM 输出一致。
+- **ISSUE-5 原生后端异常**：LLVM 后端用全局错误槽（flag/type/value/name/msg/match_bits）配合 IR 已有的
+  `IsError`/`CondBr` 分派实现异常传播——即所选全局状态/跳转方案的具体落地，不使用 libc `setjmp/longjmp`
+  栈展开。支持 `SetError`/`IsError`/`ClearError`/`ErrorMatches`/`BindCaught` 与 `Throw`/`Rethrow` 占位返回；
+  `main` 通过 `fprintf(stderr, "Uncaught %s: %s\n")` 上报未捕获异常并返回 1。EXE 目标用
+  `__acrt_iob_func(2)` 取 stderr（MSVC UCRT 不导出同名全局符号），ELF 仍加载全局 `stderr`。
+- **宿主 API 默认拒绝**：原生后端为 `injex_std::API_PERMISSIONS` 全部生成 stub，写 `PermissionDenied`
+  错误槽并附与解释器/WASM 相同的权限说明消息。
+- **CI / 基准**：新增 ELF 与 Windows `-m exe` 两处异常验收；新增 `tests/exceptions_native.ix` 与
+  `tests/bench/exception_baseline.ix` / `exception_hotpath.ix`（try 正常路径热路径微基准，实测约 3.4%，
+  低于 5% 阈值）。`-m macho` 不在本阶段范围。
+
 ### Added（v0.5：L1 转译器 + injex check）
 
 - **`injex check`**：只做词法、语法与静态语义校验，不执行程序、不生成任何产物；复用 Lexer 与
@@ -67,7 +83,8 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   权限拒绝测试已迁移为可 catch 的异常断言。
 - **测试/CI**：新增 `exceptions_basic` / `exceptions_uncaught` / 两个异常编译期错误 fixture；
   CI 覆盖解释器与 WASM 输出/退出码一致性、权限拒绝异常与 throw 静态校验。
-  `docs/LANGUAGE.md` 新增异常章节。原生后端暂不支持异常指令，需使用 `injex run` 或 `-m pkg`。
+  `docs/LANGUAGE.md` 新增异常章节。原生后端当时暂不支持异常指令，需使用 `injex run` 或 `-m pkg`
+  （该限制已在上方「v0.4 清债」中修复）。
 
 ### Fixed（v0.4 阶段 1）
 

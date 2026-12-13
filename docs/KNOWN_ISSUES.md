@@ -8,8 +8,8 @@
 | ISSUE-1 | 原生后端不支持 struct/Vec | **已修复**（v0.4） |
 | ISSUE-2 | WASM `Vec.push` 不扩容 | **已修复**（v0.4） |
 | ISSUE-3 | `print(i64)` 截断低 32 位 | **已修复**（v0.4） |
-| ISSUE-4 | 空 Vec 字面量 `[ ]` 无法按 `Vec<i64>` 推断 | **开放**（v0.4） |
-| ISSUE-5 | 原生后端（`-m elf` / `-m exe`）不支持异常 | **开放**（v0.4 阶段 1） |
+| ISSUE-4 | 空 Vec 字面量 `[ ]` 无法按 `Vec<i64>` 推断 | **已修复**（v0.4 清债） |
+| ISSUE-5 | 原生后端（`-m elf` / `-m exe`）不支持异常 | **已修复**（v0.4 清债） |
 | ISSUE-6 | 声明宏不导出、不能跨库共享 | **开放**（v0.4 阶段 2） |
 
 ---
@@ -88,35 +88,50 @@
 
 ---
 
-## ISSUE-4：空 Vec 字面量 `[]` 无法按 `Vec<i64>` 等类型推断（开放）
+## ISSUE-4：空 Vec 字面量 `[]` 无法按 `Vec<i64>` 等类型推断 ✅ 已修复（v0.4 清债）
 
-- **影响**
+> 修复：`FnLowerer` 增加 `current_ret`，新增 `lower_expr_expected(&Expr, Option<&IrType>)`；
+> `Stmt::Let` / `Stmt::Return` / 调用实参把期望类型传入空 Vec 字面量 lowering，空 `[]` 直接构造
+> `IrType::Vec(inner)`。无上下文时报错 `宏展开产物中无法推断空 Vec 的元素类型：...`（含 `宏调用链`），
+> 不再静默回退为 `I32`。回归 `tests/macros_vec_infer.ix` 解释器与 WASM 输出一致。
+
+- **影响（修复前）**
   - IR lowering 中空 Vec 字面量 `[]` 默认元素类型固定为 `I32`（`elem_ty.unwrap_or(IrType::I32)`），
     声明为 `let e: Vec<i64> = [];` 时，`coerce_operand` 无法把 `Vec<I32>` 转为 `Vec<I64>`，
     报 `类型不匹配：需要 Vec<i64>，发现 Vec<i32>`。
   - 解释器路径无此限制（空 Vec 大小为零，元素类型校验空集为真），故两路径不一致。
   - 非空 Vec 字面量（如 `[10i64]`）不受影响。
-- **复现方式**
+- **复现方式（修复前）**
   1. 编写 `fn main() { let e: Vec<i64> = []; e.push(1i64); }`。
   2. 解释器可运行；`injex build -m pkg` 报 IR 类型不匹配错误。
-- **目标修复版本**
-  - v0.4：`lower_vec_literal` 在空字面量时读取上下文期望类型（由 `let` 声明/参数类型传入），
-    或让 `coerce_operand` 支持空 `Vec` 的元素类型重标注。
+- **修复版本**：v0.4 清债阶段（提交 `e03b800`）。
+  - `cargo test -p injex-ir` 3 passed，含「有上下文推断」「无上下文报错」两个新单测。
+  - `tests/macros_vec_infer.ix` 解释器与 WASM 输出同为 `3 / 1 / 4 / 2 / 20 / 1 / 42`；
+    CI 另断言无上下文空 Vec 失败且消息含「宏展开」「无法推断」。
 
 ---
 
-## ISSUE-5：原生后端（`-m elf` / `-m exe`）不支持异常（开放）
+## ISSUE-5：原生后端（`-m elf` / `-m exe`）不支持异常 ✅ 已修复（v0.4 清债）
 
-- **影响**
+> 修复：LLVM 后端以全局错误槽（flag/type/value/name/msg/match_bits）配合 IR 已显式化的
+> `IsError`/`CondBr` 分派实现异常传播，即所选「全局状态/跳转」方案的具体落地，不依赖 libc
+> `setjmp/longjmp` 栈展开。`main` 未捕获异常时经 `fprintf(stderr, ...)` 上报并返回 1；EXE 目标用
+> `__acrt_iob_func(2)` 取 stderr，避免 UCRT 不导出 `stderr` 符号导致的 `LNK2019`。
+> 回归：`tests/exceptions_native.ix` 三后端 stdout 一致，`exceptions_uncaught.ix` 退出码/stderr 一致。
+
+- **影响（修复前）**
   - v0.4 阶段 1 的异常语义已在解释器与 WASM（`-m pkg`）后端完整实现并保持一致。
   - LLVM 原生后端遇到异常指令/终止符会返回明确错误：`原生后端暂不支持异常；请使用解释器或 -m pkg`。
   - 含 `throw` / `try` / `catch` 或调用可能抛出宿主异常的 API 的程序，暂不能用 `-m elf/exe` 编译。
-- **复现方式**
+- **复现方式（修复前）**
   1. 执行 `injex build tests/exceptions_basic.ix -m elf -o /tmp/exceptions_basic`。
   2. 观察到“原生后端暂不支持异常”的错误；改用 `injex run` 或 `-m pkg` 可正常运行。
-- **目标修复版本**
-  - 后续阶段为 LLVM 后端实现与错误槽等价的低层异常通道（或等价的状态机/跳转方案），
-    再恢复三路径一致性；本阶段验收只要求解释器与 WASM 一致。
+- **修复版本**：v0.4 清债阶段（提交 `23610bd`、`2861f19`）。
+  - 支持 `SetError`/`IsError`/`ClearError`/`ErrorMatches`/`BindCaught` 与 `Throw`/`Rethrow` 占位返回；
+    `CondBr` 把 i32 异常条件归一化为 i1；宿主 API stub 默认拒绝并写 `PermissionDenied` 错误槽。
+  - ELF 实机（Debian 12，`gcc -no-pie`）与 EXE 实机（LLVM 19.1.7 + MSVC）均验证异常输出、catch 顺序、
+    跨库异常类、权限拒绝与未捕获退出码；CI 新增 `native-backends` / `native-exe` 两处验收。
+  - 微基准 `tests/bench/exception_{baseline,hotpath}.ix`：中位数 `0.029s` / `0.030s`，差约 3.4%，低于 5%。
 
 ## ISSUE-6：声明宏不导出、不能跨库共享（开放）
 
@@ -135,6 +150,7 @@
 
 ## 备注
 
-- ISSUE-1、ISSUE-2、ISSUE-3 已在 v0.4 修复；ISSUE-4、ISSUE-5、ISSUE-6 仍开放。
-- 修复时保留解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性；CI 已为三项修复新增验收步骤。
+- ISSUE-1 ~ ISSUE-5 均已修复；ISSUE-6（宏导出/跨库共享）与完整 `.ixlib` 库系统仍开放。
+- 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
+- 本阶段验收后端仅含 ELF 与 EXE；`-m macho` 留待后续 macOS 阶段。
 - `.ixlib` 库系统等尚未实现的能力见 [`PROGRESS.md`](PROGRESS.md) 的后续阶段。

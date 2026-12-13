@@ -241,8 +241,9 @@ fn main() {
   内置方法：`v.len() -> i32`、`v.get(i) -> T`、`v.push(x)`、`v.set(i, x)`。
   下标越界报运行时错误。WASM 后端用 `{ptr,len,cap}` 堆描述符实现；解释器用共享数据实现；
   原生后端用 `malloc` 分配的 `{ptr:i64,len:i32,cap:i32}` 描述符实现。
-- v0.4 已修复：`Vec.push` 在 WASM 上按倍增策略扩容；`print(i64)` 不再截断到低 32 位。
-  仍开放的限制：空 Vec 字面量 `[]` 无法推断为 `Vec<i64>` 等非 `Vec<i32>` 类型（ISSUE-4）。
+- v0.4 已修复：`Vec.push` 在 WASM 上按倍增策略扩容；`print(i64)` 不再截断到低 32 位；
+  空 Vec 字面量 `[]` 可按声明/返回/实参上下文推断元素类型（ISSUE-4），无上下文时明确报错，
+  不再静默回退为 `Vec<i32>`。
 
 ## 12. 异常机制（v0.4 阶段 1）
 
@@ -295,9 +296,9 @@ fn main() {
 - `catch e: T` 按书写顺序匹配，首个匹配生效；`Error` 兜底捕获所有异常。
   `e` 是捕获值的副本（struct Copy 语义），修改它不影响原异常。
 - 未捕获异常在 stderr 输出 `Uncaught <类型名>: <message>` 并以退出码 1 结束。
-  解释器与 `-m pkg` + `injex-runtime` 的输出和退出码一致。
-- 原生后端（`-m elf/exe`）暂不支持异常指令，遇到异常代码会给出明确错误；
-  请使用 `injex run` 或 `-m pkg`。
+  解释器、`-m pkg` + `injex-runtime` 与 `-m elf/exe` 的输出和退出码一致。
+- 原生后端（`-m elf/exe`）已支持异常：用全局错误槽与 IR 中显式的 `IsError`/`CondBr` 分派实现；
+  catch 顺序、`Error` 兜底与宿主 API 权限拒绝语义与另两个后端一致。
 
 ### 12.3 宿主 API 错误
 

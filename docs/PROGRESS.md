@@ -2,6 +2,35 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## v0.4 清债阶段状态小结（截至 2026-12-13）
+
+- **范围**：仅清偿 ISSUE-4（宏 Vec 类型推断）与 ISSUE-5（原生后端异常）；验收后端只含 ELF 与 EXE，
+  `-m macho` 留待后续 macOS 阶段。不涉及 `.ixlib`、ISSUE-6 或新语法/API。
+- **提交**：`e03b800`（issue-4）、`23610bd`（issue-5 主体）、`2861f19`（issue-5 的 MSVC stderr 链接修复）。
+  两个议题各自独立提交；尚未推送。
+- **ISSUE-4 验收**
+  - 改动：`crates/injex-ir/src/lib.rs`、`tests/macros_vec_infer.ix`、`.github/workflows/ci.yml`。
+  - 命令与结果：`cargo test -p injex-ir` 3 passed（含两个新单测）；`injex run tests/macros_vec_infer.ix`
+    与 `injex build tests/macros_vec_infer.ix -m pkg -o /tmp/m.injx && injex-runtime /tmp/m.injx`
+    输出同为 `3 / 1 / 4 / 2 / 20 / 1 / 42`。
+  - 无上下文空 Vec 必须失败且消息含「宏展开」「无法推断」「宏调用链: 5:19」，不 panic；CI 已断言。
+- **ISSUE-5 验收**
+  - 改动：`crates/injex-codegen/src/lib.rs`、`.github/workflows/ci.yml`、`tests/exceptions_native.ix`、
+    `tests/bench/exception_baseline.ix`、`tests/bench/exception_hotpath.ix`。
+  - 实现说明：IR 已用错误槽 + `IsError`/`CondBr` 显式化异常传播，后端以 LLVM 全局槽与条件分支落地所选的
+    全局状态/跳转方案，不使用 libc `setjmp/longjmp` 栈展开。
+  - ELF（Linux Debian 12 x86_64，`gcc -no-pie`）：`exceptions_basic` / `exceptions_crosslib` 退出 0、stdout
+    与解释器/WASM 一致；`exceptions_uncaught` 退出 1、stderr `Uncaught Fatal: uncaught-boom`；
+    `sym_denied` 权限消息一致；`exceptions_native.ix` 三后端 stdout 一致。
+  - EXE（本机 Windows + LLVM 19.1.7 + MSVC）：`exceptions_native.ix` 与解释器逐行一致（仅 CRT 文本模式
+    CRLF/LF 差异，CI 已按行归一化比较）；`exceptions_uncaught.ix` 退出 1、stderr 一致。期间修复 UCRT
+    不导出 `stderr` 导致的 `LNK2019`（EXE 改调 `__acrt_iob_func(2)`）。
+  - 微基准：`exception_baseline.ix` 中位数 `0.029s`，`exception_hotpath.ix` 中位数 `0.030s`，差约 3.4%，
+    低于 5% 回归阈值；两者输出均为 `4000000`。
+- **全量验证**：`cargo test --workspace`、`cargo clippy --workspace -- -D warnings`、`git diff --check`
+  与 CI YAML 解析均通过（jobs 含 `native-exe`）。
+- **仍开放**：ISSUE-6 宏导出/跨库共享与 `.ixlib` 库系统；`-m macho`（后续 macOS 阶段）。
+
 ## v0.5 当前状态小结（截至 2026-12-13）
 
 - **版本**：v0.5「L1 转译器 + `injex check`」实现完成（待提交/CI）。
@@ -67,8 +96,8 @@
     宏方案 a/b 已挂为库系统开场决策项，本阶段未开始 `.ixlib`。
 - **验证**：`cargo test --workspace` 通过；`cargo clippy --workspace -- -D warnings` 零 warning；
   CI YAML 语法校验通过；阶段 0 的 Linux 实机 ELF 验证保持有效记录。
-- **仍开放**：ISSUE-4 空 Vec `[]` 的非 `i32` 元素类型推断；ISSUE-5 原生后端暂不支持异常；
-  ISSUE-6 宏导出/跨库共享与完整 `.ixlib` 库系统（编译/`use`/链接/缓存）尚未开始。
+- **仍开放**：ISSUE-6 宏导出/跨库共享与完整 `.ixlib` 库系统（编译/`use`/链接/缓存）尚未开始；
+  ISSUE-4、ISSUE-5 已在清债阶段修复（见上方「v0.4 清债阶段状态小结」）。
 - **文档**：架构/能力矩阵 [`OVERVIEW.md`](OVERVIEW.md)、语法 [`LANGUAGE.md`](LANGUAGE.md)、
   包格式与内存 ABI [`INJX_FORMAT.md`](INJX_FORMAT.md)、安全模型 [`SECURITY.md`](SECURITY.md)、
   缺陷状态 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。

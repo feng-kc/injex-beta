@@ -152,7 +152,8 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
 - catch 按书写顺序比较 `type_id` 及其父链；`Error` 兜底；命中后复制异常值绑定到 `e`，清除 `flag`。
 - 宿主 API 错误在 WASM 边界写入错误槽并返回状态字，不再 trap；权限检查顺序与语义不变。
 - 未捕获异常由 runtime / CLI 读取错误槽，输出 `Uncaught <类型名>: <message>` 并以非零码退出。
-- 实现状态：解释器与 WASM 已按上述方案完整落地；LLVM 原生后端暂不发射异常指令，遇到异常代码返回清晰错误。
+- 实现状态：解释器、WASM 与 LLVM 原生（`-m elf`/`-m exe`）均已落地；原生后端用 LLVM 全局错误槽 +
+  IR 已有的 `IsError`/`CondBr` 分派实现，不依赖 libc `setjmp/longjmp` 栈展开。
 
 ### 3.5 预置类型
 
@@ -188,9 +189,9 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
 
 当前版本 v0.5。v0.4 已完成 struct、impl 方法、Vec/i64、symbiosis 结构化 API 重构，以及 `print(i64)`、
 WASM `Vec.push` 扩容和原生后端 struct/Vec 三项缺陷修复；`class` 作为 `struct` 等价关键字加入。
-异常类与 `throw/catch`（解释器/WASM 一致）已完成，原生异常支持仍开放。
+异常类与 `throw/catch` 已完成，解释器、WASM 与原生（ELF/EXE）三路径一致（v0.4 清债阶段）。
 纯编译期声明宏已完成：parser 产出 AST 后展开、校验前完成，后端零改动。
 v0.5 新增 `injex check`（只词法/语法/静态校验，不执行）与 L1 受限 C / Python 转译器 `injex transpile`。
 
-尚未实现：`.ixlib` 库系统、宏导出/跨库共享、空 Vec 的元素类型推断、原生后端异常；L2/L3 转译语法不在范围内。
+尚未实现：`.ixlib` 库系统、宏导出/跨库共享；L2/L3 转译语法不在范围内。`-m macho` 留待后续 macOS 阶段。
 已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
