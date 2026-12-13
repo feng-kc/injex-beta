@@ -188,6 +188,9 @@ jobs:
           Write-Host "exit=$code stderr=$err"
           Write-Host "::notice title=UNC_EXE_INFO::exit=$code stderr=$err stdout=$out"
           if (-not $err.Contains('Uncaught Fatal: uncaught-boom')) { throw 'stderr 与预期不符' }
+          # GitHub 的 pwsh 包装器会在脚本末尾执行 `exit $LASTEXITCODE`；上面故意运行的 EXE
+          # 退出码为 1，若不显式归零，断言全过后 step 仍会被判失败。
+          exit 0
 
   # ---------------------------------------------------------------- macOS（Apple Silicon）：全 workspace + Mach-O 端到端
   macos:
