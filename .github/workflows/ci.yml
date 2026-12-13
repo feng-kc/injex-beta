@@ -293,7 +293,8 @@ jobs:
               h.write(0i64, [1u8, 2u8]);
           }
           EOF
-          if "$CLI" run /tmp/write.ix > /tmp/write.out 2>&1; then
+          # attach 需要 process_read：先授予它，才能走到要验证的 h.write(inject) 权限门。
+          if "$CLI" run /tmp/write.ix --allow process-read > /tmp/write.out 2>&1; then
             echo "预期失败却成功"; cat /tmp/write.out; exit 1
           fi
           grep -q "PermissionDenied" /tmp/write.out
