@@ -389,6 +389,10 @@ jobs:
           while IFS= read -r line; do
             echo "::notice title=PROBE_${{ matrix.arch }}::$line"
           done < /tmp/tfp_probe.log
+          sudo /tmp/tfp_probe | tee /tmp/tfp_probe_sudo.log
+          while IFS= read -r line; do
+            echo "::notice title=PROBE_SUDO_${{ matrix.arch }}::$line"
+          done < /tmp/tfp_probe_sudo.log
 
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
