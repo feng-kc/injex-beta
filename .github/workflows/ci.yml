@@ -296,13 +296,19 @@ jobs:
           grep -q 'process_read' /tmp/sym_denied_interp.out
 
           # 2) 非 root 的 attach 明确报错，不静默成功。
+          # 动态取一个存在的进程 PID：容器/CI 沙箱里 PID 1 可能不可查，
+          # 硬编码 attach(1) 会先抛 ProcessNotFound 而非期望的 requires root。
           cat > /tmp/sym_root_denied.ix <<'EOF'
           fn main() {
-              try {
-                  let h: Handle = host::attach(1i64);
-                  print(h.pid);
-              } catch e: PermissionDenied {
-                  print(e.message);
+              let procs: Vec<Process> = host::list();
+              if procs.len() > 0 {
+                  let p: Process = procs.get(procs.len() - 1);
+                  try {
+                      let h: Handle = host::attach(p.pid);
+                      print(h.pid);
+                  } catch e: PermissionDenied {
+                      print(e.message);
+                  }
               }
           }
           EOF
