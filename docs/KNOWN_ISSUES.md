@@ -166,10 +166,16 @@
     `PID1_NEEDS_ROOT`。
   - 失败证据（修复前的 CI）：<https://github.com/feng-kc/injex-beta/actions/runs/49098073072>
     （`macos` job → `symbiosis` 步骤，`attach(1)` 抛 `ProcessNotFound: 进程 1 不存在`）。
+  - 后续证据：<https://github.com/feng-kc/injex-beta/actions/runs/49102122794>
+    （改用长期存活的子进程后，`attach(child)` 仍在 `bsd_info` 阶段抛 `ProcessNotFound`，
+    确认 `proc_pidinfo` 被整体拦截，而非子进程退出导致）。
 - **当前处理**
   - `macos` job 开头以 `tests/sym_env_probe.ix` 做**有证据的条件跳过**：仅当"进程数 0 且
     PID1_NOTFOUND"同时成立时，跳过"list 枚举成功路径"断言并打 `::warning`；证据写入 CI 日志。
     权限门控 / 空列表行为 / spawn / SIP / sudo Mach 读写链路全部照常执行。
+  - 沙箱中 `attach` 无法到达 `require_root` 分支，非 root 的 `requires root` 断言改用
+    `spawn` 句柄的 `h.read`：macOS 后端先检查 root 再调用 `task_for_pid`，语义等价且不依赖
+    进程枚举。真实 Mac 仍走原 `list→attach` 路径，不跳过任何断言。
   - `macos-intel`（GitHub-hosted，PID 1 为 launchd）不启用探测，始终全量断言。
 - **关闭条件**
   - 若将来改用自托管 Mac mini runner（真实 macOS、非容器、PID 1 为 launchd），

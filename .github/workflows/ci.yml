@@ -325,8 +325,12 @@ jobs:
             echo "沙箱 list 空列表行为断言通过（interp == WASM == 0）。"
           fi
 
-          # 2) 非 root 的 attach 明确报错，不静默成功。（权限语义，任何环境都执行）
-          #    动态取一个存在的进程 PID；沙箱里列表为空时 spawn 一个子进程保证有目标。
+          # 2) 非 root 的宿主内存操作明确报 requires root，不静默成功。（权限语义，任何环境都执行）
+          #    真实 Mac：进程可见，list → attach 命中 root 门控，原样断言。
+          #    沙箱：proc_pidinfo 被整体拦截（PID1 与被 spawn 的子进程均 ProcessNotFound，
+          #    见 run 49101594879 / 49102122794），attach 的 bsd_info 先于 root 检查失败，
+          #    无法到达 requires root。改用 spawn 句柄的 h.read：macOS 后端在 task_for_pid
+          #    之前先 require_root，因此同一权限语义不依赖进程枚举即可断言。
           cat > /tmp/sym_root_denied.ix <<'EOF'
           fn main() {
               let procs: Vec<Process> = host::list();
@@ -344,28 +348,18 @@ jobs:
           unpriv=$("$CLI" run /tmp/sym_root_denied.ix --allow process-read)
           echo "$unpriv"
           if [ "${SANDBOX}" = "1" ]; then
-            # 沙箱里非 root 列表为空，脚本无输出属预期；改用 spawn 句柄验证
-            # 「非 root 不能对已知进程 attach」的权限语义。
-            # 注意：posix_spawn 只传 argv[0]，/bin/sleep 无参数会立刻退出，
-            # attach 时 bsd_info 先失败并抛 ProcessNotFound（见 run 49101594879），
-            # 因此用一个长期存活的脚本作为目标，确保 attach 命中 root 门控。
-            cat > /tmp/injex_sleep_target.sh <<'SLEEP_EOF'
-          #!/bin/sh
-          sleep 30
-          SLEEP_EOF
-            chmod +x /tmp/injex_sleep_target.sh
-            cat > /tmp/sym_root_denied_spawn.ix <<'EOF'
+            cat > /tmp/sym_read_denied.ix <<'EOF'
           fn main() {
-              let h: Handle = host::spawn("/tmp/injex_sleep_target.sh");
+              let h: Handle = host::spawn("/bin/sleep");
               try {
-                  let a: Handle = host::attach(h.pid);
-                  print(a.pid);
+                  let b: Vec<u8> = h.read(1, 1);
+                  print(b.len());
               } catch e: PermissionDenied {
                   print(e.message);
               }
           }
           EOF
-            unpriv=$("$CLI" run /tmp/sym_root_denied_spawn.ix --allow process-read --allow inject)
+            unpriv=$("$CLI" run /tmp/sym_read_denied.ix --allow process-read --allow inject)
             echo "$unpriv"
           fi
           echo "$unpriv" | grep -q 'requires root'

@@ -99,11 +99,16 @@ PID 1 是受限 init、`proc_pidinfo` 无法枚举到普通子进程；此时 `l
 
 | 断言类别 | 真实 Mac（未检出沙箱） | 沙箱（有证据） |
 | --- | --- | --- |
-| 权限拒绝 / `PermissionDenied` 语义 | 全量执行 | 全量执行 |
+| 权限拒绝 / `PermissionDenied` 语义（含 `requires root`） | `list→attach` 路径断言 | 等价断言：`spawn` 后 `h.read`，root 门在 `task_for_pid` 之前 |
 | `host::list` 空列表行为（interp == WASM） | 执行 | 执行（等价断言） |
 | `spawn` / SIP 边界 | 执行 | 执行 |
 | `list 枚举到子进程`的成功路径（`list→attach→stat` 输出 `pid=N`） | 全量执行 | 按证据跳过并打 `::warning` |
 | `sudo` Mach `read/write` 链路（`task_for_pid`/`mach_vm_*`） | 硬断言 `kr=0` | 硬断言 `kr=0`（与进程枚举无关） |
+
+沙箱中 `proc_pidinfo` 被整体拦截：不仅 PID 1，连当前进程 `spawn` 出来的子进程也会在
+`attach` 的 `bsd_info` 阶段抛 `ProcessNotFound`，因此 `attach` 本身无法到达 `require_root`
+分支。此时用 `spawn` 句柄的 `h.read` 断言同一权限语义——macOS 后端在 `task_for_pid`
+之前先检查 root，因此该断言与进程枚举无关，无需跳过。
 
 判据与每次探测结果都会打印进 CI 日志，跳过不是无条件的；`macos-intel`（GitHub-hosted，
 PID 1 为 launchd）不启用此探测，始终全量断言。
