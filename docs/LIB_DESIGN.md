@@ -155,7 +155,22 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
 | F7 | 格式只容纳完整未展开宏定义；`none` 与宏表非空互斥校验，不存在半展开态 |
 | F8 | `macros.bin` 不含任何类型信息；类型由消费者上下文推断（架构约束，测试 `macro_table_stores_raw_tokens_only_no_type_info`） |
 | F9 | `sources.toml` 的 `[files].files` 数组保存库源路径，索引即 `FileId`，供双定位诊断 |
-| F10 | 本节仅提供 `read_library` 供节 4 在消费者 `expand_program` 前装载；`use` 语义本身属节 3/4，未实现 |
+| F10 | 节 3 已在消费者 `expand_program` 前经 `parse_program_with_macros` 注入库宏；`use` 装载语义已实现 |
+
+### 节 3 落地对照（已实现，`use` 装载与库符号表）
+
+实现位于 `crates/injex-codegen/src/library.rs`（装载层）、`crates/injex-parser/src/lib.rs`
+（`scan_use_modules` / `parse_program_with_macros`）、`crates/injex-cli/src/main.rs`（CLI 集成）。
+
+- **搜索优先级**：`--lib-path` > 当前源文件目录 > `~/.injex/cache/<name>-*/`；全局缓存只读，
+  目录缺失/为空静默跳过（写入留节 5）。未找到时错误列出全部实际搜索路径。
+- **版本校验**：`LibraryLoadError::VersionIncompatible` 带库版本与请求版本（`IXLIB_FORMAT_VERSION`）双方版本号。
+- **冲突语义（节 4 链接语义预演，测试钉住）**：本地符号优先、遮蔽库符号不报错；
+  两个库导出同名符号报 `SymbolConflict`。`LibraryRegistry` 提供 `resolve`/`is_local`。
+- **verbose 日志**：装载成功打印 `injex: 已装载库 '<name>'（格式版本 <v>，来源 <path>）` 到 **stderr**
+  （不污染 `injex run` 的 stdout 程序输出）。
+- **架构约束**：库宏以原始 token 流从 `.ixlib` 读出（`read_library`），经 `ExportedMacro -> MacroDef`
+  仅搬运 token 与位置、不注入类型；消费者侧调用点展开，类型由 `let e: Vec<i64>` 上下文推断。
 
 ## 4. 明确不做
 
@@ -172,9 +187,10 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
   消费者 `use` 该库并以限定名 `libname::empty_vec!()` 在 `let e: Vec<i64>` 期望上下文中调用；
   要求展开后元素类型由消费者上下文推断成功、`e.push(42i64)` 成立、解释器与 `-m pkg` 输出一致。
   该断言直接锚定本文档第 2 节的“消费者侧展开”架构约束与 ISSUE-4 的类型推断回归。
-- 当前状态：**不可运行占位**。`.ixlib` 文件格式（节 2）、`use` 装载语义（节 3）、消费者侧宏表注册
-  与展开（节 4）均未实现，`use` 目前被 IR 忽略。夹具已落盘但故意不加入 CI 显式列举清单，
-  不会破坏当前全量测试；待节 3/4 实现后接入 CI 并从占位转为可执行断言。
+- 当前状态：**已解除占位并端到端运行**（库系统节 3）。集成测试
+  `crates/injex-cli/tests/lib_export_smoke.rs` 用节 2 的 `build_library` 工具构造 `mylib.ixlib`
+  （不手改二进制），以真实 CLI 运行该夹具：`injex run tests/lib_macro_export.ix --lib-path <dir> --verbose`，
+  断言 stdout 为 `1\n42`、stderr 含 verbose 日志。`cargo test --workspace` 自动覆盖。
 
 ## 6. 本节状态（节 1：已关闭）
 

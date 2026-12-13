@@ -4,11 +4,15 @@
 //! （基于 libc `printf`），因此产物只需标准 C 运行库即可链接。
 
 mod ixlib;
+mod library;
 mod pkg;
 #[cfg(target_os = "windows")]
 mod stubs;
 mod wasm;
 
+pub use library::{
+    load_library, is_cache_layout, LibraryLoadError, LibraryRegistry, LoadedLibrary, LoadOptions,
+};
 pub use ixlib::{
     build_library, macro_table_hash, make_library_manifest_full, read_library, write_library,
     ExportedMacro, ExportedRule, LibraryInput, LibraryPackage, MacroModel, SrcPos, IXLIB_FORMAT_VERSION,

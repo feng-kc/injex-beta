@@ -4,13 +4,17 @@
 //! `build` 子命令走 IxIR → LLVM → 目标文件 → 可执行文件流程。
 
 use clap::{Parser, Subcommand, ValueEnum};
-use injex_codegen::{self as codegen, CodegenError, CodegenTarget};
+use injex_codegen::{
+    self as codegen, CodegenError, CodegenTarget, ExportedMacro, LibraryRegistry, LoadOptions,
+};
 use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
 use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
 use injex_transpile::{Language as TranspileLanguage, TranspileError};
-use injex_parser::{append_macro_trace, ParseError, Parser as IxParser};
+use injex_parser::{
+    append_macro_trace, scan_use_modules, MacroDef, MacroRule, ParseError, Parser as IxParser,
+};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,6 +24,14 @@ use std::str::FromStr;
 #[derive(Debug, Parser)]
 #[command(name = "injex", version, about, long_about = None)]
 struct Cli {
+    /// `.ixlib` 搜索路径，可多次指定；优先级高于当前目录与全局缓存
+    #[arg(long = "lib-path", global = true, value_name = "DIR")]
+    lib_paths: Vec<PathBuf>,
+
+    /// 装载库时打印详细日志（库名 + 版本 + 来源路径）
+    #[arg(long, short = 'v', global = true)]
+    verbose: bool,
+
     /// 要执行的子命令
     #[command(subcommand)]
     command: Command,
@@ -264,13 +276,89 @@ impl AppError {
     }
 }
 
-/// 读取源文件并降级为 IxIR。
-fn lower_file(file: &Path) -> Result<ir::Module, AppError> {
-    ensure_file_exists(file)?;
+/// 装载选项：CLI 层把 `--lib-path` 与当前源文件目录组合成搜索路径。
+fn load_options(lib_paths: &[PathBuf], file: &Path) -> LoadOptions {
+    let mut paths: Vec<PathBuf> = lib_paths.to_vec();
+    if let Some(dir) = file.parent() {
+        let dir = if dir.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            dir.to_path_buf()
+        };
+        if !paths.contains(&dir) {
+            paths.push(dir);
+        }
+    }
+    LoadOptions {
+        lib_paths: paths,
+        verbose: false,
+        current_dir: None,
+        cache_dir: None,
+    }
+}
+
+/// 把库导出的宏（`ExportedMacro`）转换为 parser 的宏定义（`MacroDef`）。
+///
+/// 只搬运原始 token 流与位置（line/column），不注入任何类型信息（ISSUE-4）；
+/// `SrcPos.file_id` 在节 4 实现“回库源码”双定位时才使用，本阶段丢弃。
+fn exported_macro_to_def(m: &ExportedMacro) -> MacroDef {
+    MacroDef {
+        name: m.name.clone(),
+        pos: injex_lexer::Position::new(m.pos.line, m.pos.column),
+        rules: m
+            .rules
+            .iter()
+            .map(|r| MacroRule {
+                pattern: r.pattern.clone(),
+                template: r.template.clone(),
+                pos: injex_lexer::Position::new(r.pos.line, r.pos.column),
+            })
+            .collect(),
+    }
+}
+
+/// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
+fn parse_source_with_libs(
+    file: &Path,
+    lib_paths: &[PathBuf],
+    verbose: bool,
+) -> Result<injex_parser::Program, AppError> {
     let source = std::fs::read_to_string(file)
         .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
-    let tokens = Lexer::new(&source).tokenize().map_err(|e| AppError::from(e).with_file(file))?;
-    let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| AppError::from(e).with_file(file))?;
+
+    // 关键顺序：先扫描 use 并装载库宏，再 parse（parse 内含宏展开）。
+    let mut options = load_options(lib_paths, file);
+    options.verbose = verbose;
+    let mut registry = LibraryRegistry::new(Vec::<String>::new());
+    for name in scan_use_modules(&tokens) {
+        let lib = codegen::load_library(&name, &options)
+            .map_err(|e| AppError::Plain(format!("{}", e)))?;
+        if verbose {
+            // 日志走 stderr，避免污染 `injex run` 的程序输出（stdout 供管道使用）。
+            eprintln!("injex: {}", lib.describe());
+        }
+        registry
+            .add(lib)
+            .map_err(|e| AppError::Plain(format!("{}", e)))?;
+    }
+    let macro_defs: Vec<MacroDef> = registry
+        .exported_macros()
+        .iter()
+        .map(exported_macro_to_def)
+        .collect();
+
+    IxParser::new(tokens)
+        .parse_program_with_macros(&macro_defs)
+        .map_err(|e| AppError::from(e).with_file(file))
+}
+
+/// 读取源文件并降级为 IxIR。
+fn lower_file(file: &Path, lib_paths: &[PathBuf], verbose: bool) -> Result<ir::Module, AppError> {
+    ensure_file_exists(file)?;
+    let program = parse_source_with_libs(file, lib_paths, verbose)?;
     ir::lower_program(&program).map_err(|e: LowerError| AppError::Located {
         file: file.to_path_buf(),
         pos: e.pos,
@@ -280,16 +368,9 @@ fn lower_file(file: &Path) -> Result<ir::Module, AppError> {
 }
 
 /// 仅做词法、语法与静态语义检查，不执行程序、不生成任何产物。
-fn check_file(file: &Path) -> Result<(), AppError> {
+fn check_file(file: &Path, lib_paths: &[PathBuf], verbose: bool) -> Result<(), AppError> {
     ensure_file_exists(file)?;
-    let source = std::fs::read_to_string(file)
-        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
-    let tokens = Lexer::new(&source)
-        .tokenize()
-        .map_err(|e| AppError::from(e).with_file(file))?;
-    let _program = IxParser::new(tokens)
-        .parse_program()
-        .map_err(|e| AppError::from(e).with_file(file))?;
+    let _program = parse_source_with_libs(file, lib_paths, verbose)?;
     println!("injex: check 通过 {}", file.display());
     Ok(())
 }
@@ -355,12 +436,14 @@ fn transpile_source(
 }
 
 /// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
-fn run_file(file: &Path, permissions: PermissionSet) -> Result<Vec<String>, AppError> {
+fn run_file(
+    file: &Path,
+    permissions: PermissionSet,
+    lib_paths: &[PathBuf],
+    verbose: bool,
+) -> Result<Vec<String>, AppError> {
     ensure_file_exists(file)?;
-    let source = std::fs::read_to_string(file)
-        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
-    let tokens = Lexer::new(&source).tokenize().map_err(|e| AppError::from(e).with_file(file))?;
-    let program = IxParser::new(tokens).parse_program().map_err(|e| AppError::from(e).with_file(file))?;
+    let program = parse_source_with_libs(file, lib_paths, verbose)?;
     let mut interpreter = Interpreter::with_permissions(&program, permissions)
         .map_err(|e| AppError::from(e).with_file(file))?;
     interpreter.run().map_err(|e| {
@@ -387,8 +470,10 @@ fn build_file(
     output: Option<PathBuf>,
     permissions: PermissionSet,
     target_os: TargetOs,
+    lib_paths: &[PathBuf],
+    verbose: bool,
 ) -> Result<(), AppError> {
-    let module = lower_file(file)?;
+    let module = lower_file(file, lib_paths, verbose)?;
 
     if mode == BuildMode::Pkg {
         let out = output.unwrap_or_else(|| {
@@ -436,14 +521,22 @@ fn build_file(
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let lib_paths = cli.lib_paths;
+    let verbose = cli.verbose;
 
     let result: Result<(), AppError> = match cli.command {
-        Command::Build { file, mode, output, allow, target_os } => {
-            build_file(&file, mode, output, permissions_from(&allow), target_os.to_target_os())
-        }
-        Command::Check { file } => check_file(&file),
+        Command::Build { file, mode, output, allow, target_os } => build_file(
+            &file,
+            mode,
+            output,
+            permissions_from(&allow),
+            target_os.to_target_os(),
+            &lib_paths,
+            verbose,
+        ),
+        Command::Check { file } => check_file(&file, &lib_paths, verbose),
         Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
-        Command::Run { file, allow } => match run_file(&file, permissions_from(&allow)) {
+        Command::Run { file, allow } => match run_file(&file, permissions_from(&allow), &lib_paths, verbose) {
             Ok(lines) => {
                 for line in lines {
                     println!("{}", line);

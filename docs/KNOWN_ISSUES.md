@@ -152,8 +152,12 @@
   - 验收锚点 `tests/lib_macro_export.ix` 已落盘为不可运行占位，节 3/4 实施后接入 CI。
   - **节 2（`.ixlib` 文件格式）已实现**：`injex-codegen::ixlib` 提供 ZIP 容器（manifest + 原始 token 流
     `macros.bin` + `FileId` 映射 `sources.toml`），限定名、hash、消费者侧展开约束均已落地，格式见
-    `INJX_FORMAT.md`。格式层不装载 `use`、不预展开宏。
-  - 本节（决策）已关闭；`use` 装载（节 3）、消费者侧宏展开（节 4）、缓存（节 5）仍未实现。
+    `INJX_FORMAT.md`。
+  - **节 3（`use` 装载与库符号表）已实现**：`injex-codegen::library` 提供搜索（--lib-path > 当前目录 >
+    只读全局缓存）、版本不兼容双方版本号报错、符号冲突检测；parser 新增 `parse_program_with_macros`
+    在调用点展开前注入库宏；CLI 加 `--lib-path`/`--verbose`。测试夹具 `tests/lib_macro_export.ix`
+    已解除占位，端到端输出 `1\n42`。
+  - 本节（决策）已关闭；IR 跨库符号链接（节 4 剩余）、全局缓存写入与失效（节 5）仍未实现。
 
 ## ISSUE-7：CI macOS 沙箱 runner 进程不可见（环境限制，非缺陷，开放）
 

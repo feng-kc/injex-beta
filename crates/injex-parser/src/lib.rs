@@ -392,18 +392,29 @@ impl Parser {
 
     /// 解析整个程序，并在返回前做 struct 静态校验。
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
+        self.parse_program_with_macros(&[])
+    }
+
+    /// 解析整个程序，并在宏展开前注入库导出的宏（库系统节 3/4）。
+    ///
+    /// `external_macros` 为已装载 `.ixlib` 的导出宏（限定名 `库名::宏名`）。
+    /// 同名本地宏优先并覆盖库宏、不报错；本地宏之间的重复定义仍拒绝。
+    pub fn parse_program_with_macros(
+        &mut self,
+        external_macros: &[MacroDef],
+    ) -> Result<Program, ParseError> {
         macros::reset_traces();
         let mut parsed = Vec::new();
         while !self.check(&TokenKind::Eof) {
             parsed.push(self.parse_item()?);
         }
 
-        // 宏定义只参与展开，不进入最终 AST；同名宏重复定义直接拒绝。
-        let mut defs: HashMap<String, MacroDef> = HashMap::new();
+        // 本地宏先收集并检查重复（同名本地宏重复定义直接拒绝）。
+        let mut local_defs: HashMap<String, MacroDef> = HashMap::new();
         let mut items = Vec::new();
         for item in parsed {
             if let Item::Macro(def) = item {
-                if defs.insert(def.name.clone(), def.clone()).is_some() {
+                if local_defs.insert(def.name.clone(), def.clone()).is_some() {
                     return Err(ParseError {
                         pos: def.pos,
                         message: format!("宏 '{}' 重复定义", def.name),
@@ -414,12 +425,22 @@ impl Parser {
             }
         }
 
+        // 先注入库宏（限定名），再用本地宏覆盖——本地优先，不报错。
+        let mut defs: HashMap<String, MacroDef> = HashMap::new();
+        for m in external_macros {
+            defs.insert(m.name.clone(), m.clone());
+        }
+        for (name, def) in local_defs {
+            defs.insert(name, def);
+        }
+
         // 注入标准环境预置类型（用户无需自行定义；不透明 Handle 禁止字面量构造）。
         let mut all = prelude_structs();
         all.extend(items);
         let mut program = Program { items: all };
 
         // 展开位于 AST 生成之后、继承/校验/归一化之前；展开后的错误附宏调用链。
+        // 关键（ISSUE-4）：展开发生在消费者侧、调用点，产物类型由消费者上下文推断。
         macros::expand_program(&mut program, &defs)?;
         let validated = (|| -> Result<(), ParseError> {
             prepare_inheritance(&mut program.items)?;
@@ -1460,6 +1481,33 @@ struct MethodInfo {
     ret: Option<Type>,
     mangled: String,
     pos: Position,
+}
+
+/// 从 token 流扫描顶层 `use <ident>;` 声明的模块名（库系统节 3）。
+///
+/// 与 [`Parser::parse_program`] 分离：库装载必须在 parse（含宏展开）之前完成，
+/// 否则库宏还未注册就会被当成未定义宏。只识别顶层（`{}` 深度为 0）的 use，
+/// 顺序保持源码出现顺序，重复模块名去重。
+pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match &tokens[i].kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => depth = depth.saturating_sub(1),
+            TokenKind::Use if depth == 0 => {
+                if let Some(TokenKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
+                    if !out.contains(name) {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// 生成方法的唯一内部名（避免与用户函数冲突）。

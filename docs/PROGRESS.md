@@ -14,6 +14,25 @@
 - **下一步**：逐个出 Prompt 实施库系统节 2（`.ixlib` 格式）→ 节 3/4（use 装载、宏表注册与展开）→ 节 5（缓存）。
   每节独立 commit `v0.5-lib: sN ...`，全量测试 + clippy 全绿后再 push。
 
+## 库系统节 3 状态小结（截至 2026-12-13）
+
+- **范围**：`use` 装载与库符号表（方案 c）；不实现 IR 跨库符号链接（节 4 剩余）与缓存写入（节 5）。
+- **实现**：
+  - `injex-codegen/src/library.rs`：`load_library` / `LibraryRegistry` / `LibraryLoadError` /
+    `LoadOptions`。搜索优先级 `--lib-path` > 当前源文件目录 > `~/.injex/cache/<name>-*/`；
+    全局缓存只读、缺失/为空静默跳过；未找到错误列出全部搜索路径。
+  - 版本不兼容错误带双方版本号（库版本 vs `IXLIB_FORMAT_VERSION`）；符号冲突：本地优先遮蔽库符号
+    不报错、两库同名导出报 `SymbolConflict`（节 4 链接语义预演，单测钉住）。
+  - `injex-parser`：`scan_use_modules`（parse 前扫顶层 use）+ `parse_program_with_macros`
+    （库宏以限定名注入 defs、本地宏覆盖），保证展开在消费者侧调用点、类型由上下文推断。
+  - `injex-cli`：全局 `--lib-path`（多次）/ `-v,--verbose`；verbose 日志打印到 **stderr**
+    （库名 + 版本 + 来源路径），不污染 `run` 的 stdout。
+- **验收夹具**：`tests/lib_macro_export.ix` 解除占位；`crates/injex-cli/tests/lib_export_smoke.rs`
+  用节 2 的 `build_library` 构造 `mylib.ixlib`（不手改二进制），真实 CLI 端到端断言 stdout `1\n42`
+  + stderr verbose 日志。`cargo test --workspace` 自动覆盖。
+- **文档**：`LIB_DESIGN.md` 追加节 3 落地对照；`KNOWN_ISSUES.md` ISSUE-6 同步。
+- **下一步**：节 4（IR 跨库符号链接与“调用点 + 库内规则位置”双定位）→ 节 5（全局缓存写入与失效）。
+
 ## 库系统节 2 状态小结（截至 2026-12-13）
 
 - **范围**：仅 `.ixlib` 文件格式（物理容器与序列化），不装载 `use`、不预展开宏、不实现链接与缓存。
@@ -333,8 +352,8 @@
 
 - [x] 节 1：ISSUE-6 宏导出决策（方案 a，消费者侧展开）——已确认并关闭，见顶部状态小结与 `LIB_DESIGN.md`
 - [ ] `injex build --lib` / `injex new --lib`：产出 `.ixlib` 库包
-- [ ] `use stringx;` 等语句的真实导入语义（当前仅解析）
-- [ ] 全局缓存 `~/.injex/cache/<name>-<version>/`
+- [x] 节 3：`use` 真实装载语义（`--lib-path` > 当前目录 > 只读全局缓存）+ 库宏注入 + 端到端夹具解除占位
+- [ ] 全局缓存 `~/.injex/cache/<name>-<version>/` 的写入与失效（节 5；本节仅只读）
 - [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验
 - [ ] Injex ABI 校验 + 权限联合校验（库 manifest `[exports]` 签名）
 - [x] 节 2：`.ixlib` 格式层（`injex-codegen::ixlib`）与 `docs/INJX_FORMAT.md` Foreign libraries 章节——已实现；`build --lib` CLI 待节 3/4
