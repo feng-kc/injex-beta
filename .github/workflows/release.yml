@@ -187,7 +187,8 @@ jobs:
 
   macos-x86_64:
     name: macOS x86_64 (Intel)
-    runs-on: macos-13
+    # macos-13 已退役（2025-12-04）；x86_64 使用 macos-15-intel。
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 

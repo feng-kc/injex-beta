@@ -278,7 +278,8 @@ jobs:
 
   # ---------------------------------------------------------------- macOS（Intel）：x86_64 对称验证
   macos-intel:
-    runs-on: macos-13
+    # macos-13 镜像已于 2025-12-04 退役；x86_64 继任标签为 macos-15-intel。
+    runs-on: macos-15-intel
     needs: build
     steps:
       - uses: actions/checkout@v4

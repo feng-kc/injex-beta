@@ -9,7 +9,8 @@
 - **代码**：`CodegenTarget::MachO` / `BuildMode::MachO`；triple 与 CPU 由 `std::env::consts::ARCH`
   决定；`build.rs` 在 macOS 链接 `libLLVM.dylib`；新增内置异常 `UnsupportedPlatform`（追加在 prelude
   末尾，runtime ID 9，既有异常 ID 不变），macOS 未实现 API 不再静默返回空值。
-- **CI / 发布**：`ci.yml` 新增 `macos`（ARM64）与 `macos-intel`（x86_64）job；`release.yml` 保留 linux，
+- **CI / 发布**：`ci.yml` 新增 `macos`（ARM64）与 `macos-intel`（x86_64，用 `macos-15-intel`；原 `macos-13`
+  已于 2025-12-04 退役）job；`release.yml` 保留 linux，
   补 windows 与两个 macOS 平台附件。
 - **本地验证**：`cargo check --workspace` / `cargo clippy --workspace -- -D warnings` / YAML 解析 /
   `git diff --check` 通过；`UnsupportedPlatform` 的 IR ID 与 runtime ID 一致（解释器与 WASM 均输出

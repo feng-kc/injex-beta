@@ -1,7 +1,8 @@
 # macOS 本地构建与验证
 
 macOS 与 Linux / Windows 同为受支持平台。CI 在 `macos-latest`（Apple Silicon，ARM64）与
-`macos-13`（Intel，x86_64）上验证全 workspace 构建、测试、clippy、Mach-O 产物与三后端异常一致性。
+`macos-15-intel`（Intel，x86_64）上验证全 workspace 构建、测试、clippy、Mach-O 产物与三后端异常一致性。
+（`macos-13` 镜像已于 2025-12-04 退役，故使用其 x86_64 继任标签。）
 
 ## 前置条件
 

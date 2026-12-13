@@ -34,7 +34,7 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 | `inject::library` | ✅ | ❌ 未实现 | ❌ SIP 限制，无计划支持 |
 
 macOS 上原生后端需要 `brew install llvm@19`（CLI 动态链接 libLLVM）；本地步骤见
-[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 `macos-latest`（ARM64）与 `macos-13`（x86_64）
+[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 `macos-latest`（ARM64）与 `macos-15-intel`（x86_64）
 上验证全 workspace 编译、测试、clippy、Mach-O 产物与三后端异常一致性。
 
 ## 快速开始
