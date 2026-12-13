@@ -16,10 +16,15 @@
   - `symbiosis` 验收 5 失败：脚本在 `host::attach`（需 `process_read`）就被拒绝，到不了要验证的
     `h.write`（inject）权限门；为该步 CLI 增加 `--allow process-read`。
   - 三个 bug 均只在 Linux 触发，借助 Linux 实机（Debian 12 + LLVM 19）复现确认后修复。
-- **已知缺陷**：见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)（原生后端不支持 struct/Vec、WASM `Vec.push`
-  不扩容、`print(i64)` 截断低 32 位），目标 v0.4 修复。
+- **已知缺陷**：见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。ISSUE-2（`Vec.push` 扩容）与 ISSUE-3
+  （`print(i64)` 截断）已在 v0.4 修复；ISSUE-1（原生后端 struct/Vec）、ISSUE-4（空 Vec 的 i64 推断）仍开放。
+- **v0.4 修复进度**（按用户指定优先级）：
+  - [x] `print(i64)` 不截断：`ix_print_i64` 三后端支持（IR/LLVM printf %lld/WASM 逐位），回归 `tests/print_i64.ix`。
+  - [x] WASM `Vec.push` 扩容：倍增分配 + `memory.copy` + 更新描述符，回归 `tests/vec_grow.ix`（双路径一致）。
+  - [ ] 原生后端 struct/Vec：v0.4 头号目标，尚未开始；`-m elf/exe` 遇 struct/Vec 已明确提示"请使用 -m pkg"（保持）。
+  - [ ] 空 Vec `[]` 的 i64 类型推断（本轮发现的附带缺陷，ISSUE-4）。
 - **文档**：设计与架构见 [`OVERVIEW.md`](OVERVIEW.md)；语法见 [`LANGUAGE.md`](LANGUAGE.md)；
-  包格式见 [`INJX_FORMAT.md`](INJX_FORMAT.md)。
+  包格式见 [`INJX_FORMAT.md`](INJX_FORMAT.md)；已知缺陷见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
 - **下一阶段**：`.ixlib` 库系统（`injex build --lib` / `use` 真实导入 / 全局缓存 / 严格 `[exports]`
   签名校验 / 权限联合校验），尚未开始。
 

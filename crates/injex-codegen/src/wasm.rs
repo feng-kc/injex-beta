@@ -52,7 +52,8 @@ const STR_BASE: i32 = 0;
 const STR_SLOT: i32 = 128;
 const STR_LEN_OFFSET: i32 = 124;
 const NUM_BUF: i32 = 16384;
-const NUM_BUF_END: i32 = NUM_BUF + 16;
+// i64 最多 19 位十进制数字 + 1 个符号位 = 20 字节，留 24 字节余量。
+const NUM_BUF_END: i32 = NUM_BUF + 24;
 const IOV_BASE: i32 = 24576;
 const NWRITTEN: i32 = 32768;
 /// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
@@ -202,6 +203,8 @@ struct LocalMap {
     next: u32,
     // print 辅助用的临时 local
     tmp_val: u32,
+    /// i64 打印用的临时 local（I64 类型，tmp_val 是 I32 存不下）。
+    tmp_val_i64: u32,
     tmp_pos: u32,
     tmp_start: u32,
     tmp_neg: u32,
@@ -213,6 +216,11 @@ struct LocalMap {
     tmp_alloc: u32,
     /// Vec 操作临时（元素指针 / 下标）。
     tmp_vec: u32,
+    /// Vec 扩容临时：cap / 新 cap / 新数据指针 / 旧数据指针。
+    tmp_cap: u32,
+    tmp_newcap: u32,
+    tmp_newptr: u32,
+    tmp_oldptr: u32,
 }
 
 impl LocalMap {
@@ -220,6 +228,8 @@ impl LocalMap {
         let mut decls = Vec::new();
         let mut next = param_count as u32;
         let tmp_val = next;
+        next += 1;
+        let tmp_val_i64 = next;
         next += 1;
         let tmp_pos = next;
         next += 1;
@@ -237,12 +247,24 @@ impl LocalMap {
         next += 1;
         let tmp_vec = next;
         next += 1;
-        decls.push((9, ValType::I32));
+        let tmp_cap = next;
+        next += 1;
+        let tmp_newcap = next;
+        next += 1;
+        let tmp_newptr = next;
+        next += 1;
+        let tmp_oldptr = next;
+        next += 1;
+        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32。
+        decls.push((1, ValType::I32));
+        decls.push((1, ValType::I64));
+        decls.push((12, ValType::I32));
         Self {
             regs: HashMap::new(),
             decls,
             next,
             tmp_val,
+            tmp_val_i64,
             tmp_pos,
             tmp_start,
             tmp_neg,
@@ -251,6 +273,10 @@ impl LocalMap {
             tmp_struct,
             tmp_alloc,
             tmp_vec,
+            tmp_cap,
+            tmp_newcap,
+            tmp_newptr,
+            tmp_oldptr,
         }
     }
 
@@ -471,6 +497,35 @@ fn emit_vec_alloc(size: i32, locals: &LocalMap, sink: &mut InstructionSink<'_>) 
     sink.i32_const(size);
     sink.i32_add();
     sink.i32_store(memarg(2, 0));
+    sink.local_get(locals.tmp_alloc);
+}
+
+/// Vec 堆分配（动态大小）：从栈顶取 size 字节，从 VEC_SP 分配，结果指针留在栈顶。
+/// 供 VecPush 扩容使用（大小在运行时已知，非编译期常量）。
+fn emit_vec_alloc_dynamic(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
+    // size 在栈顶 -> tmp_newcap 之后用 tmp_vec 暂存分配大小（此处复用 tmp_alloc 前的栈值）。
+    // 先把 size 从栈移到 tmp_len 之外的独立位置：用 tmp_newptr 承载输入 size（随后会被结果覆盖）。
+    sink.local_set(locals.tmp_base);
+    // old_sp = load(VEC_SP_ADDR)
+    sink.i32_const(VEC_SP_ADDR);
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_alloc);
+    // if old_sp + size > VEC_END -> unreachable
+    sink.local_get(locals.tmp_alloc);
+    sink.local_get(locals.tmp_base);
+    sink.i32_add();
+    sink.i32_const(VEC_END);
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    sink.unreachable();
+    sink.end();
+    // SP = old_sp + size
+    sink.i32_const(VEC_SP_ADDR);
+    sink.local_get(locals.tmp_alloc);
+    sink.local_get(locals.tmp_base);
+    sink.i32_add();
+    sink.i32_store(memarg(2, 0));
+    // 结果 = old_sp
     sink.local_get(locals.tmp_alloc);
 }
 
@@ -726,29 +781,97 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::VecPush { base, item, elem_ty } => {
-            // 仅支持 cap 足够时原地 push；扩容需要更新描述符 ptr（此处 cap 由 VecNew 固定为初始长度，
-            // 故 push 前需预留容量：vecx 阶段再完善）。当前实现：写入 len 位置并自增（要求 len < cap）。
+            // 引用语义的 push：len < cap 时原地写；否则按倍增策略扩容
+            // （新分配 + 拷贝旧元素 + 更新描述符 ptr/cap），再写入。
             let esz = elem_size(elem_ty);
             lower_operand(base, locals, sink)?;
             sink.local_set(locals.tmp_struct); // descriptor
-            // ptr = load(descriptor+0); addr = ptr + len*esz
-            sink.local_get(locals.tmp_struct);
-            sink.i32_load(memarg(2, 0));
+
+            // len = load(desc+4), cap = load(desc+8)
             sink.local_get(locals.tmp_struct);
             sink.i32_load(memarg(2, 4));
-            sink.i32_const(esz);
-            sink.i32_mul();
-            sink.i32_add();
+            sink.local_set(locals.tmp_len);
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 8));
+            sink.local_set(locals.tmp_cap);
+
+            // if len < cap -> 跳过扩容
+            sink.local_get(locals.tmp_len);
+            sink.local_get(locals.tmp_cap);
+            sink.i32_lt_u();
+            sink.if_(BlockType::Empty);
+            sink.else_();
+            {
+                // new_cap = cap == 0 ? 4 : cap * 2
+                sink.local_get(locals.tmp_cap);
+                sink.i32_eqz();
+                sink.if_(BlockType::Empty);
+                sink.i32_const(4);
+                sink.local_set(locals.tmp_newcap);
+                sink.else_();
+                sink.local_get(locals.tmp_cap);
+                sink.i32_const(2);
+                sink.i32_mul();
+                sink.local_set(locals.tmp_newcap);
+                sink.end();
+
+                // new_ptr = vec_alloc(new_cap * esz)  （结果在栈顶）
+                sink.local_get(locals.tmp_newcap);
+                sink.i32_const(esz);
+                sink.i32_mul();
+                emit_vec_alloc_dynamic(locals, sink);
+                sink.local_set(locals.tmp_newptr);
+
+                // old_ptr = load(desc+0)
+                sink.local_get(locals.tmp_struct);
+                sink.i32_load(memarg(2, 0));
+                sink.local_set(locals.tmp_oldptr);
+
+                // memory.copy(dst=new_ptr, src=old_ptr, len=len*esz)
+                sink.local_get(locals.tmp_newptr);
+                sink.local_get(locals.tmp_oldptr);
+                sink.local_get(locals.tmp_len);
+                sink.i32_const(esz);
+                sink.i32_mul();
+                sink.memory_copy(0, 0);
+
+                // desc.ptr = new_ptr; desc.cap = new_cap
+                sink.local_get(locals.tmp_struct);
+                sink.local_get(locals.tmp_newptr);
+                sink.i32_store(memarg(2, 0));
+                sink.local_get(locals.tmp_struct);
+                sink.local_get(locals.tmp_newcap);
+                sink.i32_store(memarg(2, 8));
+            }
+            sink.end();
+
+            // addr = load(desc+0) + len*esz；写入 item（item  operand 先算好存 tmp_vec 避免与分配器冲突）。
             lower_operand(item, locals, sink)?;
             if esz == 8 {
+                // i64 值需要临时 i64 local，用 tmp_val_i64 承接。
+                sink.local_set(locals.tmp_val_i64);
+                sink.local_get(locals.tmp_struct);
+                sink.i32_load(memarg(2, 0));
+                sink.local_get(locals.tmp_len);
+                sink.i32_const(esz);
+                sink.i32_mul();
+                sink.i32_add();
+                sink.local_get(locals.tmp_val_i64);
                 sink.i64_store(memarg(3, 0));
             } else {
+                sink.local_set(locals.tmp_vec);
+                sink.local_get(locals.tmp_struct);
+                sink.i32_load(memarg(2, 0));
+                sink.local_get(locals.tmp_len);
+                sink.i32_const(esz);
+                sink.i32_mul();
+                sink.i32_add();
+                sink.local_get(locals.tmp_vec);
                 sink.i32_store(memarg(2, 0));
             }
-            // len += 1
+            // desc.len = len + 1
             sink.local_get(locals.tmp_struct);
-            sink.local_get(locals.tmp_struct);
-            sink.i32_load(memarg(2, 4));
+            sink.local_get(locals.tmp_len);
             sink.i32_const(1);
             sink.i32_add();
             sink.i32_store(memarg(2, 4));
@@ -962,6 +1085,91 @@ fn print_i32(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
     do_write(sink, locals);
 }
 
+/// 栈顶为待打印的 i64：写入 NUM_BUF 区间并输出（完整 64 位，含 i64::MIN）。
+fn print_i64(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
+    sink.local_set(locals.tmp_val_i64);
+
+    // tmp_neg = (val < 0)，有符号比较。
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(0);
+    sink.i64_lt_s();
+    sink.local_set(locals.tmp_neg);
+
+    // 负数取无符号绝对值：0u64 - val（位模式正确，含 i64::MIN）。
+    sink.local_get(locals.tmp_neg);
+    sink.if_(BlockType::Empty);
+    sink.i64_const(0);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_sub();
+    sink.local_set(locals.tmp_val_i64);
+    sink.end();
+
+    // 从 NUM_BUF_END 向低地址写数字，无需反转。
+    sink.i32_const(NUM_BUF_END);
+    sink.local_set(locals.tmp_pos);
+
+    // 特判 0
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_eqz();
+    sink.if_(BlockType::Empty);
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(1);
+    sink.i32_sub();
+    sink.local_set(locals.tmp_pos);
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(48); // '0'
+    sink.i32_store8(memarg(0, 0));
+    sink.else_();
+    sink.block(BlockType::Empty);
+    sink.loop_(BlockType::Empty);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_eqz();
+    sink.br_if(1);
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(1);
+    sink.i32_sub();
+    sink.local_set(locals.tmp_pos);
+    sink.local_get(locals.tmp_pos);
+    // 取余：val % 10（无符号），转 i32 后加 '0'。
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(10);
+    sink.i64_rem_u();
+    sink.i32_wrap_i64();
+    sink.i32_const(48);
+    sink.i32_add();
+    sink.i32_store8(memarg(0, 0));
+    // 整除：val /= 10（无符号）。
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(10);
+    sink.i64_div_u();
+    sink.local_set(locals.tmp_val_i64);
+    sink.br(0);
+    sink.end(); // loop
+    sink.end(); // block
+    sink.end(); // if
+
+    // tmp_start = tmp_pos；负数在数字前写 '-'
+    sink.local_get(locals.tmp_pos);
+    sink.local_set(locals.tmp_start);
+    sink.local_get(locals.tmp_neg);
+    sink.if_(BlockType::Empty);
+    sink.local_get(locals.tmp_start);
+    sink.i32_const(1);
+    sink.i32_sub();
+    sink.local_set(locals.tmp_start);
+    sink.local_get(locals.tmp_start);
+    sink.i32_const(45); // '-'
+    sink.i32_store8(memarg(0, 0));
+    sink.end();
+
+    // 输出：base = tmp_start, len = NUM_BUF_END - tmp_start
+    sink.local_get(locals.tmp_start);
+    sink.i32_const(NUM_BUF_END);
+    sink.local_get(locals.tmp_start);
+    sink.i32_sub();
+    do_write(sink, locals);
+}
+
 fn encode_print(
     callee: &str,
     args: &[Operand],
@@ -989,6 +1197,12 @@ fn encode_print(
             if let Some(a) = args.first() {
                 lower_operand(a, locals, sink)?;
                 print_i32(sink, locals);
+            }
+        }
+        "ix_print_i64" => {
+            if let Some(a) = args.first() {
+                lower_operand(a, locals, sink)?;
+                print_i64(sink, locals);
             }
         }
         "ix_print_bool" => {

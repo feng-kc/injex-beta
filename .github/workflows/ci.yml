@@ -125,6 +125,34 @@ jobs:
           echo "$wasm"
           test "$wasm" = "$expected"
 
+      - name: print(i64) 不截断（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'4294967297\n9223372036854775807\n4294967296\n2147483648\n0'
+          interp=$("$CLI" run tests/print_i64.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/print_i64.ix -m pkg -o /tmp/print_i64.injx
+          wasm=$("$RT" /tmp/print_i64.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
+      - name: Vec.push 扩容（解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'5\n1\n2\n3\n4\n5\n30\n3\n10\n20\n30'
+          interp=$("$CLI" run tests/vec_grow.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/vec_grow.ix -m pkg -o /tmp/vec_grow.injx
+          wasm=$("$RT" /tmp/vec_grow.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
       - name: 不透明 Handle 字面量编译期拒绝
         run: |
           set -euo pipefail

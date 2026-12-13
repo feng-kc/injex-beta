@@ -1,0 +1,25 @@
+// 回归：WASM Vec.push 扩容（ISSUE-2）。
+// 初始 cap 较小，push 超过容量多次；验证 len 与所有元素值（含 i64 元素）。
+fn main() {
+    let v: Vec<i32> = [1, 2];   // cap = 2
+    v.push(3);
+    v.push(4);
+    v.push(5);                   // len=5 > cap=2，触发两次扩容
+    print(v.len());
+    print(v.get(0));
+    print(v.get(1));
+    print(v.get(2));
+    print(v.get(3));
+    print(v.get(4));
+    v.set(2, 30);
+    print(v.get(2));
+
+    // i64 元素 Vec（cap=1），push 触发扩容，验证 8 字节元素拷贝。
+    let e: Vec<i64> = [10i64];
+    e.push(20i64);
+    e.push(30i64);
+    print(e.len());
+    print(e.get(0));
+    print(e.get(1));
+    print(e.get(2));
+}

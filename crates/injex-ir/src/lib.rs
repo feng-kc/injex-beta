@@ -1159,21 +1159,13 @@ impl<'a> FnLowerer<'a> {
                     val,
                 });
                 Operand::Var(id)
-            } else if self.operand_type(&val) == IrType::I64 {
-                // v0.3 限制：i64 打印截断到低 32 位（pid 等场景足够）。
-                let id = self.next_id();
-                self.types.insert(id, IrType::I32);
-                self.emit(Instr::Cast {
-                    id,
-                    op: CastOp::I64ToI32,
-                    val,
-                });
-                Operand::Var(id)
             } else {
+                // i64 直接走 ix_print_i64，不再截断到低 32 位。
                 val
             };
             let callee = match self.operand_type(&val) {
                 IrType::I32 => "ix_print_i32",
+                IrType::I64 => "ix_print_i64",
                 IrType::Bool => "ix_print_bool",
                 IrType::Str => "ix_print_str",
                 other => {

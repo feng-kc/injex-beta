@@ -5,6 +5,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（v0.4：修复 v0.3 遗留的两个静默缺陷）
+
+- **`print(i64)` 不再截断到低 32 位**：IR `lower_print` 移除 `CastOp::I64ToI32`，i64 直接分派到
+  `ix_print_i64`；LLVM 用 `printf("%lld")`，WASM 新增 `print_i64`（i64 逐位转换，正确处理 i64::MIN、i64::MAX）。
+  回归测试 `tests/print_i64.ix`（`2^32+1`、`i64::MAX` 等）。
+- **WASM `Vec.push` 支持扩容**：`len >= cap` 时按倍增策略（cap 0→4，否则 ×2）从 VEC_SP bump
+  分配新数据区，`memory.copy` 拷贝旧元素并更新 `{ptr,len,cap}` 描述符，再写入新元素；不再越界写入。
+  回归测试 `tests/vec_grow.ix`（i32/i64 元素跨多次扩容，解释器与 WASM 一致）。
+- 两项均保持解释器 / WASM 双路径一致；CI 新增对应验收。
+
 ### BREAKING（v0.3 阶段三：Vec\<T\> / i64 / symbiosis 结构化重构）
 
 - **旧 symbiosis API 全部移除，无兼容层**：`host::list()` 不再返回 `"pid|name"` 文本，改为 `Vec<Process>`；

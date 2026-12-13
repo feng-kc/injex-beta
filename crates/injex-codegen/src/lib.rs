@@ -571,6 +571,18 @@ fn define_print_helpers<'ctx>(
     emit_call("%d", Some(v.into()))?;
     builder.build_return(None).map_err(builder_err)?;
 
+    // i64 用 %lld 完整打印，不再截断到低 32 位。
+    let i64_fn = module.add_function(
+        "ix_print_i64",
+        void_ty.fn_type(&[ctx.i64_type().into()], false),
+        Some(Linkage::External),
+    );
+    let bb = ctx.append_basic_block(i64_fn, "entry");
+    builder.position_at_end(bb);
+    let v = i64_fn.get_nth_param(0).unwrap();
+    emit_call("%lld", Some(v.into()))?;
+    builder.build_return(None).map_err(builder_err)?;
+
     let str_fn = module.add_function(
         "ix_print_str",
         void_ty.fn_type(&[i8ptr.into()], false),
