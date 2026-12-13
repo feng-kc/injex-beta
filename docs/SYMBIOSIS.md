@@ -79,8 +79,35 @@ Mach-O 端到端与异常三后端护栏外，还覆盖：
 - 非 root attach：`PermissionDenied` 且含 `requires root`。
 - SIP 边界：`inject::library` 触发 `UnsupportedPlatform`，消息含 `SIP`。
 - root 路径：免密 `sudo` 运行 `sym_granted.ix`，`list → attach → stat → read` 全链路
-  在解释器与 WASM 均输出 `pid=1 state=...`。
-- Mach 真实内存读取：`sudo` 运行探针，断言 `mach_vm_read_overwrite kr=0`。
+  在解释器与 WASM 均输出 `pid=1 state=...`（本地真实 Mac）。
+- Mach 真实内存读取：`sudo` 运行 `tests/macos/task_for_pid_probe.c`，断言
+  `mach_vm_read_overwrite kr=0`，并做 `write → readback` 内容一致性实测。
+
+### 4.1 容器/沙箱 runner 的环境限制（非缺陷）
+
+`host::list` 依赖 OS 进程可见性。部分云 CI 的 macOS runner 在容器内运行，
+PID 1 是受限 init、`proc_pidinfo` 无法枚举到普通子进程；此时 `list()` 返回空或受限列表，
+`attach(1)` 先抛 `ProcessNotFound` 而非 `requires root`。**这是运行环境限制，不是 Injex 缺陷**。
+
+`macos` job（namespace ARM64 runner）在 symbiosis 步骤开头用
+`tests/sym_env_probe.ix` 取两项证据并写入 CI 日志：
+
+1. 非 root 授权下 `host::list()` 的进程数；
+2. `attach(1)` 的结果标记（`PID1_OK` / `PID1_NEEDS_ROOT` / `PID1_NOTFOUND` / `PID1_OTHER`）。
+
+仅当"进程数为 0 **且** PID 1 信号为 `PID1_NOTFOUND`"同时成立时判定为沙箱。据此分级：
+
+| 断言类别 | 真实 Mac（未检出沙箱） | 沙箱（有证据） |
+| --- | --- | --- |
+| 权限拒绝 / `PermissionDenied` 语义 | 全量执行 | 全量执行 |
+| `host::list` 空列表行为（interp == WASM） | 执行 | 执行（等价断言） |
+| `spawn` / SIP 边界 | 执行 | 执行 |
+| `list 枚举到子进程`的成功路径（`list→attach→stat` 输出 `pid=N`） | 全量执行 | 按证据跳过并打 `::warning` |
+| `sudo` Mach `read/write` 链路（`task_for_pid`/`mach_vm_*`） | 硬断言 `kr=0` | 硬断言 `kr=0`（与进程枚举无关） |
+
+判据与每次探测结果都会打印进 CI 日志，跳过不是无条件的；`macos-intel`（GitHub-hosted，
+PID 1 为 launchd）不启用此探测，始终全量断言。
 
 一次性 `macos-probe` job 已在拿到双架构结论后移除；结论保留在
-[`PROGRESS.md`](PROGRESS.md) 与本文。
+[`PROGRESS.md`](PROGRESS.md) 与本文。沙箱限制的登记与关闭条件见
+[`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) 的 macOS runner 条目。

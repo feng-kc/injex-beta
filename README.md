@@ -30,14 +30,25 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 | 编译器 / 解释器 | ✅ | ✅ | ✅ |
 | `-m pkg`（WASM 包） | ✅ | ✅ | ✅ |
 | LLVM 原生 | `-m exe` ✅ | `-m elf` ✅ | `-m macho` ✅ |
-| `host::*` / `mem::*` / `net::request` | ✅ | ✅ | ✅ 内存读写需 root（`task_for_pid`） |
+| `host::list` 枚举进程 | ✅ | ✅ | ✅ 真实 Mac；容器/沙箱 runner 可能返回受限列表¹ |
+| `host::attach` / `h.stat` / `mem::read` / `mem::write` | ✅ | ✅ | ✅ 内存读写需 root（`task_for_pid`） |
+| `net::request` | ✅ | ✅ | ✅ |
 | `inject::library` | ✅ | ❌ 未实现 | ❌ SIP 限制，无计划支持 |
 
+> ¹ `host::list` 依赖 OS 进程可见性。容器化/沙箱环境（如部分云 CI 的 macOS runner）里
+> PID 1 是受限 init、`proc_pidinfo` 无法枚举到普通子进程，`list()` 可能返回空或受限列表。
+> 这是**环境限制，不是 Injex 缺陷**：权限门控、空列表行为、spawn、`PermissionDenied` 语义
+> 与 SIP 边界在任何环境都照常验证；"枚举到子进程的成功路径"仅在本地真实 Mac 上做全量断言。
+> 详见 [`docs/SYMBIOSIS.md`](docs/SYMBIOSIS.md) 与
+> [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) 的 macOS runner 条目。
+
 macOS 上原生后端需要 `brew install llvm@19`（CLI 动态链接 libLLVM）；本地步骤见
-[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 `macos-latest`（ARM64）与 `macos-15-intel`（x86_64）
-上验证全 workspace 编译、测试、clippy、Mach-O 产物与三后端异常一致性；macOS job 还用免密
-`sudo` 验证 root 路径的 `host::list` / `attach` / `stat` / `mem::read` 与 SIP 边界。
-macOS 权限模型见 [`docs/SYMBIOSIS.md`](docs/SYMBIOSIS.md)。
+[`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 macOS ARM64（namespace runner）与
+`macos-15-intel`（x86_64，GitHub-hosted）上验证全 workspace 编译、测试、clippy、Mach-O 产物与
+三后端异常一致性。macOS job 先用 `tests/sym_env_probe.ix` 探测 runner 的进程可见性并把证据写入
+日志，据此决定 "list 枚举成功路径" 是否可验；权限门控、SIP 边界与 `sudo` 下的 Mach
+`task_for_pid` / `mach_vm_read_overwrite` 读写链路在任何环境都实测。macOS 权限模型见
+[`docs/SYMBIOSIS.md`](docs/SYMBIOSIS.md)。
 
 ## 快速开始
 

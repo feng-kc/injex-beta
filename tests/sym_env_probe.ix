@@ -1,0 +1,26 @@
+// CI 环境探测：判断当前 macOS runner 是否为进程可见性受限的容器/沙箱。
+// 只读语义，不产生副作用；输出两行结构化证据供 CI 判定：
+//   第 1 行：非 root 下 host::list() 的进程数（整数）
+//   第 2 行：PID 1 的 attach 探测结果标记：
+//     PID1_OK         —— attach(1) 成功（真实 Mac，launchd 可见）
+//     PID1_NEEDS_ROOT —— 进程存在但需 root（真实 Mac 的典型表现）
+//     PID1_NOTFOUND   —— proc_pidinfo(1) 查不到（容器/沙箱的 init）
+//     PID1_OTHER      —— 其它异常
+//
+// 用法：injex run tests/sym_env_probe.ix --allow process-read
+
+fn main() {
+    let procs: Vec<Process> = host::list();
+    print(procs.len());
+
+    try {
+        let h: Handle = host::attach(1i64);
+        print("PID1_OK");
+    } catch e: ProcessNotFound {
+        print("PID1_NOTFOUND");
+    } catch e: PermissionDenied {
+        print("PID1_NEEDS_ROOT");
+    } catch e: Error {
+        print("PID1_OTHER");
+    }
+}

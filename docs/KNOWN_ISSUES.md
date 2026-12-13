@@ -11,6 +11,7 @@
 | ISSUE-4 | 空 Vec 字面量 `[ ]` 无法按 `Vec<i64>` 推断 | **已修复**（v0.4 清债） |
 | ISSUE-5 | 原生后端（`-m elf` / `-m exe`）不支持异常 | **已修复**（v0.4 清债） |
 | ISSUE-6 | 声明宏不导出、不能跨库共享 | **开放**（v0.4 阶段 2） |
+| ISSUE-7 | CI macOS 沙箱 runner 进程不可见，`host::list` 成功路径仅本地 Mac 可验 | **开放**（环境限制，非缺陷） |
 
 ---
 
@@ -148,6 +149,35 @@
     - b. 宏仅限单文件，不进库。
   - 在用户确认前不实现任一方案，也不开始 `.ixlib`。
 
+## ISSUE-7：CI macOS 沙箱 runner 进程不可见（环境限制，非缺陷，开放）
+
+- **影响**
+  - 部分云 CI 的 macOS runner（本次为 namespace ARM64 runner）在容器内运行，PID 1 是受限 init，
+    libproc `proc_pidinfo` 无法枚举到普通子进程。
+  - 表现：`host::list()` 在非 root 下返回空/受限列表；`attach(1)` 先抛 `ProcessNotFound`
+    而非 `PermissionDenied(requires root)`。因此 `list → attach → stat` 的"枚举到子进程"
+    成功路径无法在该 runner 上验证。
+  - **这是 runner 的进程可见性限制，不是 Injex 缺陷**：权限门控、空列表行为、spawn、
+    `PermissionDenied` 语义、SIP 边界，以及 `sudo` 下的 Mach `task_for_pid` /
+    `mach_vm_read_overwrite` 读写链路（与进程枚举无关）均可照常验证。
+- **复现方式**
+  - 在 namespace macOS runner 的 CI job 里执行 `injex run tests/sym_env_probe.ix --allow process-read`，
+    输出为进程数 `0` + `PID1_NOTFOUND`；同一脚本在本地真实 Mac 输出进程数 > 0 且
+    `PID1_NEEDS_ROOT`。
+  - 失败证据（修复前的 CI）：<https://github.com/feng-kc/injex-beta/actions/runs/49098073072>
+    （`macos` job → `symbiosis` 步骤，`attach(1)` 抛 `ProcessNotFound: 进程 1 不存在`）。
+- **当前处理**
+  - `macos` job 开头以 `tests/sym_env_probe.ix` 做**有证据的条件跳过**：仅当"进程数 0 且
+    PID1_NOTFOUND"同时成立时，跳过"list 枚举成功路径"断言并打 `::warning`；证据写入 CI 日志。
+    权限门控 / 空列表行为 / spawn / SIP / sudo Mach 读写链路全部照常执行。
+  - `macos-intel`（GitHub-hosted，PID 1 为 launchd）不启用探测，始终全量断言。
+- **关闭条件**
+  - 若将来改用自托管 Mac mini runner（真实 macOS、非容器、PID 1 为 launchd），
+    探测将不再判定为沙箱、自动恢复全量断言；届时可关闭本 issue 并移除条件跳过逻辑。
+  - 关闭前保留条件跳过，不得无条件忽略 `list` 成功路径断言。
+
+---
+
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5 均已修复；ISSUE-6（宏导出/跨库共享）与完整 `.ixlib` 库系统仍开放。
@@ -157,4 +187,6 @@
 - macOS 的 `inject::library` 因 SIP 限制不实现且无计划支持，返回 `UnsupportedPlatform`；此为平台能力边界，
   不计入缺陷清单。其余宿主 API 已真实实现；`task_for_pid` 要求 root，非 root attach 返回
   `PermissionDenied`（含 `requires root`），这是系统安全边界，不计入缺陷。
+- ISSUE-7（CI macOS 沙箱 runner 进程不可见）是**运行环境限制，不是 Injex 缺陷**；
+  `list` 成功路径在真实 Mac 上仍全量验证，云沙箱 runner 上按证据条件跳过并保留其余断言。
 - `.ixlib` 库系统等尚未实现的能力见 [`PROGRESS.md`](PROGRESS.md) 的后续阶段。

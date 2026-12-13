@@ -46,6 +46,42 @@ static void probe_task(const char *label, pid_t pid) {
     kr = mach_vm_read_overwrite(task, address, want, (mach_vm_address_t)buf, &out);
     printf("%s mach_vm_read_overwrite kr=%d (%s) bytes=%llu\n", label, kr,
            mach_error_string(kr), (unsigned long long)out);
+
+    /* write → readback 端到端：只在 PLAIN 上做一次，避免重复改动目标进程。
+       遍历 region 找一个带 VM_PROT_WRITE 的区域，写已知 magic 后读回比对，
+       最后恢复原字节，尽量不影响子进程。 */
+    if (strcmp(label, "PLAIN") == 0) {
+        mach_vm_address_t cur = 0;
+        int wrote = 0;
+        for (int i = 0; i < 64 && !wrote; ++i) {
+            mach_vm_size_t rsize = 0;
+            vm_region_basic_info_data_64_t rinfo;
+            mach_msg_type_number_t rcount = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t robject = MACH_PORT_NULL;
+            kern_return_t rkr = mach_vm_region(task, &cur, &rsize, VM_REGION_BASIC_INFO_64,
+                                               (vm_region_info_t)&rinfo, &rcount, &robject);
+            if (rkr != KERN_SUCCESS) break;
+            if ((rinfo.protection & VM_PROT_WRITE) && rsize >= 8) {
+                unsigned char magic[8] = {0x49, 0x6e, 0x6a, 0x65, 0x78, 0x52, 0x57, 0x21};
+                unsigned char orig[8] = {0};
+                mach_vm_size_t rout = 0;
+                if (mach_vm_read_overwrite(task, cur, 8, (mach_vm_address_t)orig, &rout) == KERN_SUCCESS
+                    && rout == 8
+                    && mach_vm_write(task, cur, (vm_offset_t)magic, 8) == KERN_SUCCESS) {
+                    unsigned char back[8] = {0};
+                    mach_vm_size_t bout = 0;
+                    kern_return_t bkr = mach_vm_read_overwrite(task, cur, 8, (mach_vm_address_t)back, &bout);
+                    int same = (bkr == KERN_SUCCESS && bout == 8 && memcmp(back, magic, 8) == 0);
+                    printf("PLAIN write_readback kr=%d same=%d\n", bkr, same);
+                    /* 恢复原字节，避免遗留改动 */
+                    mach_vm_write(task, cur, (vm_offset_t)orig, 8);
+                    wrote = 1;
+                }
+            }
+            cur += rsize;
+        }
+        if (!wrote) printf("PLAIN write_readback kr=-1 same=0 (no writable region)\n");
+    }
 }
 
 static void kill_wait(pid_t pid) {
