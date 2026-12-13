@@ -152,7 +152,9 @@
 
 - ISSUE-1 ~ ISSUE-5 均已修复；ISSUE-6（宏导出/跨库共享）与完整 `.ixlib` 库系统仍开放。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
-- 本阶段验收后端仅含 ELF 与 EXE；`-m macho` 已在 macOS 阶段节 1 实现，详见 `docs/BUILD_MACOS.md`。
+- 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
+  详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。
 - macOS 的 `inject::library` 因 SIP 限制不实现且无计划支持，返回 `UnsupportedPlatform`；此为平台能力边界，
-  不计入缺陷清单。节 1 其余宿主 API 返回 `UnsupportedPlatform`，真实实现属于 macOS 阶段节 2。
+  不计入缺陷清单。其余宿主 API 已真实实现；`task_for_pid` 要求 root，非 root attach 返回
+  `PermissionDenied`（含 `requires root`），这是系统安全边界，不计入缺陷。
 - `.ixlib` 库系统等尚未实现的能力见 [`PROGRESS.md`](PROGRESS.md) 的后续阶段。

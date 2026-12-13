@@ -5,6 +5,21 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
+
+- **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，
+  `lib.rs` 只保留权限/句柄门控；`h.stat()` 实现也从解释器/runtime 的 `/proc` 硬编码迁入 std，
+  解释器 / IR / runtime 不再写平台条件。
+- **macOS 宿主 API**：`host::list` 用 libproc；`host::attach` 用 `proc_pidinfo` 校验并要求 root；
+  `h.stat()` 返回 `pid/state/name` 字段化描述；`mem::read` 用 `task_for_pid` +
+  `mach_vm_read_overwrite`；`mem::write` 用 `mach_vm_protect` 临时放开保护 +
+  `mach_vm_write` 并恢复原保护；`host::spawn` 用 `posix_spawn`。非 root attach 返回
+  `PermissionDenied`（message 含 `requires root`）；`inject::library` 仍因 SIP 返回
+  `UnsupportedPlatform`，无计划支持。
+- **CI / 文档**：移除一次性 `macos-probe` job，两个 macOS job 改为验证权限拒绝、非 root
+  `requires root`、SIP 边界、root 全链路与 Mach 真实读取；新增 `docs/SYMBIOSIS.md`，
+  更新 README 平台矩阵、`BUILD_MACOS.md`、`LANGUAGE.md`、`OVERVIEW.md`、`KNOWN_ISSUES.md`。
+
 ### Added（platform-macos 节 1：CI 验证 + Mach-O 后端）
 
 - **`-m macho`**：`CodegenTarget::MachO` 与 CLI `BuildMode::MachO`（命令行值 `macho`）。LLVM triple 与

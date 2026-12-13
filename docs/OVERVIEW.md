@@ -111,12 +111,17 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
                 │  · API 签名                   │
                 │  · API_PERMISSIONS 映射表      │
                 │  · PermissionSet::check()      │
+                │  · 权限/句柄门控（lib.rs）    │
+                │  · backend/platform/<os>.rs   │
                 │  · 宿主函数实现 + 错误类别     │
                 └──────────┬───────────┬─────────┘
                            │           │
                  解释器 ───┘           └─── WASM runtime
                  --allow               manifest [permissions]
 ```
+
+平台条件只出现在 `backend/platform/`；解释器 / IR / runtime 不感知具体 OS。
+macOS 的 `task_for_pid` 权限模型见 [`SYMBIOSIS.md`](SYMBIOSIS.md)。
 
 - 三种内置权限类：`process_read` / `inject` / `network`，以及库自定义权限 `<库名>.<权限名>`，**默认全部拒绝**。
 - `PermissionSet` 是内置类集合与 `extra` 集合的并集；`grant` / `grant_extra` 是唯一授权写入口。
@@ -193,5 +198,6 @@ WASM `Vec.push` 扩容和原生后端 struct/Vec 三项缺陷修复；`class` �
 纯编译期声明宏已完成：parser 产出 AST 后展开、校验前完成，后端零改动。
 v0.5 新增 `injex check`（只词法/语法/静态校验，不执行）与 L1 受限 C / Python 转译器 `injex transpile`。
 
-尚未实现：`.ixlib` 库系统、宏导出/跨库共享；L2/L3 转译语法不在范围内。`-m macho` 留待后续 macOS 阶段。
+macOS 阶段已完成 `-m macho`、CI 双架构验证与 symbiosis 真实系统调用（内存读写需 root；
+`inject::library` 因 SIP 不实现）。尚未实现：`.ixlib` 库系统、宏导出/跨库共享；L2/L3 转译语法不在范围内。
 已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。

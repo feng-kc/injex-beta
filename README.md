@@ -30,12 +30,14 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 | 编译器 / 解释器 | ✅ | ✅ | ✅ |
 | `-m pkg`（WASM 包） | ✅ | ✅ | ✅ |
 | LLVM 原生 | `-m exe` ✅ | `-m elf` ✅ | `-m macho` ✅ |
-| `host::*` / `mem::*` / `net::request` | ✅ | ✅ | 🚧 返回 `UnsupportedPlatform`（真实实现见节 2） |
+| `host::*` / `mem::*` / `net::request` | ✅ | ✅ | ✅ 内存读写需 root（`task_for_pid`） |
 | `inject::library` | ✅ | ❌ 未实现 | ❌ SIP 限制，无计划支持 |
 
 macOS 上原生后端需要 `brew install llvm@19`（CLI 动态链接 libLLVM）；本地步骤见
 [`docs/BUILD_MACOS.md`](docs/BUILD_MACOS.md)。CI 在 `macos-latest`（ARM64）与 `macos-15-intel`（x86_64）
-上验证全 workspace 编译、测试、clippy、Mach-O 产物与三后端异常一致性。
+上验证全 workspace 编译、测试、clippy、Mach-O 产物与三后端异常一致性；macOS job 还用免密
+`sudo` 验证 root 路径的 `host::list` / `attach` / `stat` / `mem::read` 与 SIP 边界。
+macOS 权限模型见 [`docs/SYMBIOSIS.md`](docs/SYMBIOSIS.md)。
 
 ## 快速开始
 

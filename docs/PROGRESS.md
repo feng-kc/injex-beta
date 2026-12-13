@@ -2,6 +2,23 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## macOS 阶段节 2 状态小结（截至 2026-12-13）
+
+- **范围**：真实系统调用（root 路径已获用户确认）。不引入 Apple Silicon 专属优化、不做
+  codesign / 公证、不实现 macOS `inject::library`、不开始 `.ixlib` / ISSUE-6 / ISSUE-7。
+- **分层**：`injex-std` 新增 `backend/platform/{linux,windows,macos,unsupported}.rs`；
+  系统调用只落在这里，`lib.rs` 保持「权限 → 句柄 → 委派」，`h.stat()` 的 `/proc` 硬编码
+  从解释器 / runtime 迁出。IR 与解释器无平台条件。
+- **macOS 实现**：libproc 枚举与 `proc_pidinfo` 状态；`posix_spawn`；`task_for_pid` +
+  `mach_vm_read_overwrite` 读；`mach_vm_region` → `mach_vm_protect` → `mach_vm_write` →
+  恢复保护写；非 root attach 返回 `PermissionDenied`（`requires root`）；
+  `inject::library` 保持 SIP `UnsupportedPlatform`。
+- **CI**：移除一次性 `macos-probe` job；两个 macOS job 新增权限拒绝 / 非 root root-required /
+  SIP 边界 / root 全链路 / Mach 真实读取验收，并保留 Mach-O 与三后端护栏。
+- **文档**：新增 `docs/SYMBIOSIS.md`，更新 README 矩阵与 macOS 构建、语言、概览、已知问题文档。
+- **验证与推送**：本地 `cargo test --workspace`、`cargo clippy --workspace -- -D warnings`、
+  YAML 解析、`git diff --check` 通过；CI 结果待推送后确认（链接在提交后补记）。
+
 ## macOS 阶段节 2 前置：task_for_pid 可行性实测（截至 2026-12-13）
 
 - 探针：`tests/macos/task_for_pid_probe.c`；CI job `macos-probe` 在 `macos-latest`（arm64）与
@@ -15,7 +32,8 @@
   `task_for_pid kr=0` 但后续 region 查询未继续（子进程停在 exec 的 SIGTRAP）。
 - **结论与影响**：节 2 原始验收口径「非提权读自己 spawn 的子进程」与 GitHub macOS runner 实际环境不符；
   可行域是 root（runner 提供免密 sudo）+ 非 hardened 目标。未提权的任意进程 attach 应返回
-  `PermissionDenied`（message 含 "requires root"）。节 2 实施路径待用户基于本结果确认。
+  `PermissionDenied`（message 含 "requires root"）。用户已选择 `root 路径实施（推荐）`；
+  一次性 `macos-probe` job 在结论落地后移除，结论保留于本节和 `docs/SYMBIOSIS.md`。
 
 ## macOS 阶段节 1 状态小结（截至 2026-12-13）
 

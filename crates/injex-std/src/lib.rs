@@ -5,6 +5,11 @@
 //!
 //! 本 crate 是解释器模式与 WASM 运行时模式共用的单一权威层：API 签名、错误
 //! 约定、权限映射表在此一次定型，两个前端只做参数/返回值的适配。
+//!
+//! 平台相关的系统调用集中在 `backend/platform/<os>.rs`；本文件只做权限与句柄
+//! 门控，解释器 / IR / runtime 均不写平台条件。
+
+mod backend;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -146,6 +151,8 @@ pub enum Error {
         api: &'static str,
         /// 缺少的权限（内置类或 `<库名>.<权限名>`）。
         permission: RequiredPermission,
+        /// 附加原因（如 macOS 需要 root）；`None` 表示纯声明式权限拒绝。
+        detail: Option<String>,
     },
     /// 目标进程不存在。
     ProcessNotFound {
@@ -178,18 +185,34 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::PermissionDenied { api, permission } => match permission {
-                RequiredPermission::Builtin(p) => write!(
+            Error::PermissionDenied {
+                api,
+                permission,
+                detail,
+            } => match (permission, detail) {
+                (RequiredPermission::Builtin(p), None) => write!(
                     f,
                     "PermissionDenied: '{}' 需要权限 '{}'（manifest [permissions].{} 为 false）",
                     api,
                     p.field_name(),
                     p.field_name()
                 ),
-                RequiredPermission::Extra(p) => write!(
+                (RequiredPermission::Extra(p), None) => write!(
                     f,
                     "PermissionDenied: '{}' 需要库权限 '{}'（manifest [permissions].extra 未授权）",
                     api, p
+                ),
+                (RequiredPermission::Builtin(p), Some(detail)) => write!(
+                    f,
+                    "PermissionDenied: '{}' — {}（宿主权限要求：{}）",
+                    api,
+                    detail,
+                    p.field_name()
+                ),
+                (RequiredPermission::Extra(p), Some(detail)) => write!(
+                    f,
+                    "PermissionDenied: '{}' — {}（宿主权限要求：{}）",
+                    api, detail, p
                 ),
             },
             Error::ProcessNotFound { pid } => write!(f, "ProcessNotFound: 进程 {} 不存在", pid),
@@ -209,15 +232,6 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// macOS 阶段 1：未实现的宿主 API 统一返回明确异常，禁止静默成功。
-#[cfg(target_os = "macos")]
-fn unsupported_platform(api: &'static str) -> Error {
-    Error::UnsupportedPlatform {
-        api,
-        detail: "macOS 支持在节 2".to_owned(),
-    }
-}
 
 /// 权限映射表：API → 所需权限类，一次定型。
 ///
@@ -332,6 +346,7 @@ impl PermissionSet {
             Err(Error::PermissionDenied {
                 api,
                 permission: RequiredPermission::Builtin(permission),
+                detail: None,
             })
         }
     }
@@ -344,6 +359,7 @@ impl PermissionSet {
             Err(Error::PermissionDenied {
                 api,
                 permission: RequiredPermission::Extra(permission.clone()),
+                detail: None,
             })
         }
     }
@@ -678,142 +694,74 @@ impl HostContext {
 
 /// `host::list() -> Vec<ProcessInfo>`：枚举进程。
 ///
-/// Linux 下读取 `/proc/*/comm`；其它平台返回空列表（不做未授权访问）。
+/// 各平台用各自的后端实现（Linux `/proc`、macOS libproc、Windows 空列表）；
+/// 权限检查先于任何系统调用。
 pub fn host_list(ctx: &HostContext) -> Result<Vec<ProcessInfo>> {
     ctx.permissions.check("host::list")?;
-    #[cfg(target_os = "linux")]
-    {
-        let mut out = Vec::new();
-        let entries = std::fs::read_dir("/proc").map_err(|e| Error::Io(e.to_string()))?;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let pid = match name.to_string_lossy().parse::<u32>() {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let comm = std::fs::read_to_string(entry.path().join("comm"))
-                .unwrap_or_else(|_| "?".to_owned());
-            out.push(ProcessInfo {
-                pid,
-                name: comm.trim_end_matches('\n').to_owned(),
-            });
-        }
-        out.sort_by_key(|p| p.pid);
-        Ok(out)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Err(unsupported_platform("host::list"))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        // 其它非 Linux 平台不产生任何未授权访问；仍保持签名与权限语义一致。
-        Ok(Vec::new())
-    }
+    backend::sys::list_processes()
 }
 
-/// `host::attach(pid) -> HostHandle`：附加到进程（本阶段仅登记句柄，不做实际 ptrace）。
+/// `host::attach(pid) -> HostHandle`：校验目标后登记句柄。
+///
+/// macOS 上 `task_for_pid` 需要 root，故后端在此阶段即返回带 `requires root`
+/// 的 `PermissionDenied`，而不是等到实际读写时才发现权限不足。
 pub fn host_attach(ctx: &mut HostContext, pid: u32) -> Result<HostHandle> {
     ctx.permissions.check("host::attach")?;
-    // 校验目标进程存在（Linux 通过 /proc/<pid>；其它平台跳过）。
-    #[cfg(target_os = "linux")]
-    {
-        if !std::path::Path::new(&format!("/proc/{}", pid)).exists() {
-            return Err(Error::ProcessNotFound { pid });
-        }
-    }
+    backend::sys::check_attach(pid)?;
     let token = ctx.new_token();
-    let h = HostHandle { pid: pid as u64, id: 0, token };
+    let h = HostHandle {
+        pid: pid as u64,
+        id: 0,
+        token,
+    };
     let id = ctx.insert_handle(h);
-    Ok(HostHandle { pid: pid as u64, id: id as i64, token })
+    Ok(HostHandle {
+        pid: pid as u64,
+        id: id as i64,
+        token,
+    })
+}
+
+/// `handle.stat() -> String`：返回目标进程的可读状态描述。
+///
+/// 格式由平台后端定义：Linux 为 `/proc/<pid>/stat` 路径，macOS 为
+/// `pid=<pid> state=<S> name=<comm>`（对比 Linux 需按字段理解，不是文件路径）。
+pub fn handle_stat(ctx: &HostContext, handle: i32) -> Result<String> {
+    ctx.permissions.check("__handle_stat")?;
+    let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
+    backend::sys::handle_stat(h.pid)
 }
 
 /// `mem::read(handle, addr, len) -> Vec<u8>`：读取目标进程内存。
 ///
-/// 本阶段做权限门控与句柄校验；实际读取通过 `/proc/<pid>/mem` 完成（Linux）。
-/// 约定：`addr == 0` 时读取 `/proc/<pid>/stat`（进程信息头），便于无地址信息
-/// 的调试/测试场景读取一段确定可读的数据。
-/// 若读取失败（如权限不足、地址不可读），返回 `Error::Io`，禁止 panic。
+/// 约定：`addr == 0` 时读取进程信息头（Linux `/proc/<pid>/stat`，macOS `stat()`
+/// 描述文本），便于无地址信息的调试/测试场景读取一段确定可读的数据。
+/// 权限与句柄检查先于任何系统调用；读取失败返回 `Error::Io`，禁止 panic。
 pub fn mem_read(ctx: &HostContext, handle: i32, addr: u64, len: usize) -> Result<Vec<u8>> {
     ctx.permissions.check("__handle_read")?;
     let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::io::{Read, Seek, SeekFrom};
-        // addr=0：读取进程信息头（确定可读，便于测试与无地址场景）。
-        let path = if addr == 0 {
-            format!("/proc/{}/stat", h.pid)
-        } else {
-            format!("/proc/{}/mem", h.pid)
-        };
-        let mut f = std::fs::File::open(&path).map_err(|e| Error::Io(e.to_string()))?;
-        if addr != 0 {
-            f.seek(SeekFrom::Start(addr))
-                .map_err(|e| Error::Io(e.to_string()))?;
-        }
-        let mut buf = vec![0u8; len];
-        f.read_exact(&mut buf).map_err(|e| Error::Io(e.to_string()))?;
-        Ok(buf)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (h, addr, len);
-        Err(unsupported_platform("mem::read"))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (h, addr, len);
-        Err(Error::Io("mem::read 仅支持 Linux".to_owned()))
-    }
+    backend::sys::read_memory(h.pid, addr, len)
 }
 
 /// `mem::write(handle, addr, data)`：向目标进程写入字节。
 ///
 /// 必须持有经授权的句柄；权限/句柄检查在任何系统调用之前完成。
-/// Linux 下通过 `/proc/<pid>/mem` 写入；Windows 下通过 `WriteProcessMemory`。
-/// 失败一律返回 `Error::Io`，禁止 panic。
+/// Linux `/proc/<pid>/mem`、Windows `WriteProcessMemory`、macOS
+/// `mach_vm_write`（临时放开页保护，写后恢复）。失败一律返回错误，禁止 panic。
 pub fn mem_write(ctx: &HostContext, handle: i32, addr: u64, data: &[u8]) -> Result<()> {
     ctx.permissions.check("__handle_write")?;
     let h = ctx.get_handle(handle).ok_or(Error::InvalidHandle { handle })?;
     if data.is_empty() {
         return Ok(());
     }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let path = format!("/proc/{}/mem", h.pid);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|e| Error::Io(format!("打开 {} 失败: {}", path, e)))?;
-        f.seek(SeekFrom::Start(addr))
-            .map_err(|e| Error::Io(e.to_string()))?;
-        f.write_all(data).map_err(|e| Error::Io(e.to_string()))?;
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        win32::write_process_memory(h.pid as u32, addr, data)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (h, addr);
-        Err(unsupported_platform("mem::write"))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        let _ = (h, addr);
-        Err(Error::Io("mem::write 仅支持 Linux / Windows".to_owned()))
-    }
+    backend::sys::write_memory(h.pid, addr, data)
 }
 
 /// `inject::library(handle, path)`：在目标进程中加载动态库。
 ///
-/// Windows 下使用标准 `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryW)`
-/// 流程；Linux 下使用 `ptrace` 调用的 `dlopen` 注入较为复杂，本版本返回明确的不支持错误
-/// （仍先做权限与句柄检查），避免半成品行为。
+/// Windows 用 `VirtualAllocEx` → `WriteProcessMemory` → `CreateRemoteThread(LoadLibraryW)`；
+/// Linux 的 `dlopen` 注入未实现；macOS 因 SIP 无计划支持，返回 `UnsupportedPlatform`
+/// （不是缺陷）。权限与句柄检查仍先于平台实现。
 ///
 /// 该 API 仅用于合法调试、自动化测试、热更新等场景，且必须经显式 `inject` 授权。
 pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> {
@@ -822,45 +770,33 @@ pub fn inject_library(ctx: &HostContext, handle: i32, path: &str) -> Result<()> 
     if path.is_empty() {
         return Err(Error::InvalidArgument("库路径不能为空".to_owned()));
     }
-
-    #[cfg(target_os = "windows")]
-    {
-        win32::inject_library(h.pid as u32, path)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = h;
-        Err(Error::UnsupportedPlatform {
-            api: "inject::library",
-            detail: "macOS 无远程库加载机制（SIP 限制），无计划支持".to_owned(),
-        })
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = h;
-        Err(Error::Io("inject::library 目前仅支持 Windows（Linux 的 dlopen 注入暂未实现）".to_owned()))
-    }
+    backend::sys::inject_library(h.pid, path)
 }
 
 /// `host::spawn(path) -> i32`：启动一个进程，并登记为可注入句柄，返回句柄值。
 ///
-/// 使用 `std::process::Command` 创建进程；子进程立即与父进程分离（不等待、不继承 stdio）。
-/// 返回的句柄可用于 `mem::read` / `mem::write` / `inject::library`。
+/// Linux / Windows 用 `std::process::Command`，macOS 用 `posix_spawn`；子进程立即与父进程
+/// 分离（不等待、不继承 stdio）。返回的句柄可用于 `mem::read` / `mem::write` /
+/// `inject::library`。macOS 上后续内存操作仍需 root。
 /// 必须经显式 `inject` 授权。
 pub fn host_spawn(ctx: &mut HostContext, path: &str) -> Result<HostHandle> {
     ctx.permissions.check("host::spawn")?;
     if path.is_empty() {
         return Err(Error::InvalidArgument("可执行文件路径不能为空".to_owned()));
     }
-    let child = std::process::Command::new(path)
-        .spawn()
-        .map_err(|e| Error::Io(format!("启动进程 '{}' 失败: {}", path, e)))?;
-    let pid = child.id();
-    // 不等待子进程：Drop Child 仅关闭句柄，不会终止进程。
+    let pid = backend::sys::spawn_process(path)?;
     let token = ctx.new_token();
-    let h = HostHandle { pid: pid as u64, id: 0, token };
+    let h = HostHandle {
+        pid: pid as u64,
+        id: 0,
+        token,
+    };
     let id = ctx.insert_handle(h);
-    Ok(HostHandle { pid: pid as u64, id: id as i64, token })
+    Ok(HostHandle {
+        pid: pid as u64,
+        id: id as i64,
+        token,
+    })
 }
 
 /// `net::request(url) -> string`：发起 HTTP GET 请求，返回响应体（UTF-8）。
@@ -986,183 +922,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// Windows 平台 Win32 API 封装（直接 extern 声明，避免第三方依赖）。
-#[cfg(target_os = "windows")]
-mod win32 {
-    use std::ffi::{c_char, c_void};
-    use std::io;
-
-    use super::{Error, Result};
-
-    type Handle = *mut c_void;
-
-    const PROCESS_CREATE_THREAD: u32 = 0x0002;
-    const PROCESS_VM_OPERATION: u32 = 0x0008;
-    const PROCESS_VM_READ: u32 = 0x0010;
-    const PROCESS_VM_WRITE: u32 = 0x0020;
-    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
-    const MEM_COMMIT: u32 = 0x1000;
-    const MEM_RESERVE: u32 = 0x2000;
-    const MEM_RELEASE: u32 = 0x8000;
-    const PAGE_READWRITE: u32 = 0x04;
-    const INFINITE: u32 = 0xFFFF_FFFF;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
-        fn CloseHandle(handle: Handle) -> i32;
-        fn VirtualAllocEx(
-            handle: Handle,
-            address: *const c_void,
-            size: usize,
-            allocation_type: u32,
-            protect: u32,
-        ) -> *mut c_void;
-        fn VirtualFreeEx(handle: Handle, address: *mut c_void, size: usize, free_type: u32) -> i32;
-        fn WriteProcessMemory(
-            handle: Handle,
-            base_address: *mut c_void,
-            buffer: *const c_void,
-            size: usize,
-            bytes_written: *mut usize,
-        ) -> i32;
-        fn GetModuleHandleW(module_name: *const u16) -> Handle;
-        fn GetProcAddress(
-            module: Handle,
-            proc_name: *const c_char,
-        ) -> Option<unsafe extern "system" fn(*mut c_void) -> u32>;
-        fn CreateRemoteThread(
-            handle: Handle,
-            thread_attributes: *const c_void,
-            stack_size: usize,
-            start_address: unsafe extern "system" fn(*mut c_void) -> u32,
-            parameter: *mut c_void,
-            creation_flags: u32,
-            thread_id: *mut u32,
-        ) -> Handle;
-        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-        fn GetExitCodeThread(handle: Handle, exit_code: *mut u32) -> i32;
-    }
-
-    fn last_error(context: &str) -> Error {
-        Error::Io(format!("{} 失败: {}", context, io::Error::last_os_error()))
-    }
-
-    pub(super) fn write_process_memory(pid: u32, addr: u64, data: &[u8]) -> Result<()> {
-        unsafe {
-            let access = PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
-            let process = OpenProcess(access, 0, pid);
-            if process.is_null() {
-                return Err(last_error("OpenProcess"));
-            }
-            let result = (|| {
-                let mut written = 0usize;
-                if WriteProcessMemory(
-                    process,
-                    addr as *mut c_void,
-                    data.as_ptr() as *const c_void,
-                    data.len(),
-                    &mut written,
-                ) == 0
-                {
-                    return Err(last_error("WriteProcessMemory"));
-                }
-                if written != data.len() {
-                    return Err(Error::Io(format!(
-                        "WriteProcessMemory 只写入 {}/{} 字节",
-                        written,
-                        data.len()
-                    )));
-                }
-                Ok(())
-            })();
-            CloseHandle(process);
-            result
-        }
-    }
-
-    pub(super) fn inject_library(pid: u32, path: &str) -> Result<()> {
-        const ACCESS: u32 = PROCESS_CREATE_THREAD
-            | PROCESS_QUERY_INFORMATION
-            | PROCESS_VM_OPERATION
-            | PROCESS_VM_READ
-            | PROCESS_VM_WRITE;
-
-        unsafe {
-            let process = OpenProcess(ACCESS, 0, pid);
-            if process.is_null() {
-                return Err(last_error("OpenProcess"));
-            }
-            let result = (|| {
-                // LoadLibraryW 需要 UTF-16 且以 NUL 结尾的路径。
-                let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
-                let bytes = wide.len() * std::mem::size_of::<u16>();
-                let remote = VirtualAllocEx(
-                    process,
-                    std::ptr::null(),
-                    bytes,
-                    MEM_COMMIT | MEM_RESERVE,
-                    PAGE_READWRITE,
-                );
-                if remote.is_null() {
-                    return Err(last_error("VirtualAllocEx"));
-                }
-                if WriteProcessMemory(
-                    process,
-                    remote,
-                    wide.as_ptr() as *const c_void,
-                    bytes,
-                    std::ptr::null_mut(),
-                ) == 0
-                {
-                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-                    return Err(last_error("WriteProcessMemory"));
-                }
-
-                // kernel32!LoadLibraryW 作为远程线程入口。
-                let kernel32_name: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
-                let kernel32 = GetModuleHandleW(kernel32_name.as_ptr());
-                if kernel32.is_null() {
-                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-                    return Err(last_error("GetModuleHandleW"));
-                }
-                let load_library = GetProcAddress(kernel32, c"LoadLibraryW".as_ptr())
-                    .ok_or_else(|| last_error("GetProcAddress(LoadLibraryW)"))?;
-                let thread = CreateRemoteThread(
-                    process,
-                    std::ptr::null(),
-                    0,
-                    load_library,
-                    remote,
-                    0,
-                    std::ptr::null_mut(),
-                );
-                if thread.is_null() {
-                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-                    return Err(last_error("CreateRemoteThread"));
-                }
-                WaitForSingleObject(thread, INFINITE);
-                let mut exit_code = 0u32;
-                if GetExitCodeThread(thread, &mut exit_code) == 0 {
-                    CloseHandle(thread);
-                    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-                    return Err(last_error("GetExitCodeThread"));
-                }
-                CloseHandle(thread);
-                VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-                if exit_code == 0 {
-                    return Err(Error::Io(
-                        "LoadLibraryW 返回 NULL，目标进程未能加载库（检查路径与位数）".to_owned(),
-                    ));
-                }
-                Ok(())
-            })();
-            CloseHandle(process);
-            result
-        }
-    }
-}
-
 /// 将字节转为小写十六进制字符串（语言层承载 `Vec<u8>`）。
 pub fn to_hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -1214,6 +973,7 @@ mod tests {
             Err(Error::PermissionDenied {
                 api: "host::list",
                 permission: RequiredPermission::Builtin(PermissionClass::ProcessRead),
+                detail: None,
             })
         );
     }
@@ -1245,6 +1005,7 @@ mod tests {
             Error::PermissionDenied {
                 api: "stringx.proxy",
                 permission: RequiredPermission::Extra(p.clone()),
+                detail: None,
             }
         );
         assert!(
@@ -1303,11 +1064,24 @@ mod tests {
             Error::PermissionDenied {
                 api: "host::list",
                 permission: RequiredPermission::Builtin(PermissionClass::ProcessRead),
+                detail: None,
             }
         );
         let msg = err.to_string();
         assert!(msg.contains("process_read"), "消息应指出缺少的字段: {}", msg);
         assert!(msg.contains("PermissionDenied"), "消息应含固定类别: {}", msg);
+    }
+
+    #[test]
+    fn permission_denied_keeps_host_detail_in_message() {
+        let err = Error::PermissionDenied {
+            api: "host::attach",
+            permission: RequiredPermission::Builtin(PermissionClass::ProcessRead),
+            detail: Some("macOS task_for_pid requires root".to_owned()),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("PermissionDenied"), "消息应含固定类别: {}", msg);
+        assert!(msg.contains("requires root"), "消息应含 root 提示: {}", msg);
     }
 
     #[test]
@@ -1331,6 +1105,7 @@ mod tests {
             Err(Error::PermissionDenied {
                 api: "__handle_write",
                 permission: RequiredPermission::Builtin(PermissionClass::Inject),
+                detail: None,
             })
         );
         assert_eq!(
@@ -1338,6 +1113,7 @@ mod tests {
             Err(Error::PermissionDenied {
                 api: "inject::library",
                 permission: RequiredPermission::Builtin(PermissionClass::Inject),
+                detail: None,
             })
         );
         assert_eq!(
@@ -1345,6 +1121,7 @@ mod tests {
             Err(Error::PermissionDenied {
                 api: "host::spawn",
                 permission: RequiredPermission::Builtin(PermissionClass::Inject),
+                detail: None,
             })
         );
         assert_eq!(
@@ -1352,6 +1129,7 @@ mod tests {
             Err(Error::PermissionDenied {
                 api: "net::request",
                 permission: RequiredPermission::Builtin(PermissionClass::Network),
+                detail: None,
             })
         );
     }

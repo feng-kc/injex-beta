@@ -17,9 +17,9 @@ use wasmtime_wasi::WasiCtxBuilder;
 use zip::ZipArchive;
 
 use injex_std::{
-    host_attach, host_list, host_spawn, inject_library, mem_read, mem_write, net_request,
-    Error as IxError, HostContext, LibraryPermissionRegistry, LibraryPermissions, PermissionSet,
-    ProcessInfo, QualifiedPermission, TargetOs,
+    handle_stat, host_attach, host_list, host_spawn, inject_library, mem_read, mem_write,
+    net_request, Error as IxError, HostContext, LibraryPermissionRegistry, LibraryPermissions,
+    PermissionSet, ProcessInfo, QualifiedPermission, TargetOs,
 };
 
 const MANIFEST_NAME: &str = "manifest.toml";
@@ -565,9 +565,7 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
             };
             let result = {
                 let ctx = lock_ctx(&caller)?;
-                ctx.get_handle(id)
-                    .map(|h| format!("/proc/{}/stat", h.pid))
-                    .ok_or(IxError::InvalidHandle { handle: id })
+                handle_stat(&ctx, id)
             };
             let text = match result {
                 Ok(v) => v,

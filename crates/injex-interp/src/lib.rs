@@ -375,10 +375,7 @@ impl Interpreter {
             }
             "__handle_stat" => {
                 let id = handle_id(args.first(), pos)?;
-                match self.host.get_handle(id) {
-                    Some(h) => Ok(Value::Str(format!("/proc/{}/stat", h.pid))),
-                    None => Err(injex_std::Error::InvalidHandle { handle: id }),
-                }
+                injex_std::handle_stat(&self.host, id).map(Value::Str)
             }
             "__handle_read" => {
                 let id = handle_id(args.first(), pos)?;

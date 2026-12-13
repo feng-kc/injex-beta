@@ -53,18 +53,33 @@ diff -u <(./target/debug/injex run tests/exceptions_native.ix) <(/tmp/exceptions
 `-m macho` 只能在 macOS 本机链接：其它平台上 `emit_object_file` 仍可生成 `.o`，但链接阶段会给出
 明确提示（需 Xcode Command Line Tools）。
 
-## symbiosis 在节 1 的行为
+## symbiosis 在 macOS 的行为（节 2 已实现）
 
-权限检查顺序保持「权限 → 句柄 → 系统调用」。macOS 上尚未实现的宿主 API（`host::list`、
-`mem::read`、`mem::write`）在权限授予后返回 `UnsupportedPlatform` 异常，消息含「macOS 支持在节 2」；
-不会 panic，也不会静默返回空结果。`inject::library` 因 SIP 限制返回 `UnsupportedPlatform`，
-消息注明「macOS 无远程库加载机制（SIP 限制），无计划支持」，不记为缺陷。
+权限检查顺序保持「权限 → 句柄 → 系统调用」。`host::list` / `host::attach` / `h.stat()` /
+`h.read()` / `h.write()` 已由 `backend/platform/macos.rs` 用 libproc 与 Mach IPC 实现；
+`h.stat()` 返回 `pid=<pid> state=<S> name=<comm>`，与 Linux 的 `/proc/<pid>/stat` 路径格式不同。
+`inject::library` 因 SIP 限制返回 `UnsupportedPlatform`，消息注明「macOS 无远程库加载机制
+（SIP 限制），无计划支持」，不记为缺陷。
 
-权限被拒绝时仍返回 `PermissionDenied`，与 Linux / Windows 一致：
+`task_for_pid` 在非 root 下对任意进程返回 `kr=5`，因此 `host::attach` 与内存读写在非 root 下
+返回 `PermissionDenied`（message 含 `requires root`），不会静默成功。需要真实读写时以 root 运行：
 
 ```bash
+# 权限被拒绝（无需 root），解释器与 WASM 一致
 ./target/debug/injex run tests/sym_denied.ix
+./target/debug/injex build tests/sym_denied.ix -m pkg -o /tmp/denied.injx
+./target/debug/injex-runtime /tmp/denied.injx
+
+# root 路径：list → attach → stat → read
+sudo -E env DYLD_LIBRARY_PATH="$DYLD_LIBRARY_PATH" \
+  ./target/debug/injex run tests/sym_granted.ix --allow process-read
+
 ```
+
+非 root 的 `host::attach(1i64)` 应抛出含 `requires root` 的 `PermissionDenied`；
+CI 用内联 `.ix` 脚本验收这一路径（见 `ci.yml` 的 macOS job）。
+
+完整权限表、平台后端分工与 CI 验收口径见 [`SYMBIOSIS.md`](SYMBIOSIS.md)。
 
 ## 发布附件
 
