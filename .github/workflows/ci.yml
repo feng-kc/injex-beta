@@ -444,3 +444,62 @@ jobs:
           fi
           grep -q "PermissionDenied" /tmp/write.out
           grep -q "inject" /tmp/write.out
+
+  # ---------------------------------------------------------------- 阶段 5：L1 转译器（injex-transpile）
+  transpile:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 CLI
+        run: cargo build -p injex-cli
+
+      - name: C 批量转译 → check → run 输出与语义一致
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          rm -rf /tmp/ixout-c
+          "$CLI" transpile tests/transpile/c -o /tmp/ixout-c --lang c
+          for f in 01_arithmetic 02_control 03_loop 04_unsupported; do
+            "$CLI" check "/tmp/ixout-c/$f.ix"
+          done
+          for pair in 01_arithmetic:arithmetic 02_control:control 03_loop:loop 04_unsupported:unsupported; do
+            src="${pair%%:*}"; exp="${pair##*:}"
+            "$CLI" run "/tmp/ixout-c/$src.ix" > "/tmp/c-$src.out"
+            diff -u "tests/transpile/expected/$exp.txt" "/tmp/c-$src.out"
+          done
+
+      - name: Python 批量转译 → check → run 输出与语义一致
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          rm -rf /tmp/ixout-py
+          "$CLI" transpile tests/transpile/python -o /tmp/ixout-py --lang python
+          for f in 01_arithmetic 02_control 03_loop 04_unsupported; do
+            "$CLI" check "/tmp/ixout-py/$f.ix"
+          done
+          for pair in 01_arithmetic:arithmetic 02_control:control 03_loop:loop 04_unsupported:unsupported; do
+            src="${pair%%:*}"; exp="${pair##*:}"
+            "$CLI" run "/tmp/ixout-py/$src.ix" > "/tmp/py-$src.out"
+            diff -u "tests/transpile/expected/$exp.txt" "/tmp/py-$src.out"
+          done
+
+      - name: 报告 TODO 统计正确
+        run: |
+          set -euo pipefail
+          grep -q '| \*\*合计\*\* | - | \*\*29\*\* | \*\*2\*\* | \*\*0\*\* |' /tmp/ixout-c/report.md
+          grep -q '浮点字面量暂不支持' /tmp/ixout-c/report.md
+          grep -q 'printf 不支持格式符 %f' /tmp/ixout-c/report.md
+          grep -q '| \*\*合计\*\* | - | \*\*25\*\* | \*\*3\*\* | \*\*0\*\* |' /tmp/ixout-py/report.md
+          grep -q '暂不支持的 Python 语法' /tmp/ixout-py/report.md
+
+      - name: 单文件转译推断语言并输出 TODO 注释
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          "$CLI" transpile tests/transpile/c/04_unsupported.c -o /tmp/single.ix
+          grep -q 'TODO(transpile)' /tmp/single.ix
+          "$CLI" check /tmp/single.ix

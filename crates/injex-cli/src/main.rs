@@ -9,6 +9,7 @@ use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
 use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
+use injex_transpile::{Language as TranspileLanguage, TranspileError};
 use injex_parser::{append_macro_trace, ParseError, Parser as IxParser};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,13 @@ enum Command {
         target_os: TargetOsArg,
     },
 
+    /// 仅检查 Injex 源文件的词法、语法与静态语义，不执行、不生成产物
+    Check {
+        /// 要检查的 .ix 源文件路径
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+
     /// 解释执行 Injex 源文件
     Run {
         /// 要运行的 .ix 源文件路径
@@ -60,6 +68,39 @@ enum Command {
         #[arg(long = "allow", value_name = "PERM")]
         allow: Vec<PermissionArg>,
     },
+
+    /// 将受限 C / Python 子集转译为 Injex 源码
+    Transpile {
+        /// 输入源文件（单文件）或源目录（批量）
+        #[arg(value_name = "PATH")]
+        input: PathBuf,
+
+        /// 输出 .ix 文件（单文件）或输出目录（批量）
+        #[arg(short = 'o', long = "output", value_name = "OUT")]
+        output: PathBuf,
+
+        /// 源语言；单文件时可省略并按扩展名推断
+        #[arg(long = "lang", value_enum, value_name = "LANG")]
+        lang: Option<TranspileLang>,
+    },
+}
+
+/// `injex transpile` 的源语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TranspileLang {
+    /// C 的 L1 子集。
+    C,
+    /// Python 的 L1 子集。
+    Python,
+}
+
+impl TranspileLang {
+    fn to_language(self) -> TranspileLanguage {
+        match self {
+            TranspileLang::C => TranspileLanguage::C,
+            TranspileLang::Python => TranspileLanguage::Python,
+        }
+    }
 }
 
 /// `--allow` 参数：内置权限名或 `<库名>.<权限名>`。
@@ -166,6 +207,8 @@ enum AppError {
         /// 错误描述。
         message: String,
     },
+    /// 转译错误（已自带 `文件:行:列:` 格式）。
+    Transpile(String),
 }
 
 impl fmt::Display for AppError {
@@ -178,6 +221,7 @@ impl fmt::Display for AppError {
                 "{}:{}:{}: {}: {}",
                 file.display(), pos.line, pos.column, category, message
             ),
+            AppError::Transpile(msg) => write!(f, "{}", msg),
         }
     }
 }
@@ -197,6 +241,12 @@ impl From<ParseError> for AppError {
 impl From<RuntimeError> for AppError {
     fn from(err: RuntimeError) -> Self {
         AppError::Located { file: PathBuf::new(), pos: err.pos, category: "运行时错误", message: err.message }
+    }
+}
+
+impl From<TranspileError> for AppError {
+    fn from(err: TranspileError) -> Self {
+        AppError::Transpile(err.to_string())
     }
 }
 
@@ -226,6 +276,21 @@ fn lower_file(file: &Path) -> Result<ir::Module, AppError> {
     })
 }
 
+/// 仅做词法、语法与静态语义检查，不执行程序、不生成任何产物。
+fn check_file(file: &Path) -> Result<(), AppError> {
+    ensure_file_exists(file)?;
+    let source = std::fs::read_to_string(file)
+        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| AppError::from(e).with_file(file))?;
+    let _program = IxParser::new(tokens)
+        .parse_program()
+        .map_err(|e| AppError::from(e).with_file(file))?;
+    println!("injex: check 通过 {}", file.display());
+    Ok(())
+}
+
 /// 检查源文件是否存在，若不存在则返回友好错误信息。
 fn ensure_file_exists(path: &Path) -> Result<(), AppError> {
     if !path.exists() {
@@ -235,6 +300,55 @@ fn ensure_file_exists(path: &Path) -> Result<(), AppError> {
         return Err(AppError::Plain(format!("路径不是文件: {}", path.display())));
     }
     Ok(())
+}
+
+/// 将受限 C / Python 子集转译为 Injex 源码，单文件或目录批量。
+fn transpile_source(
+    input: &Path,
+    output: &Path,
+    lang: Option<TranspileLang>,
+) -> Result<(), AppError> {
+    if !input.exists() {
+        return Err(AppError::Plain(format!("输入路径不存在: {}", input.display())));
+    }
+    if input.is_dir() {
+        let lang = lang.ok_or_else(|| {
+            AppError::Plain("批量转译目录时必须显式指定 --lang c|python".to_owned())
+        })?;
+        let report = injex_transpile::transpile_dir(input, output, lang.to_language())?;
+        println!(
+            "injex: 已批量转译 {} 个文件，报告 {}",
+            report.entries.len(),
+            report.report_path.display()
+        );
+        for entry in &report.entries {
+            println!(
+                "injex:   {} -> {}（成功 {}，TODO {}）",
+                entry.source, entry.output, entry.stats.success, entry.stats.todos
+            );
+        }
+        Ok(())
+    } else {
+        let result = injex_transpile::transpile_file(
+            input,
+            lang.map(TranspileLang::to_language),
+        )?;
+        if let Some(parent) = output.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    AppError::Plain(format!("创建输出目录 '{}' 失败: {}", parent.display(), e))
+                })?;
+            }
+        }
+        std::fs::write(output, &result.code).map_err(|e| {
+            AppError::Plain(format!("写入 '{}' 失败: {}", output.display(), e))
+        })?;
+        println!(
+            "injex: 已生成 {}（成功 {}，TODO {}）",
+            output.display(), result.stats.success, result.stats.todos
+        );
+        Ok(())
+    }
 }
 
 /// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
@@ -323,6 +437,8 @@ fn main() -> ExitCode {
         Command::Build { file, mode, output, allow, target_os } => {
             build_file(&file, mode, output, permissions_from(&allow), target_os.to_target_os())
         }
+        Command::Check { file } => check_file(&file),
+        Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
         Command::Run { file, allow } => match run_file(&file, permissions_from(&allow)) {
             Ok(lines) => {
                 for line in lines {

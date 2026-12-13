@@ -2,6 +2,31 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## v0.5 当前状态小结（截至 2026-12-13）
+
+- **版本**：v0.5「L1 转译器 + `injex check`」实现完成（待提交/CI）。
+- **`injex check`（已完成并验证）**：只做词法、语法、静态语义校验，不执行、不生成产物。
+  - [x] `Command::Check` + `check_file()`，复用 `Lexer` + `IxParser.parse_program()`。
+  - [x] 验证：`check tests/hello.ix` 通过（exit 0）；`check tests/exception_err_throw_i32.ix` 报
+    `语法错误: throw 需要 Error 或其子类，发现 i32`（exit 1）。
+- **`injex-transpile`（v0.5 阶段 X，已完成）**：
+  - [x] 新 crate `injex-transpile`；统一 `TransNode`/`Position`/`BinaryOp`/`Param` 中间表示；
+    `lib.rs` 提供 `transpile_source` / `transpile_file` / `transpile_dir`。
+  - [x] C 前端：手写词法 + 递归下降，覆盖函数/变量/if/while/for（`i++`）/return/printf/#define/类型映射；
+    浮点字面量、float/double、指针、不支持的格式符等输出 TODO，不硬错误、不静默丢弃。
+  - [x] Python 前端：缩进块解析，覆盖 def/return/if-elif-else/while/for range/print/f-string/list/类型推断；
+    重复赋值用 `Assign` 不重复 `let`；class/import/try/lambda 等输出 TODO。
+  - [x] `emit` 降级为 4 空格缩进 `.ix`；`print(...)` 空格连接多参数（对齐 Python `print`）。
+  - [x] `report.rs` 生成 `report.md`：逐文件成功/TODO/放弃统计 + TODO 明细（行号 + 原代码）。
+  - [x] CLI `injex transpile <file> -o <out.ix> [--lang]` 与目录批量 `--lang c|python`；统一错误格式。
+  - [x] 测试：C、Python 各 4 个 fixture（3 正常 + 1 TODO）；转译后 `injex check` 全通过、
+    `injex run` 输出与 `tests/transpile/expected/*.txt` 完全一致；报告 TODO 统计正确（C 合计 TODO=2，
+    Python 合计 TODO=3）。
+  - [x] CI 新增独立 `transpile` job：构建 CLI、批量转译、逐文件 check/run/diff、报告 grep 断言。
+  - [x] 文档：新增唯一权威映射表 `TRANSPILE.md` 与根目录 `README.md`，更新 `OVERVIEW.md`。
+- **明确不做**：L2/L3 语法、struct/类映射、C++/Java/JS、转译后自动编译运行；`.ixlib` 未开始。
+- **验证**：`cargo check --workspace` 通过；C/Python fixture 端到端 check/run/diff 全部通过；报告统计断言通过。
+
 ## v0.4 当前状态小结（截至 2026-12-13）
 
 - **版本**：v0.4 阶段 3「权限类化 + 模块自定义权限/异常类」实现完成（待提交/CI）；已推送基线 `9e7e32c`。

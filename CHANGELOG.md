@@ -5,6 +5,24 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（v0.5：L1 转译器 + injex check）
+
+- **`injex check`**：只做词法、语法与静态语义校验，不执行程序、不生成任何产物；复用 Lexer 与
+  `IxParser.parse_program()`，统一错误格式 `文件:行:列: 类别: 描述`。
+- **`injex-transpile` crate**：受限 C / Python L1 子集 → 统一 `TransNode` → `.ix` 文本；两个语言前端
+  独立词法/语法分析，转译器不依赖 injex lexer/parser，产物可直接通过 `injex check`。
+- **`injex transpile` 子命令**：单文件 `transpile <file> -o <out.ix> [--lang c|python]`（语言可省略时按
+  扩展名推断）与目录批量 `transpile <dir> -o <outdir> --lang c|python`（保留相对路径，生成 `report.md`）。
+- **TODO 不静默丢弃**：不可转译语法输出 `// TODO(transpile): [L行号] 原代码 — 原因` 注释，并计入逐文件
+  统计与报告明细。C 覆盖浮点字面量、`float`/`double`、指针、不支持的 `printf` 格式符；Python 覆盖
+  `class`/`import`/`try`/`lambda`、缩进不一致等。
+- **映射实现**：C 类型/函数/变量/if/while/for（`i++`）/printf→print；Python 类型推断、def/return、
+  if/elif/else、while、for range、f-string/print 多参数；`print(...)` 空格连接多参数输出一行。
+- **测试/CI**：C、Python 各 4 个 fixture（3 个正常 + 1 个 TODO），转译后 `injex check` 通过、
+  `injex run` 输出与预期一致；CI 新增独立 `transpile` job 验证 check/run/report 统计。
+- **文档**：新增唯一权威映射表 [`docs/TRANSPILE.md`](docs/TRANSPILE.md) 与根目录 `README.md`；
+  更新 `OVERVIEW.md`（v0.5、九个 crate、check/transpile）、`PROGRESS.md`、`CHANGELOG.md`。
+
 ### Added（v0.4 阶段 3：权限类化 + 模块自定义权限/异常类）
 
 - **内置权限类**：`PermissionClass` 成为 `injex-std` 的权威权限身份；`PermissionSet` 改为内置类集合与

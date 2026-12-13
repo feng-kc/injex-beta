@@ -864,6 +864,7 @@ dependencies = [
  "injex-lexer",
  "injex-parser",
  "injex-std",
+ "injex-transpile",
 ]
 
 [[package]]
@@ -918,6 +919,10 @@ dependencies = [
 
 [[package]]
 name = "injex-std"
+version = "0.1.0"
+
+[[package]]
+name = "injex-transpile"
 version = "0.1.0"
 
 [[package]]

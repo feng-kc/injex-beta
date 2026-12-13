@@ -1,0 +1,6 @@
+[package]
+name = "injex-transpile"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

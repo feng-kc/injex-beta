@@ -5,7 +5,10 @@
 已知缺陷请见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
 
 Injex 是一门静态类型、表达式导向的语言（`.ix`），语法风格介于 Rust 与 Python 之间。
-当前版本为 v0.4。
+当前版本为 v0.5。
+
+除 `.ix` 源码外，v0.5 起可将受限 C / Python 子集转译为 Injex 源码；映射表见
+[`TRANSPILE.md`](TRANSPILE.md)。
 
 ## 1. 整体流水线
 
@@ -43,7 +46,7 @@ Lexer ──► TokenKind / Position ──► Parser
 
 解释器、WASM 包与 LLVM 原生路径共享同一套 IR 语义（见第 5 节），行为保证一致；这是 CI 的核心验收方式。
 
-## 2. 八个 crate 的职责
+## 2. 九个 crate 的职责
 
 | crate | 职责 |
 | --- | --- |
@@ -54,9 +57,11 @@ Lexer ──► TokenKind / Position ──► Parser
 | `injex-std` | **权限单一权威层**：symbiosis API 签名、错误类别、权限映射表与宿主函数实现（见第 5 节） |
 | `injex-codegen` | 两个后端：`wasm.rs`（IxIR→wasm32）、LLVM 后端（IxIR→LLVM IR）；`pkg.rs` 打包 `.injx` |
 | `injex-runtime` | WASM 宿主：wasmtime + WASI，读 manifest 构造权限、注册 host function、OS 限制校验 |
-| `injex-cli` | 命令行入口：`run` / `build` 子命令、参数解析（`--allow`、`--target-os`）、统一错误格式化 |
+| `injex-transpile` | v0.5：受限 C / Python L1 子集 → 统一 `TransNode` → `.ix` 文本；TODO 收集与 `report.md` |
+| `injex-cli` | 命令行入口：`run` / `build` / `check` / `transpile` 子命令、参数解析（`--allow`、`--target-os`、`--lang`）、统一错误格式化 |
 
 `injex-std` 被解释器与 runtime 共同依赖，是两者语义一致性的根基。
+`injex-transpile` 不依赖 injex lexer/parser，独立产出供 `injex check` / `injex run` 消费的 `.ix` 文本。
 
 ## 3. 关键设计决策
 
@@ -158,6 +163,22 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
 - `Process { pid: i64, name: string }`
 - `Handle { pid: i64, id: i64 }`（`opaque = true`，禁止字面量构造）
 
+### 3.6 L1 转译器（v0.5）
+
+`injex transpile` 将受限 C / Python 子集转为 Injex 源码，映射规则唯一权威见 [`TRANSPILE.md`](TRANSPILE.md)。
+
+- 两个语言前端各自独立词法/语法分析，但都降为统一的 `TransNode` 中间表示，再由 `emit` 生成 `.ix` 文本。
+- 转译器**不依赖** injex lexer/parser 产物；产物由 `injex check` 做词法/语法/静态校验，确保可直接通过。
+- **不可转译语法绝不静默丢弃**：一律输出 `// TODO(transpile): [L行号] 原代码 — 原因` 注释，并计入逐文件统计与 `report.md`。
+  - C：浮点字面量、`float`/`double` 声明、指针、不支持的 `printf` 格式符等。
+  - Python：`class`、`import`、`try`、`lambda`、缩进不一致等。
+- 类型/语句映射要点：C `int`/`long`→`i32`/`i64`、`char*`→`string`、`printf`→`print`；Python `int`→`i32`、
+  `list`→`Vec<i32>`、`range()`→`while`、f-string 与 `print` 多参数→`print(...)`。
+- `print(...)` 以空格连接多参数输出一行，与 Python `print` 一致；C `printf` 的紧凑格式依赖空格对齐语义（见 `TRANSPILE.md`）。
+- CLI：`injex transpile <file> -o <out.ix> [--lang c|python]`（单文件，语言可省略时按扩展名推断）；
+  `injex transpile <dir> -o <outdir> --lang c`（目录批量，生成 `report.md`）。
+- 明确不做：L2/L3 语法、struct/类映射、C++/Java/JS、转译后自动编译运行。
+
 ## 4. 错误与诊断
 
 统一格式：`文件:行:列: 类别: 描述`，类别为 `词法错误 / 语法错误 / 运行时错误 / IR 错误`。
@@ -165,8 +186,11 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
 
 ## 5. 版本与后续
 
-当前版本 v0.4，已完成 struct、impl 方法、Vec/i64、symbiosis 结构化 API 重构，以及 `print(i64)`、
+当前版本 v0.5。v0.4 已完成 struct、impl 方法、Vec/i64、symbiosis 结构化 API 重构，以及 `print(i64)`、
 WASM `Vec.push` 扩容和原生后端 struct/Vec 三项缺陷修复；`class` 作为 `struct` 等价关键字加入。
-阶段 1 已完成异常类与 `throw/catch`（解释器/WASM 一致），原生异常支持仍开放。
-阶段 2 已完成纯编译期声明宏：parser 产出 AST 后展开、校验前完成，后端零改动。
-尚未实现：`.ixlib` 库系统、宏导出/跨库共享、空 Vec 的元素类型推断；已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
+异常类与 `throw/catch`（解释器/WASM 一致）已完成，原生异常支持仍开放。
+纯编译期声明宏已完成：parser 产出 AST 后展开、校验前完成，后端零改动。
+v0.5 新增 `injex check`（只词法/语法/静态校验，不执行）与 L1 受限 C / Python 转译器 `injex transpile`。
+
+尚未实现：`.ixlib` 库系统、宏导出/跨库共享、空 Vec 的元素类型推断、原生后端异常；L2/L3 转译语法不在范围内。
+已知限制见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
