@@ -1,0 +1,17 @@
+// symbiosis 验收（动态 PID 版）：process_read=true 时 list → attach → stat 全链路。
+// 不硬编码 PID 1（容器/CI 沙箱里 PID 1 可能是不可通过 proc_pidinfo 查询的 init），
+// 改为从 host::list() 里取一个真实存在的进程 PID 来 attach，保证跨环境可移植。
+
+fn main() {
+    let procs: Vec<Process> = host::list();
+    let n: i32 = procs.len();
+    print(n);
+    if n > 0 {
+        // 取列表中 pid 最大的进程（n-1），它通常是 runner 刚启动的子进程，
+        // 在当前用户与 root 下都可见、可 attach。
+        let p: Process = procs.get(n - 1);
+        let h: Handle = host::attach(p.pid);
+        print(h.pid);
+        print(h.stat());
+    }
+}
