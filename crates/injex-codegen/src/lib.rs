@@ -354,6 +354,7 @@ fn define_report_uncaught<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
+    target: CodegenTarget,
 ) -> Result<(), CodegenError> {
     let i8ptr = ctx.ptr_type(AddressSpace::default());
     // fprintf(i8* stream, i8* fmt, ...) -> i32
@@ -363,10 +364,6 @@ fn define_report_uncaught<'ctx>(
     let fprintf = module
         .get_function("fprintf")
         .unwrap_or_else(|| module.add_function("fprintf", fprintf_ty, Some(Linkage::External)));
-    // stderr: 外部全局 FILE*。
-    let stderr = module
-        .get_global("stderr")
-        .unwrap_or_else(|| module.add_global(i8ptr, None, "stderr"));
 
     let reporter_ty = ctx.void_type().fn_type(&[i8ptr.into(), i8ptr.into()], false);
     let reporter = module.add_function("ix_report_uncaught", reporter_ty, None);
@@ -378,9 +375,34 @@ fn define_report_uncaught<'ctx>(
         .build_global_string_ptr("Uncaught %s: %s\n", "uncaught_fmt")
         .map_err(builder_err)?
         .as_pointer_value();
-    let stderr_val = builder
-        .build_load(i8ptr, stderr.as_pointer_value(), "stderr_val")
-        .map_err(builder_err)?;
+    // stderr 的取法随 CRT 不同：glibc 导出全局 FILE* stderr；MSVC（VS2015+ UCRT）
+    // 把 stderr 定义为宏 __acrt_iob_func(2)，不导出同名符号，直接引用会 LNK2019。
+    let stderr_val: BasicValueEnum<'ctx> = match target {
+        CodegenTarget::Elf => {
+            let stderr = module
+                .get_global("stderr")
+                .unwrap_or_else(|| module.add_global(i8ptr, None, "stderr"));
+            builder
+                .build_load(i8ptr, stderr.as_pointer_value(), "stderr_val")
+                .map_err(builder_err)?
+        }
+        CodegenTarget::Exe => {
+            let i32ty = ctx.i32_type();
+            let iob_ty = i8ptr.fn_type(&[i32ty.into()], false);
+            let iob = module.get_function("__acrt_iob_func").unwrap_or_else(|| {
+                module.add_function("__acrt_iob_func", iob_ty, Some(Linkage::External))
+            });
+            let call = builder
+                .build_call(iob, &[i32ty.const_int(2, false).into()], "stderr_val")
+                .map_err(builder_err)?;
+            match call.try_as_basic_value() {
+                ValueKind::Basic(v) => v,
+                ValueKind::Instruction(_) => {
+                    return Err(CodegenError { message: "__acrt_iob_func 无返回值".to_owned() });
+                }
+            }
+        }
+    };
     builder
         .build_call(
             fprintf,
@@ -610,7 +632,7 @@ fn build_module<'ctx>(
     declare_malloc(ctx, &module);
     let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
-    define_report_uncaught(ctx, &module, &builder)?;
+    define_report_uncaught(ctx, &module, &builder, target)?;
 
     let native_layouts: Vec<NativeStructLayout> =
         ix.structs.iter().map(native_struct_layout).collect();

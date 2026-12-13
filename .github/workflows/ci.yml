@@ -158,16 +158,17 @@ jobs:
           & $cli run tests/exceptions_native.ix > .\native_interp.out
           & .\exceptions_native.exe > .\native_exe.out
           Get-Content .\native_exe.out
-          if ((Get-FileHash .\native_interp.out).Hash -ne (Get-FileHash .\native_exe.out).Hash) {
-            throw 'EXE 输出与解释器不一致'
-          }
+          # MSVC CRT 把 \n 翻译成 CRLF，解释器输出为 LF；按行归一化后比较语义内容
+          $a = (Get-Content .\native_interp.out) -join "`n"
+          $b = (Get-Content .\native_exe.out) -join "`n"
+          if ($a -ne $b) { throw 'EXE 输出与解释器不一致' }
           # 既有异常 fixture 逐个 EXE 验收
           foreach ($f in @('exceptions_basic', 'exceptions_crosslib')) {
             & $cli build "tests\$f.ix" -m exe -o ".\$f.exe"
             if ($LASTEXITCODE -ne 0) { throw "构建 $f EXE 失败" }
             & $cli run "tests\$f.ix" > ".\$f.interp.out"
             & ".\$f.exe" > ".\$f.exe.out"
-            if ((Get-FileHash ".\$f.interp.out").Hash -ne (Get-FileHash ".\$f.exe.out").Hash) {
+            if (((Get-Content ".\$f.interp.out") -join "`n") -ne ((Get-Content ".\$f.exe.out") -join "`n")) {
               throw "$f 的 EXE 输出与解释器不一致"
             }
           }
