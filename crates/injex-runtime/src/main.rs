@@ -18,7 +18,8 @@ use zip::ZipArchive;
 
 use injex_std::{
     host_attach, host_list, host_spawn, inject_library, mem_read, mem_write, net_request,
-    Error as IxError, HostContext, PermissionSet, ProcessInfo, TargetOs,
+    Error as IxError, HostContext, LibraryPermissionRegistry, LibraryPermissions, PermissionSet,
+    ProcessInfo, QualifiedPermission, TargetOs,
 };
 
 const MANIFEST_NAME: &str = "manifest.toml";
@@ -71,7 +72,9 @@ fn run() -> Result<ExitCode> {
     let wasm_bytes = read_entry_bytes(&mut archive, WASM_NAME)?;
 
     let entry = parse_field(&manifest, "injex", "entry").unwrap_or_else(|| "main".to_owned());
-    let permissions = parse_permissions(&manifest);
+    let permissions = parse_permissions(&manifest)?;
+    let library_registry = load_library_registry(&mut archive)?;
+    validate_extra_permissions(&permissions, &library_registry)?;
 
     // OS 限制：manifest [target].os 缺省为 any（不限制）。
     let target_os = match parse_field(&manifest, "target", "os") {
@@ -147,7 +150,7 @@ fn parse_field(manifest: &str, section: &str, key: &str) -> Option<String> {
 }
 
 /// 从 manifest `[permissions]` 解析权限。缺失字段默认 false（拒绝）。
-fn parse_permissions(manifest: &str) -> PermissionSet {
+fn parse_permissions(manifest: &str) -> Result<PermissionSet> {
     fn read_bool(manifest: &str, key: &str) -> bool {
         if let Some(body) = manifest.split("[permissions]").nth(1) {
             let body = body.split("\n[").next().unwrap_or(body);
@@ -162,11 +165,91 @@ fn parse_permissions(manifest: &str) -> PermissionSet {
         }
         false
     }
-    PermissionSet {
-        process_read: read_bool(manifest, "process_read"),
-        inject: read_bool(manifest, "inject"),
-        network: read_bool(manifest, "network"),
+
+    fn read_extra(manifest: &str) -> Result<Vec<QualifiedPermission>> {
+        let Some(body) = manifest.split("[permissions]").nth(1) else {
+            return Ok(Vec::new());
+        };
+        let body = body.split("\n[").next().unwrap_or(body);
+        for line in body.lines() {
+            let line = line.trim();
+            let Some(value) = line.strip_prefix("extra") else {
+                continue;
+            };
+            let Some(value) = value.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let value = value.trim();
+            let Some(inner) = value
+                .strip_prefix('[')
+                .and_then(|value| value.strip_suffix(']'))
+            else {
+                return Err(anyhow!("manifest [permissions].extra 必须是字符串数组"));
+            };
+            let mut extras = Vec::new();
+            for item in inner.split(',') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let raw = item
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(item);
+                let permission: QualifiedPermission = raw.parse().map_err(|e| {
+                    anyhow!("manifest extra 权限 '{}' 非法: {}", raw, e)
+                })?;
+                extras.push(permission);
+            }
+            return Ok(extras);
+        }
+        Ok(Vec::new())
     }
+
+    let mut set = PermissionSet::from_flags(
+        read_bool(manifest, "process_read"),
+        read_bool(manifest, "inject"),
+        read_bool(manifest, "network"),
+    );
+    for permission in read_extra(manifest)? {
+        set.grant_extra(permission);
+    }
+    Ok(set)
+}
+
+/// 从 `.injx` 包内 `lib/*/manifest.toml` 读取库权限声明，填充 runtime 注册表。
+/// 这里只建立权限元数据链路，不做库 wasm/IR 的动态加载。
+fn load_library_registry(archive: &mut ZipArchive<File>) -> Result<LibraryPermissionRegistry> {
+    let mut registry = LibraryPermissionRegistry::default();
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .with_context(|| format!("读取包内第 {} 项失败", index))?;
+        let name = entry.name().to_owned();
+        if !(name.starts_with("lib/") && name.ends_with("/manifest.toml")) {
+            continue;
+        }
+        let mut text = String::new();
+        entry
+            .read_to_string(&mut text)
+            .with_context(|| format!("读取库清单 '{}' 失败", name))?;
+        let decl = LibraryPermissions::parse(&text)
+            .with_context(|| format!("解析库清单 '{}' 失败", name))?;
+        decl.register_into(&mut registry)
+            .with_context(|| format!("登记库清单 '{}' 失败", name))?;
+    }
+    Ok(registry)
+}
+
+/// runtime 加载时校验 `extra` 授权：必须存在于某个库 manifest 的
+/// `[exports].permissions` 中；未导出、拼错或未携带库清单一律拒绝。
+fn validate_extra_permissions(
+    permissions: &PermissionSet,
+    registry: &LibraryPermissionRegistry,
+) -> Result<()> {
+    registry
+        .validate_grants(permissions)
+        .map_err(|e| anyhow!("{}", e))
 }
 
 fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<String> {
@@ -589,4 +672,38 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use injex_std::PermissionClass;
+
+    #[test]
+    fn parse_permissions_reads_extra() {
+        let manifest = "[permissions]\nprocess_read = true\ninject = false\nnetwork = false\nextra = [\"stringx.NetProxy\", \"other.Allow\"]\n";
+        let permissions = parse_permissions(manifest).unwrap();
+        assert!(permissions.allows(PermissionClass::ProcessRead));
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        let q: QualifiedPermission = "other.Allow".parse().unwrap();
+        assert!(permissions.contains_extra(&p));
+        assert!(permissions.contains_extra(&q));
+    }
+
+    #[test]
+    fn parse_permissions_rejects_malformed_extra() {
+        let manifest = "[permissions]\nextra = [\"stringx.NetProxy.extra\"]\n";
+        assert!(parse_permissions(manifest).is_err());
+    }
+
+    #[test]
+    fn validate_extra_permissions_rejects_undeclared() {
+        let manifest = "[permissions]\nextra = [\"stringx.NetProxy\"]\n";
+        let permissions = parse_permissions(manifest).unwrap();
+        let mut registry = LibraryPermissionRegistry::default();
+        assert!(validate_extra_permissions(&permissions, &registry).is_err());
+
+        registry.declare("stringx", "NetProxy").unwrap();
+        assert!(validate_extra_permissions(&permissions, &registry).is_ok());
+    }
 }

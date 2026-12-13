@@ -60,6 +60,8 @@ pub enum TokenKind {
     Struct,
     /// `class`（与 `struct` 等价）
     Class,
+    /// `permission`（库自定义权限类定义）
+    Permission,
     /// `throw`
     Throw,
     /// `try`
@@ -167,6 +169,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Use => write!(f, "`use`"),
             TokenKind::Struct => write!(f, "`struct`"),
             TokenKind::Class => write!(f, "`class`"),
+            TokenKind::Permission => write!(f, "`permission`"),
             TokenKind::Throw => write!(f, "`throw`"),
             TokenKind::Try => write!(f, "`try`"),
             TokenKind::Catch => write!(f, "`catch`"),
@@ -534,6 +537,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "use" => TokenKind::Use,
         "struct" => TokenKind::Struct,
         "class" => TokenKind::Class,
+        "permission" => TokenKind::Permission,
         "throw" => TokenKind::Throw,
         "try" => TokenKind::Try,
         "catch" => TokenKind::Catch,
@@ -588,6 +592,12 @@ mod tests {
     fn tokenizes_class_keyword() {
         let tokens = Lexer::new("class P { n: i32 }").tokenize().unwrap();
         assert_eq!(tokens[0].kind, TokenKind::Class);
+    }
+
+    #[test]
+    fn tokenizes_permission_keyword() {
+        let tokens = Lexer::new("permission NetProxy {}").tokenize().unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Permission);
     }
 
     #[test]

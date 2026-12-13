@@ -4,7 +4,7 @@
 
 ## v0.4 当前状态小结（截至 2026-12-13）
 
-- **版本**：v0.4 阶段 2「声明宏」完成（待提交/CI）；上一提交 `2df416b`。
+- **版本**：v0.4 阶段 3「权限类化 + 模块自定义权限/异常类」实现完成（待提交/CI）；已推送基线 `9e7e32c`。
 - **阶段 0（已验证）**：已知缺陷清偿 + `class` 关键字。三项指定缺陷全部修复：
   - [x] A1 `print(i64)` 不截断：IR/LLVM `printf("%lld")`/WASM 逐位输出，回归 `tests/print_i64.ix`。
   - [x] A2 WASM `Vec.push` 扩容：倍增分配 + `memory.copy` + 更新 `{ptr,len,cap}`，回归 `tests/vec_grow.ix`。
@@ -28,12 +28,25 @@
     IR/解释器/WASM/codegen 逻辑零改动。
   - [x] 递归深度上限 64；未定义宏/无匹配规则/超限/展开后类型错误均带 `宏调用链` 编译期诊断。
   - [x] 回归：`macros_basic` 解释器与 WASM 输出一致；四个宏错误 fixture 覆盖诊断路径。
+- **阶段 3（本轮实现）**：权限类化 + 模块自定义权限/异常类。
+  - [x] `PermissionClass` / `PermissionSet` 改为类身份 + 授权集合；`grant` / `grant_extra` 是唯一写入口，
+    旧三布尔权限通过 `from_flags` / `allows` 兼容，行为不变。
+  - [x] CLI `--allow` 兼容旧名并支持 `<库名>.<权限名>`；manifest 写出并解析 `[permissions].extra`；
+    runtime 未授权/拼错/未导出的 `extra` 均拒绝运行并指出限定名。
+  - [x] 顶层 `permission NetProxy { }` 语法；重名与内置名重定义编译期拒绝；不支持继承、组合、参数。
+  - [x] 库 manifest `[permissions].defined` + `[exports].permissions` 子集校验；runtime 从
+    `.injx` 包内 `lib/*/manifest.toml` 填充权限注册表。
+  - [x] 跨库异常类以静态链接模拟验证：`class ProxyError : Error` 库侧抛出、使用者按具体类或 `Error`
+    捕获；解释器与 WASM 输出一致，异常不参与权限。
+  - [x] 安全自查：新增 `SECURITY.md` 记录全部授权入口与“无隐式授权”结论；ISSUE-6 的 `.ixlib`
+    宏方案 a/b 已挂为库系统开场决策项，本阶段未开始 `.ixlib`。
 - **验证**：`cargo test --workspace` 通过；`cargo clippy --workspace -- -D warnings` 零 warning；
   CI YAML 语法校验通过；阶段 0 的 Linux 实机 ELF 验证保持有效记录。
 - **仍开放**：ISSUE-4 空 Vec `[]` 的非 `i32` 元素类型推断；ISSUE-5 原生后端暂不支持异常；
-  `.ixlib` 库系统与宏导出/跨库共享尚未开始。
+  ISSUE-6 宏导出/跨库共享与完整 `.ixlib` 库系统（编译/`use`/链接/缓存）尚未开始。
 - **文档**：架构/能力矩阵 [`OVERVIEW.md`](OVERVIEW.md)、语法 [`LANGUAGE.md`](LANGUAGE.md)、
-  包格式与内存 ABI [`INJX_FORMAT.md`](INJX_FORMAT.md)、缺陷状态 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
+  包格式与内存 ABI [`INJX_FORMAT.md`](INJX_FORMAT.md)、安全模型 [`SECURITY.md`](SECURITY.md)、
+  缺陷状态 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)。
 
 ## v0.3 历史状态小结（截至 2026-12-13）
 

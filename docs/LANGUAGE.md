@@ -411,3 +411,37 @@ symbiosis 是 Injex 标准库中一等公民的注入/操控模块。当前已�
 
 原生模式由 `injex-std` 提供宿主实现；包模式（`.injx`）经 wasmtime host function 桥接，
 权限来自 `manifest.toml` 的 `[permissions]` 段。两种模式行为一致。
+
+## 16. 权限类与库自定义权限（v0.4 阶段 3）
+
+内置权限类由 prelude 预置，用户不可重定义：
+
+```ix
+permission ProcessRead { }   // 内部实现，语法形式在本阶段固定为空体
+permission Inject { }
+permission Network { }
+```
+
+现有三个布尔权限 `process_read` / `inject` / `network` 是这三个内置类的兼容视图；所有 API 检查统一为
+“当前授权集是否包含所需权限类”。CLI `--allow process-read|inject|network` 与 manifest
+`[permissions]` 的旧字段保持向后兼容。
+
+库作者可以定义自定义权限类：
+
+```ix
+permission NetProxy { }
+```
+
+规则：
+
+- 自定义权限默认拒绝，没有任何隐式授权路径。
+- 使用者必须在 manifest 中显式声明：
+  `[permissions] extra = ["stringx.NetProxy"]`；CLI 对应 `--allow stringx.NetProxy`。
+- 库 manifest 必须通过 `[permissions].defined` 列出全部定义，并通过 `[exports].permissions`
+  导出允许使用者申请的子集；导出集合必须是定义集合的子集。
+- runtime 加载时校验 `extra` 中每个 `<库名>.<权限名>` 都存在于对应库的导出清单；
+  拼错、未定义或未导出均拒绝运行。
+- 不支持权限继承、组合、参数化或运行时升降级。
+
+模块自定义异常类不参与权限系统：库可定义 `class ProxyError : Error` 并 `throw`，
+使用者可按普通类型链 `catch`（包括 `Error` 兜底），无需任何授权。

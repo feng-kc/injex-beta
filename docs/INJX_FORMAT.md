@@ -30,6 +30,7 @@ os = "windows"         # any | windows | linux | macos
 process_read = false
 inject = false
 network = false
+extra = ["stringx.NetProxy"]   # 可选：库自定义权限，格式 <库名>.<权限名>
 ```
 
 ### 字段说明
@@ -46,15 +47,43 @@ network = false
   - `process_read`：`host::list()` / `host::attach(pid)` / `mem::read(handle,addr,len)`。
   - `inject`：`host::spawn(path)` / `inject::library(handle,path)` / `mem::write(handle,addr,data)`。
   - `network`：`net::request(url) -> string`（仅 `http://`）。
+  - `extra`：库自定义权限字符串数组，元素格式 `<库名>.<权限名>`；默认空，绝不隐式授权。
 
 权限检查由 `injex-runtime` 在调用 host function 时执行；未声明的权限被调用将产生 `PermissionDenied`
-运行时错误（消息明确指出缺失的 permission 字段，不 panic）。
+运行时错误（消息明确指出缺失的内置权限字段或 `<库名>.<权限名>`，不 panic）。
+
+`--allow` 接受旧名 `process-read` / `inject` / `network`，也接受 `<库名>.<权限名>`；后者写入
+`[permissions].extra`。runtime 加载包时从 `lib/*/manifest.toml` 读取库权限声明，只认可库
+`[exports].permissions` 中导出的权限；未声明、拼错或未导出的 `extra` 一律拒绝运行。
 
 该格式已在阶段 3 实现、阶段 4 接入权限检查、阶段 5 加入 OS 限制：
 `injex build <file> -m pkg [--allow <perm>] [--target-os <OS>]`
 生成符合上述结构的包，`injex-runtime` 读取 manifest 与 `code/main.wasm` 执行。
-CLI 的 `--allow process-read|inject|network` 与 manifest 权限一一对应；
+CLI 的旧 `--allow process-read|inject|network` 与 manifest 内置权限一一对应；
 `--target-os any|windows|linux|macos` 与 manifest `[target].os` 一一对应。
+
+### 库 manifest 的权限声明（v0.4 阶段 3）
+
+库清单除旧 `.ixlib` 计划的 `[exports].modules` 外，新增权限元数据：
+
+```toml
+[package]
+name = "stringx"
+
+[exports]
+modules = ["proxy"]
+permissions = ["NetProxy"]        # 允许使用者申请的子集
+
+[permissions]
+process_read = false
+inject = false
+network = false
+defined = ["NetProxy", "Private"] # 库定义的全部权限
+```
+
+规则：`exports.permissions` 必须是 `permissions.defined` 的子集；未导出的定义不能被使用者授权。
+当前 `.injx` 包可在 `lib/<库名>/manifest.toml` 携带这些声明供 runtime 校验；完整 `.ixlib`
+编译、`use` 静态链接与全局缓存仍属后续阶段。
 
 ## 运行时内存 ABI（v0.4）
 

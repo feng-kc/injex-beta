@@ -198,6 +198,20 @@ jobs:
           echo "--- wasm ---"; echo "$wasm"
           test "$wasm" = "$expected"
 
+      - name: 跨库异常类（静态链接模拟，解释器与 WASM 输出一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          RT=target/debug/injex-runtime
+          expected=$'503\nproxy-down\nproxy-down\ncrosslib-done'
+          interp=$("$CLI" run tests/exceptions_crosslib.ix)
+          echo "--- interp ---"; echo "$interp"
+          test "$interp" = "$expected"
+          "$CLI" build tests/exceptions_crosslib.ix -m pkg -o /tmp/exceptions_crosslib.injx
+          wasm=$("$RT" /tmp/exceptions_crosslib.injx)
+          echo "--- wasm ---"; echo "$wasm"
+          test "$wasm" = "$expected"
+
       - name: 未捕获异常（解释器与 WASM stderr/退出码一致）
         run: |
           set -euo pipefail

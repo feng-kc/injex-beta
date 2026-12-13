@@ -6,12 +6,16 @@
 //! 本 crate 是解释器模式与 WASM 运行时模式共用的单一权威层：API 签名、错误
 //! 约定、权限映射表在此一次定型，两个前端只做参数/返回值的适配。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::str::FromStr;
 
-/// symbiosis 权限（对应 manifest.toml 的 `[permissions]` 字段）。
+/// 内置权限类 ID（prelude 权限类在 Rust 侧的表示）。
+///
+/// 三个内置类分别对应 manifest.toml 的 `[permissions]` 字段；本阶段语法形式
+/// 尚未引入，权限类只在 `injex-std` 内部表达。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Permission {
+pub enum PermissionClass {
     /// 允许枚举进程、附加进程、读取进程内存。
     ProcessRead,
     /// 允许注入/写入目标进程（本阶段仅占位）。
@@ -20,20 +24,116 @@ pub enum Permission {
     Network,
 }
 
-impl Permission {
+/// 兼容旧调用点的内置权限类别名。
+pub type Permission = PermissionClass;
+
+impl PermissionClass {
     /// manifest 中的字段名。
     pub fn field_name(self) -> &'static str {
         match self {
-            Permission::ProcessRead => "process_read",
-            Permission::Inject => "inject",
-            Permission::Network => "network",
+            PermissionClass::ProcessRead => "process_read",
+            PermissionClass::Inject => "inject",
+            PermissionClass::Network => "network",
         }
     }
 }
 
-impl fmt::Display for Permission {
+impl fmt::Display for PermissionClass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.field_name())
+    }
+}
+
+/// 库自定义权限的限定名：`<库名>.<权限名>`。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct QualifiedPermission {
+    /// 库名（如 `stringx`）。
+    pub library: String,
+    /// 权限类名（如 `NetProxy`）。
+    pub permission: String,
+}
+
+impl QualifiedPermission {
+    /// 构造并校验限定名。库名允许字母、数字、`_`、`-`；权限名允许字母、数字、`_`；
+    /// 两者都不能以数字开头。
+    pub fn new(
+        library: impl Into<String>,
+        permission: impl Into<String>,
+    ) -> std::result::Result<Self, String> {
+        let library = library.into();
+        let permission = permission.into();
+        if !valid_library_name(&library) {
+            return Err(format!(
+                "非法库名 '{}'（只允许字母、数字、_ 和 -，且不能以数字开头）",
+                library
+            ));
+        }
+        if !valid_permission_name(&permission) {
+            return Err(format!(
+                "非法权限名 '{}'（只允许字母、数字和 _，且不能以数字开头）",
+                permission
+            ));
+        }
+        Ok(Self { library, permission })
+    }
+}
+
+fn valid_library_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn valid_permission_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl fmt::Display for QualifiedPermission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.library, self.permission)
+    }
+}
+
+impl FromStr for QualifiedPermission {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        let mut parts = s.trim().split('.');
+        let library = parts.next().unwrap_or("");
+        let permission = parts.next().unwrap_or("");
+        if parts.next().is_some() {
+            return Err(format!(
+                "权限限定名 '{}' 格式错误，应为 <库名>.<权限名>",
+                s
+            ));
+        }
+        Self::new(library, permission)
+    }
+}
+
+/// 权限检查所需的权限：内置类或库自定义类。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequiredPermission {
+    /// 内置权限类（manifest `[permissions]` 的旧三字段）。
+    Builtin(PermissionClass),
+    /// 库自定义权限类（manifest `[permissions].extra`）。
+    Extra(QualifiedPermission),
+}
+
+impl fmt::Display for RequiredPermission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RequiredPermission::Builtin(p) => write!(f, "{}", p),
+            RequiredPermission::Extra(p) => write!(f, "{}", p),
+        }
     }
 }
 
@@ -44,8 +144,8 @@ pub enum Error {
     PermissionDenied {
         /// 被调用的 API 名（如 `host::list`）。
         api: &'static str,
-        /// 缺少的权限字段（如 `process_read`）。
-        permission: Permission,
+        /// 缺少的权限（内置类或 `<库名>.<权限名>`）。
+        permission: RequiredPermission,
     },
     /// 目标进程不存在。
     ProcessNotFound {
@@ -71,13 +171,20 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::PermissionDenied { api, permission } => write!(
-                f,
-                "PermissionDenied: '{}' 需要权限 '{}'（manifest [permissions].{} 为 false）",
-                api,
-                permission.field_name(),
-                permission.field_name()
-            ),
+            Error::PermissionDenied { api, permission } => match permission {
+                RequiredPermission::Builtin(p) => write!(
+                    f,
+                    "PermissionDenied: '{}' 需要权限 '{}'（manifest [permissions].{} 为 false）",
+                    api,
+                    p.field_name(),
+                    p.field_name()
+                ),
+                RequiredPermission::Extra(p) => write!(
+                    f,
+                    "PermissionDenied: '{}' 需要库权限 '{}'（manifest [permissions].extra 未授权）",
+                    api, p
+                ),
+            },
             Error::ProcessNotFound { pid } => write!(f, "ProcessNotFound: 进程 {} 不存在", pid),
             Error::InvalidHandle { handle } => write!(f, "InvalidHandle: 句柄 {} 无效", handle),
             Error::NotImplemented { api } => {
@@ -93,24 +200,24 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// 权限映射表：API → 所需权限，一次定型。
+/// 权限映射表：API → 所需权限类，一次定型。
 ///
 /// - `process_read`：`host::list` / `host::attach` / `mem::read`
 /// - `inject`：`mem::write` / `inject::library`（本阶段占位）
 /// - `network`：预留网络 API（本阶段占位）
-pub const API_PERMISSIONS: &[(&str, Permission)] = &[
-    ("host::list", Permission::ProcessRead),
-    ("host::attach", Permission::ProcessRead),
-    ("__handle_stat", Permission::ProcessRead),
-    ("__handle_read", Permission::ProcessRead),
-    ("__handle_write", Permission::Inject),
-    ("inject::library", Permission::Inject),
-    ("host::spawn", Permission::Inject),
-    ("net::request", Permission::Network),
+pub const API_PERMISSIONS: &[(&str, PermissionClass)] = &[
+    ("host::list", PermissionClass::ProcessRead),
+    ("host::attach", PermissionClass::ProcessRead),
+    ("__handle_stat", PermissionClass::ProcessRead),
+    ("__handle_read", PermissionClass::ProcessRead),
+    ("__handle_write", PermissionClass::Inject),
+    ("inject::library", PermissionClass::Inject),
+    ("host::spawn", PermissionClass::Inject),
+    ("net::request", PermissionClass::Network),
 ];
 
-/// 查询 API 所需权限。返回 `None` 表示未知 API。
-pub fn permission_for(api: &str) -> Option<Permission> {
+/// 查询 API 所需权限类。返回 `None` 表示未知 API。
+pub fn permission_for(api: &str) -> Option<PermissionClass> {
     API_PERMISSIONS
         .iter()
         .find(|(name, _)| *name == api)
@@ -122,53 +229,289 @@ pub fn is_symbiosis_api(api: &str) -> bool {
     permission_for(api).is_some()
 }
 
-/// 从 manifest.toml 解析出的权限集合。
+/// 当前授权集；默认空集表示全部拒绝。
+///
+/// 三个内置布尔权限在 CLI / manifest 层仍可读写，但都通过 `from_flags` 与
+/// `allows` 转成权限类集合；库自定义权限通过 `grant_extra` 写入。二者共同
+/// 构成唯一授权集。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermissionSet {
-    /// `process_read`
-    pub process_read: bool,
-    /// `inject`
-    pub inject: bool,
-    /// `network`
-    pub network: bool,
+    granted: HashSet<PermissionClass>,
+    extra: BTreeSet<QualifiedPermission>,
 }
 
 impl PermissionSet {
-    /// 全部拒绝（默认）。
+    /// 全部拒绝（默认，空集）。
     pub fn deny_all() -> Self {
         Self::default()
     }
 
-    /// 全部允许。
+    /// 全部允许（仅内置权限；自定义权限默认仍拒绝）。
     pub fn allow_all() -> Self {
-        Self {
-            process_read: true,
-            inject: true,
-            network: true,
-        }
+        let mut set = Self::deny_all();
+        set.grant(PermissionClass::ProcessRead);
+        set.grant(PermissionClass::Inject);
+        set.grant(PermissionClass::Network);
+        set
     }
 
-    /// 查询某权限是否授予。
-    pub fn allows(&self, p: Permission) -> bool {
-        match p {
-            Permission::ProcessRead => self.process_read,
-            Permission::Inject => self.inject,
-            Permission::Network => self.network,
+    /// 由旧三个布尔字段构造授权集（CLI / manifest 兼容入口）。
+    pub fn from_flags(process_read: bool, inject: bool, network: bool) -> Self {
+        let mut set = Self::deny_all();
+        if process_read {
+            set.grant(PermissionClass::ProcessRead);
         }
+        if inject {
+            set.grant(PermissionClass::Inject);
+        }
+        if network {
+            set.grant(PermissionClass::Network);
+        }
+        set
     }
 
-    /// 对 API 执行权限检查。拒绝时返回固定错误类别 `PermissionDenied`，
-    /// 消息中明确指出缺少的 permission 字段（由 Error::Display 负责）。
+    /// 显式授予一个内置权限类。
+    pub fn grant(&mut self, class: PermissionClass) -> &mut Self {
+        self.granted.insert(class);
+        self
+    }
+
+    /// 显式授予一个库自定义权限类。
+    pub fn grant_extra(&mut self, permission: QualifiedPermission) -> &mut Self {
+        self.extra.insert(permission);
+        self
+    }
+
+    /// 查询当前授权集是否包含某内置权限类。
+    pub fn contains(&self, class: PermissionClass) -> bool {
+        self.granted.contains(&class)
+    }
+
+    /// 查询当前授权集是否包含某库自定义权限类。
+    pub fn contains_extra(&self, permission: &QualifiedPermission) -> bool {
+        self.extra.contains(permission)
+    }
+
+    /// 遍历已授权的库自定义权限（manifest 写出使用，顺序确定）。
+    pub fn extras(&self) -> impl Iterator<Item = &QualifiedPermission> {
+        self.extra.iter()
+    }
+
+    /// 查询某内置权限类是否授予（兼容旧名称）。
+    pub fn allows(&self, class: PermissionClass) -> bool {
+        self.contains(class)
+    }
+
+    /// 对内置 API 执行权限检查。拒绝时返回固定错误类别 `PermissionDenied`。
     pub fn check(&self, api: &'static str) -> Result<()> {
         let permission = permission_for(api).ok_or_else(|| {
             Error::InvalidArgument(format!("未知的 symbiosis API '{}'", api))
         })?;
-        if self.allows(permission) {
+        if self.contains(permission) {
             Ok(())
         } else {
-            Err(Error::PermissionDenied { api, permission })
+            Err(Error::PermissionDenied {
+                api,
+                permission: RequiredPermission::Builtin(permission),
+            })
         }
     }
+
+    /// 对库自定义权限执行检查；默认拒绝，未授权时异常消息含 `<库名>.<权限名>`。
+    pub fn check_extra(&self, api: &'static str, permission: &QualifiedPermission) -> Result<()> {
+        if self.contains_extra(permission) {
+            Ok(())
+        } else {
+            Err(Error::PermissionDenied {
+                api,
+                permission: RequiredPermission::Extra(permission.clone()),
+            })
+        }
+    }
+}
+
+/// 已加载库声明的自定义权限集合（runtime 加载时用于校验 `extra` 授权）。
+#[derive(Debug, Clone, Default)]
+pub struct LibraryPermissionRegistry {
+    permissions: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl LibraryPermissionRegistry {
+    /// 登记一个库导出的权限类。
+    pub fn declare(&mut self, library: &str, permission: &str) -> Result<&mut Self> {
+        let qualified =
+            QualifiedPermission::new(library, permission).map_err(Error::InvalidArgument)?;
+        self.permissions
+            .entry(qualified.library)
+            .or_default()
+            .insert(qualified.permission);
+        Ok(self)
+    }
+
+    /// 查询该限定名是否已由对应库声明。
+    pub fn allows(&self, permission: &QualifiedPermission) -> bool {
+        self.permissions
+            .get(&permission.library)
+            .is_some_and(|names| names.contains(&permission.permission))
+    }
+
+    /// 校验授权集中的所有 `extra` 权限都已由对应库声明；未知权限一律拒绝。
+    pub fn validate_grants(&self, set: &PermissionSet) -> Result<()> {
+        for permission in set.extras() {
+            if !self.allows(permission) {
+                return Err(Error::InvalidArgument(format!(
+                    "manifest extra 权限 '{}' 未在对应库的 [exports].permissions 中声明",
+                    permission
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 从库 manifest 读出的权限声明：`[permissions].defined` 为全部定义，
+/// `[exports].permissions` 为允许使用者申请的子集。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryPermissions {
+    library: String,
+    defined: BTreeSet<String>,
+    exported: BTreeSet<String>,
+}
+
+impl LibraryPermissions {
+    /// 解析库 manifest 的权限声明；导出集合必须是定义集合的子集。
+    pub fn parse(manifest: &str) -> Result<Self> {
+        let library = read_quoted_field(manifest, "package", "name").ok_or_else(|| {
+            Error::InvalidArgument("库 manifest 缺少 [package].name".to_owned())
+        })?;
+        QualifiedPermission::new(library.as_str(), "Check")
+            .map_err(|e| Error::InvalidArgument(format!("库名 '{}' 非法: {}", library, e)))?;
+
+        let defined = read_string_array_field(manifest, "permissions", "defined")?
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let exported = read_string_array_field(manifest, "exports", "permissions")?
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+
+        for name in defined.iter().chain(exported.iter()) {
+            QualifiedPermission::new(&library, name).map_err(|e| {
+                Error::InvalidArgument(format!(
+                    "库 '{}' 的权限名 '{}' 非法: {}",
+                    library, name, e
+                ))
+            })?;
+        }
+        for name in &exported {
+            if !defined.contains(name) {
+                return Err(Error::InvalidArgument(format!(
+                    "库 '{}' 导出了未定义的权限 '{}'",
+                    library, name
+                )));
+            }
+        }
+        Ok(Self {
+            library,
+            defined,
+            exported,
+        })
+    }
+
+    /// 库名。
+    pub fn library(&self) -> &str {
+        &self.library
+    }
+
+    /// 全部权限定义。
+    pub fn defined(&self) -> impl Iterator<Item = &String> {
+        self.defined.iter()
+    }
+
+    /// 对外导出的权限子集。
+    pub fn exported(&self) -> impl Iterator<Item = &String> {
+        self.exported.iter()
+    }
+
+    /// 将导出权限登记到 runtime 注册表（未导出的权限不会成为可授权项）。
+    pub fn register_into(&self, registry: &mut LibraryPermissionRegistry) -> Result<()> {
+        for name in &self.exported {
+            registry.declare(&self.library, name)?;
+        }
+        Ok(())
+    }
+}
+
+fn section_body<'a>(manifest: &'a str, section: &str) -> Option<&'a str> {
+    let marker = format!("[{}]", section);
+    let start = manifest.find(&marker)? + marker.len();
+    let rest = &manifest[start..];
+    Some(rest.split("\n[").next().unwrap_or(rest))
+}
+
+fn read_quoted_field(manifest: &str, section: &str, key: &str) -> Option<String> {
+    let body = section_body(manifest, section)?;
+    for line in body.lines() {
+        let line = line.trim();
+        let Some(value) = line.strip_prefix(key) else {
+            continue;
+        };
+        let value = value.trim_start();
+        let Some(value) = value.strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value.strip_prefix('"')?.strip_suffix('"')?;
+        return Some(value.to_owned());
+    }
+    None
+}
+
+fn read_string_array_field(
+    manifest: &str,
+    section: &str,
+    key: &str,
+) -> std::result::Result<Option<Vec<String>>, Error> {
+    let Some(body) = section_body(manifest, section) else {
+        return Ok(None);
+    };
+    for line in body.lines() {
+        let line = line.trim();
+        let Some(value) = line.strip_prefix(key) else {
+            continue;
+        };
+        let value = value.trim_start();
+        let Some(value) = value.strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let Some(inner) = value
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+        else {
+            return Err(Error::InvalidArgument(format!(
+                "[{}].{} 必须是字符串数组",
+                section, key
+            )));
+        };
+        let mut out = Vec::new();
+        for item in inner.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let Some(raw) = item.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+                return Err(Error::InvalidArgument(format!(
+                    "[{}].{} 中的 '{}' 必须带双引号",
+                    section, key, item
+                )));
+            };
+            out.push(raw.to_owned());
+        }
+        return Ok(Some(out));
+    }
+    Ok(None)
 }
 
 /// `.injx` 包的目标操作系统限制（对应 manifest 的 `[target] os`）。
@@ -797,11 +1140,118 @@ mod tests {
     }
 
     fn granted() -> PermissionSet {
-        PermissionSet {
-            process_read: true,
-            inject: false,
-            network: false,
-        }
+        PermissionSet::from_flags(true, false, false)
+    }
+
+    #[test]
+    fn permission_set_is_class_set() {
+        let set = denied();
+        assert!(!set.contains(PermissionClass::ProcessRead));
+        assert!(!set.contains(PermissionClass::Inject));
+        assert!(!set.contains(PermissionClass::Network));
+
+        let set = PermissionSet::from_flags(false, true, false);
+        assert!(!set.allows(PermissionClass::ProcessRead));
+        assert!(set.allows(PermissionClass::Inject));
+        assert!(!set.allows(PermissionClass::Network));
+
+        let mut set = denied();
+        set.grant(PermissionClass::Network).grant(PermissionClass::ProcessRead);
+        assert!(set.contains(PermissionClass::ProcessRead));
+        assert!(set.contains(PermissionClass::Network));
+        assert!(!set.contains(PermissionClass::Inject));
+        assert_eq!(set, PermissionSet::from_flags(true, false, true));
+    }
+
+    #[test]
+    fn check_uses_class_set_membership() {
+        let mut set = denied();
+        set.grant(PermissionClass::Inject);
+        assert!(set.check("__handle_write").is_ok());
+        assert_eq!(
+            set.check("host::list"),
+            Err(Error::PermissionDenied {
+                api: "host::list",
+                permission: RequiredPermission::Builtin(PermissionClass::ProcessRead),
+            })
+        );
+    }
+
+    #[test]
+    fn qualified_permission_parses_strictly() {
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        assert_eq!(p.library, "stringx");
+        assert_eq!(p.permission, "NetProxy");
+        assert_eq!(p.to_string(), "stringx.NetProxy");
+        assert!("stringx.NetProxy.extra"
+            .parse::<QualifiedPermission>()
+            .is_err());
+        assert!("stringx".parse::<QualifiedPermission>().is_err());
+        assert!("1bad.NetProxy".parse::<QualifiedPermission>().is_err());
+        assert!("stringx.1Bad".parse::<QualifiedPermission>().is_err());
+        assert!(" stringx.NetProxy "
+            .parse::<QualifiedPermission>()
+            .is_ok());
+    }
+
+    #[test]
+    fn extra_permission_defaults_deny_and_names_missing() {
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        let mut set = denied();
+        let err = set.check_extra("stringx.proxy", &p).unwrap_err();
+        assert_eq!(
+            err,
+            Error::PermissionDenied {
+                api: "stringx.proxy",
+                permission: RequiredPermission::Extra(p.clone()),
+            }
+        );
+        assert!(
+            err.to_string().contains("stringx.NetProxy"),
+            "消息应指出缺失的限定名: {}",
+            err
+        );
+        set.grant_extra(p.clone());
+        assert!(set.check_extra("stringx.proxy", &p).is_ok());
+        assert!(set.extras().any(|x| x == &p));
+    }
+
+    #[test]
+    fn library_registry_rejects_undeclared_extras() {
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        let mut set = denied();
+        set.grant_extra(p.clone());
+
+        let mut registry = LibraryPermissionRegistry::default();
+        assert!(registry.validate_grants(&set).is_err());
+
+        registry.declare("stringx", "NetProxy").unwrap();
+        assert!(registry.allows(&p));
+        assert!(registry.validate_grants(&set).is_ok());
+
+        let typo: QualifiedPermission = "stringx.NetProxi".parse().unwrap();
+        assert!(!registry.allows(&typo));
+    }
+
+    #[test]
+    fn library_permissions_parse_and_register_exported_subset() {
+        let manifest = "[package]\nname = \"stringx\"\n\n\
+                        [exports]\npermissions = [\"NetProxy\"]\n\n\
+                        [permissions]\ndefined = [\"NetProxy\", \"Private\"]\n";
+        let decl = LibraryPermissions::parse(manifest).unwrap();
+        assert_eq!(decl.library(), "stringx");
+        assert_eq!(decl.defined().count(), 2);
+        assert_eq!(decl.exported().count(), 1);
+
+        let mut registry = LibraryPermissionRegistry::default();
+        decl.register_into(&mut registry).unwrap();
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        let private: QualifiedPermission = "stringx.Private".parse().unwrap();
+        assert!(registry.allows(&p));
+        assert!(!registry.allows(&private));
+
+        let bad = manifest.replace("[\"NetProxy\"]", "[\"Missing\"]");
+        assert!(LibraryPermissions::parse(&bad).is_err());
     }
 
     #[test]
@@ -811,7 +1261,7 @@ mod tests {
             err,
             Error::PermissionDenied {
                 api: "host::list",
-                permission: Permission::ProcessRead,
+                permission: RequiredPermission::Builtin(PermissionClass::ProcessRead),
             }
         );
         let msg = err.to_string();
@@ -839,28 +1289,28 @@ mod tests {
             mem_write(&ctx, 1, 0, b"x"),
             Err(Error::PermissionDenied {
                 api: "__handle_write",
-                permission: Permission::Inject,
+                permission: RequiredPermission::Builtin(PermissionClass::Inject),
             })
         );
         assert_eq!(
             inject_library(&ctx, 1, "lib"),
             Err(Error::PermissionDenied {
                 api: "inject::library",
-                permission: Permission::Inject,
+                permission: RequiredPermission::Builtin(PermissionClass::Inject),
             })
         );
         assert_eq!(
             host_spawn(&mut HostContext::new(denied()), "app"),
             Err(Error::PermissionDenied {
                 api: "host::spawn",
-                permission: Permission::Inject,
+                permission: RequiredPermission::Builtin(PermissionClass::Inject),
             })
         );
         assert_eq!(
             net_request(&ctx, "http://example.com"),
             Err(Error::PermissionDenied {
                 api: "net::request",
-                permission: Permission::Network,
+                permission: RequiredPermission::Builtin(PermissionClass::Network),
             })
         );
     }

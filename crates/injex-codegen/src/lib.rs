@@ -8,7 +8,10 @@ mod pkg;
 mod stubs;
 mod wasm;
 
-pub use pkg::{build_package, make_manifest, write_package, FORMAT_VERSION, MANIFEST_NAME, WASM_NAME};
+pub use pkg::{
+    build_package, make_library_manifest, make_manifest, write_package, FORMAT_VERSION,
+    MANIFEST_NAME, WASM_NAME,
+};
 pub use wasm::emit_wasm;
 
 use std::collections::HashMap;

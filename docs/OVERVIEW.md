@@ -113,17 +113,20 @@ symbiosis 的所有 API 语义集中在 `injex-std`，解释器和 WASM runtime 
                  --allow               manifest [permissions]
 ```
 
-- 三种权限：`process_read` / `inject` / `network`，**默认全部拒绝**。
+- 三种内置权限类：`process_read` / `inject` / `network`，以及库自定义权限 `<库名>.<权限名>`，**默认全部拒绝**。
+- `PermissionSet` 是内置类集合与 `extra` 集合的并集；`grant` / `grant_extra` 是唯一授权写入口。
 - 映射表一次定型（`API_PERMISSIONS`）：
   - `process_read`：`host::list`、`host::attach`、`__handle_stat`、`__handle_read`
   - `inject`：`__handle_write`、`inject::library`、`host::spawn`
   - `network`：`net::request`
-- 所有宿主 API 在任何系统调用之前先做权限与句柄检查；失败返回带类别的 `PermissionDenied`（消息明确指出缺少哪个 permission 字段），**禁止 panic**。
+- 所有宿主 API 在任何系统调用之前先做权限与句柄检查；失败返回带类别的 `PermissionDenied`（消息明确指出缺少内置字段或 `<库名>.<权限名>`），**禁止 panic**。
 - 统一错误类别见 `injex_std::Error`：`PermissionDenied / ProcessNotFound / InvalidHandle / NotImplemented / Io / InvalidArgument`。
 - `HostContext` 持有权限集合与句柄表，解释器与 runtime 各自持有一个实例。
 - 权限来源：
-  - 解释器：CLI `--allow process-read|inject|network` → `PermissionSet`。
-  - WASM 包：`injex build -m pkg --allow ...` 写入 manifest `[permissions]`，runtime 加载时解析。
+  - 解释器：CLI `--allow process-read|inject|network`（兼容 `process_read`）或 `--allow <库名>.<权限名>` → `PermissionSet`。
+  - WASM 包：`injex build -m pkg --allow ...` 写入 manifest `[permissions]`（含 `extra`），runtime 加载时解析。
+  - 库自定义权限必须由库 manifest `[permissions].defined` 定义，并在 `[exports].permissions` 中导出；
+    runtime 从 `.injx` 包内 `lib/*/manifest.toml` 读取并校验，未导出一律拒绝。
 - Handle 是**不透明类型**（预置 struct，禁止字面量构造），类型本身即权限凭证，只能由 `host::attach` / `host::spawn` 产生。
 - WASM host ABI 采用结构化结果槽（Process / Handle / Vec 的线性内存布局固定），codegen 与 runtime 共享槽地址常量，i64 参数走 wasm i64 类型。
 

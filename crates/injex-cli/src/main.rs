@@ -8,11 +8,12 @@ use injex_codegen::{self as codegen, CodegenError, CodegenTarget};
 use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
 use injex_lexer::{LexError, Lexer};
-use injex_std::{PermissionSet, TargetOs};
+use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
 use injex_parser::{append_macro_trace, ParseError, Parser as IxParser};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 
 /// Injex 编译器与运行工具
 #[derive(Debug, Parser)]
@@ -41,7 +42,7 @@ enum Command {
         output: Option<PathBuf>,
 
         /// 授予的权限（可多次指定；默认全部拒绝）
-        #[arg(long = "allow", value_enum, value_name = "PERM")]
+        #[arg(long = "allow", value_name = "PERM")]
         allow: Vec<PermissionArg>,
 
         /// .injx 包仅限运行的系统（默认 any 不限制；仅 -m pkg 有效）
@@ -56,28 +57,50 @@ enum Command {
         file: PathBuf,
 
         /// 授予的权限（可多次指定；默认全部拒绝）
-        #[arg(long = "allow", value_enum, value_name = "PERM")]
+        #[arg(long = "allow", value_name = "PERM")]
         allow: Vec<PermissionArg>,
     },
 }
 
-/// symbiosis 权限（CLI `--allow` 参数）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// `--allow` 参数：内置权限名或 `<库名>.<权限名>`。
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PermissionArg {
-    /// 进程读取（host::list / host::attach / mem::read）
-    ProcessRead,
-    /// 注入/写入（本阶段占位）
-    Inject,
-    /// 网络（本阶段占位）
-    Network,
+    /// 内置权限类。
+    Builtin(PermissionClass),
+    /// 库自定义权限类。
+    Extra(QualifiedPermission),
+}
+
+impl FromStr for PermissionArg {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim() {
+            "process-read" | "process_read" => {
+                Ok(Self::Builtin(PermissionClass::ProcessRead))
+            }
+            "inject" => Ok(Self::Builtin(PermissionClass::Inject)),
+            "network" => Ok(Self::Builtin(PermissionClass::Network)),
+            raw if raw.contains('.') => raw
+                .parse::<QualifiedPermission>()
+                .map(Self::Extra),
+            raw => Err(format!(
+                "未知权限 '{}'（可用: process-read|inject|network|<库名>.<权限名>）",
+                raw
+            )),
+        }
+    }
 }
 
 impl PermissionArg {
     fn apply(self, set: &mut PermissionSet) {
         match self {
-            PermissionArg::ProcessRead => set.process_read = true,
-            PermissionArg::Inject => set.inject = true,
-            PermissionArg::Network => set.network = true,
+            PermissionArg::Builtin(class) => {
+                set.grant(class);
+            }
+            PermissionArg::Extra(permission) => {
+                set.grant_extra(permission);
+            }
         }
     }
 }
@@ -85,7 +108,7 @@ impl PermissionArg {
 fn permissions_from(args: &[PermissionArg]) -> PermissionSet {
     let mut set = PermissionSet::deny_all();
     for arg in args {
-        arg.apply(&mut set);
+        arg.clone().apply(&mut set);
     }
     set
 }

@@ -1,0 +1,35 @@
+// 异常类跨库场景（v0.4 阶段 3，步骤 4）
+// 静态链接模拟：本文件由“库源码 + 使用者源码”合并而成。
+// 库侧定义 ProxyError 并 throw；使用者按普通类型 catch，不经过权限检查。
+// 解释器与 WASM 输出必须一致。
+
+// ---- 库 stringx（静态合并部分）----
+class ProxyError : Error {
+    code: i32,
+}
+
+fn stringx_proxy_call() {
+    throw ProxyError { code: 503, message: "proxy-down" };
+}
+
+// ---- 使用者 ----
+fn main() {
+    // 1. 使用者 catch 库侧自定义异常类
+    try {
+        stringx_proxy_call();
+    } catch e: ProxyError {
+        print(e.code);
+        print(e.message);
+    } catch e: Error {
+        print("wrong-handler");
+    }
+
+    // 2. 库侧自定义异常仍可按 Error 基类捕获
+    try {
+        stringx_proxy_call();
+    } catch e: Error {
+        print(e.message);
+    }
+
+    print("crosslib-done");
+}

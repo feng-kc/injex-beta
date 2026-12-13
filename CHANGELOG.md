@@ -5,6 +5,23 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（v0.4 阶段 3：权限类化 + 模块自定义权限/异常类）
+
+- **内置权限类**：`PermissionClass` 成为 `injex-std` 的权威权限身份；`PermissionSet` 改为内置类集合与
+  `extra` 自定义权限集合，所有授权写入收敛到 `grant` / `grant_extra`，默认空集即全部拒绝。
+- **`extra` 通道**：CLI `--allow` 兼容旧权限名并支持 `<库名>.<权限名>`；manifest 写出/解析
+  `[permissions].extra`；runtime 加载时按库导出清单校验，未知或未导出权限直接拒绝运行。
+- **`permission` 语法**：顶层 `permission NetProxy { }`；拒绝重名与内置名 `ProcessRead` / `Inject` /
+  `Network` 重定义；本阶段无继承、组合、参数。
+- **库权限元数据**：库 manifest 增加 `[permissions].defined` 与 `[exports].permissions`；导出集合必须是
+  定义集合子集；runtime 从 `.injx` 包内 `lib/*/manifest.toml` 填充权限注册表。
+- **跨库异常类**：以静态链接模拟夹具验证库侧 `class ProxyError : Error` 抛出、使用者按具体类或 `Error`
+  捕获，解释器与 WASM 输出一致；异常不参与权限检查。
+- **文档/安全**：新增 `SECURITY.md` 威胁模型与授权入口清单；更新 `INJX_FORMAT.md` / `LANGUAGE.md` /
+  `OVERVIEW.md` / `PROGRESS.md`；CI 增加跨库异常与 `extra` 权限验收。
+- **ISSUE-6**：`.ixlib` 开场必须先比较“宏是否进库”的 a/b 方案，已写入 `KNOWN_ISSUES.md`；本阶段未开始
+  `.ixlib`，也未选择方案。
+
 ### Added（v0.4 阶段 2：声明宏）
 
 - **`macro_rules!`**：顶层宏定义、全局唯一命名、按书写顺序匹配的规则；

@@ -10,7 +10,7 @@ use zip::write::{FileOptions, ZipWriter};
 use zip::{CompressionMethod, DateTime};
 
 use injex_ir::Module as IxModule;
-use injex_std::{PermissionSet, TargetOs};
+use injex_std::{LibraryPermissions, PermissionClass, PermissionSet, TargetOs};
 
 use crate::{emit_wasm, CodegenError};
 
@@ -34,19 +34,61 @@ pub fn make_manifest(
     permissions: &PermissionSet,
     target_os: TargetOs,
 ) -> String {
+    let extras: Vec<String> = permissions
+        .extras()
+        .map(|permission| format!("\"{}\"", permission))
+        .collect();
+    let extra_line = if extras.is_empty() {
+        String::new()
+    } else {
+        format!("extra = [{}]\n", extras.join(", "))
+    };
     format!(
         "[injex]\nversion = \"{}\"\nentry = \"{}\"\n\n\
          [package]\nname = \"{}\"\nauthors = []\n\n\
          [target]\nos = \"{}\"\n\n\
-         [permissions]\nprocess_read = {}\ninject = {}\nnetwork = {}\n",
+         [permissions]\nprocess_read = {}\ninject = {}\nnetwork = {}\n{}",
         FORMAT_VERSION,
         entry,
         name,
         target_os.as_str(),
-        permissions.process_read,
-        permissions.inject,
-        permissions.network
+        permissions.allows(PermissionClass::ProcessRead),
+        permissions.allows(PermissionClass::Inject),
+        permissions.allows(PermissionClass::Network),
+        extra_line
     )
+}
+
+fn toml_string_array(items: &[String]) -> String {
+    let joined = items
+        .iter()
+        .map(|item| format!("\"{}\"", item))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{}]", joined)
+}
+
+/// 生成库 manifest 的权限声明部分（完整 manifest 由后续 `.ixlib` 构建器接入）。
+///
+/// `exported` 必须是 `defined` 的子集；生成后再用 `LibraryPermissions::parse`
+/// 按 injex-std 的权威校验规则复核一次。
+pub fn make_library_manifest(
+    name: &str,
+    defined: &[String],
+    exported: &[String],
+) -> std::result::Result<String, CodegenError> {
+    let defined_lit = toml_string_array(defined);
+    let exported_lit = toml_string_array(exported);
+    let manifest = format!(
+        "[injex]\nversion = \"{}\"\n\n\
+         [package]\nname = \"{}\"\nauthors = []\n\n\
+         [exports]\nmodules = []\npermissions = {}\n\n\
+         [permissions]\nprocess_read = false\ninject = false\nnetwork = false\ndefined = {}\n\n\
+         [target]\nos = \"any\"\n",
+        FORMAT_VERSION, name, exported_lit, defined_lit
+    );
+    LibraryPermissions::parse(&manifest).map_err(|e| err(e.to_string()))?;
+    Ok(manifest)
 }
 
 /// 将 IxIR 模块打包为 `.injx` 字节。
@@ -100,6 +142,7 @@ pub fn write_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use injex_std::QualifiedPermission;
 
     #[test]
     fn manifest_contains_target_os() {
@@ -112,5 +155,30 @@ mod tests {
     fn manifest_defaults_to_any_os() {
         let m = make_manifest("demo", "main", &PermissionSet::deny_all(), TargetOs::Any);
         assert!(m.contains("os = \"any\""), "{}", m);
+    }
+
+    #[test]
+    fn manifest_writes_extra_permissions() {
+        let mut permissions = PermissionSet::deny_all();
+        let p: QualifiedPermission = "stringx.NetProxy".parse().unwrap();
+        permissions.grant_extra(p);
+        let m = make_manifest("demo", "main", &permissions, TargetOs::Any);
+        assert!(
+            m.contains("extra = [\"stringx.NetProxy\"]"),
+            "{}",
+            m
+        );
+    }
+
+    #[test]
+    fn library_manifest_declares_defined_and_exported_permissions() {
+        let defined = vec!["NetProxy".to_owned(), "Private".to_owned()];
+        let exported = vec!["NetProxy".to_owned()];
+        let m = make_library_manifest("stringx", &defined, &exported).unwrap();
+        assert!(m.contains("defined = [\"NetProxy\", \"Private\"]"), "{}", m);
+        assert!(m.contains("permissions = [\"NetProxy\"]"), "{}", m);
+
+        let bad = make_library_manifest("stringx", &defined, &["Missing".to_owned()]);
+        assert!(bad.is_err());
     }
 }

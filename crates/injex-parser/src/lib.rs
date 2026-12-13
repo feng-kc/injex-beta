@@ -343,11 +343,22 @@ pub struct UseDecl {
     pub pos: Position,
 }
 
+/// 库自定义权限类定义：`permission Name { }`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionDef {
+    /// 权限类名。
+    pub name: String,
+    /// 位置。
+    pub pos: Position,
+}
+
 /// 顶层项。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     /// `use` 声明。
     Use(UseDecl),
+    /// 库自定义权限类定义。
+    Permission(PermissionDef),
     /// 结构体定义。
     Struct(StructDef),
     /// impl 方法块。
@@ -491,6 +502,7 @@ impl Parser {
         }
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
+            TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
             TokenKind::Let => {
@@ -501,9 +513,23 @@ impl Parser {
             TokenKind::Fn => Ok(Item::Fn(self.parse_fn_decl()?)),
             other => Err(ParseError {
                 pos,
-                message: format!("顶层只支持 use / struct / class / impl / let / fn，发现 {}", other),
+                message: format!(
+                    "顶层只支持 use / permission / struct / class / impl / let / fn，发现 {}",
+                    other
+                ),
             }),
         }
+    }
+
+    fn parse_permission_def(&mut self) -> Result<PermissionDef, ParseError> {
+        let pos = self.peek_pos();
+        self.expect(&TokenKind::Permission)?;
+        let (name, _) = self.expect_ident()?;
+        // 本阶段权限类无成员、无继承、无参数；只接受空体。
+        self.expect(&TokenKind::LBrace)?;
+        self.expect(&TokenKind::RBrace)?;
+        self.eat(&TokenKind::Semicolon);
+        Ok(PermissionDef { name, pos })
     }
 
     fn parse_macro_def(&mut self) -> Result<MacroDef, ParseError> {
@@ -1145,6 +1171,25 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                         ),
                     });
                 }
+            }
+        }
+    }
+
+    // 1b. 自定义权限类：内置名不可重定义，自定义名不可重复。
+    let mut seen_permissions = HashSet::new();
+    for item in &program.items {
+        if let Item::Permission(def) = item {
+            if matches!(def.name.as_str(), "ProcessRead" | "Inject" | "Network") {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!("内置权限类 '{}' 不可重定义", def.name),
+                });
+            }
+            if !seen_permissions.insert(def.name.clone()) {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!("permission '{}' 重复定义", def.name),
+                });
             }
         }
     }
@@ -1954,6 +1999,27 @@ mod tests {
             let tokens = Lexer::new(src).tokenize().unwrap();
             assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
         }
+    }
+
+    #[test]
+    fn parses_permission_def_and_rejects_reserved() {
+        let tokens = Lexer::new("permission NetProxy {} fn main() {}")
+            .tokenize()
+            .unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        assert!(program.items.iter().any(
+            |item| matches!(item, Item::Permission(def) if def.name == "NetProxy")
+        ));
+
+        let tokens = Lexer::new("permission Inject {}").tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("不可重定义"), "{}", err.message);
+
+        let tokens = Lexer::new("permission NetProxy {} permission NetProxy {}")
+            .tokenize()
+            .unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("重复定义"), "{}", err.message);
     }
 
     #[test]
