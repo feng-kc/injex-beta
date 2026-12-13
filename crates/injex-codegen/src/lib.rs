@@ -12,6 +12,7 @@ mod wasm;
 
 pub use library::{
     load_library, is_cache_layout, LibraryLoadError, LibraryRegistry, LoadedLibrary, LoadOptions,
+    SymbolConflictInfo,
 };
 pub use ixlib::{
     build_library, macro_table_hash, make_library_manifest_full, read_library, write_library,

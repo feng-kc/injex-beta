@@ -9,7 +9,9 @@ pub use injex_lexer::Position;
 use injex_lexer::{Token, TokenKind};
 
 mod macros;
-pub use macros::{append_macro_trace, MacroDef, MacroRule};
+pub use macros::{
+    append_macro_trace, register_source_files, MacroDef, MacroRule, SourcePos,
+};
 
 /// 语法错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -572,6 +574,7 @@ impl Parser {
                 pattern,
                 template,
                 pos: rule_pos,
+                src: macros::SourcePos::local(rule_pos),
             });
             if !self.eat(&TokenKind::Semicolon) && !self.eat(&TokenKind::Comma) {
                 break;
@@ -579,7 +582,12 @@ impl Parser {
         }
         self.expect(&TokenKind::RBrace)?;
         self.eat(&TokenKind::Semicolon);
-        Ok(MacroDef { name, rules, pos })
+        Ok(MacroDef {
+            name,
+            rules,
+            pos,
+            src: macros::SourcePos::local(pos),
+        })
     }
 
     /// 取一组完整 token（去掉最外层括号/花括号），内部嵌套分隔符成对保留。
@@ -1508,6 +1516,21 @@ pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
         i += 1;
     }
     out
+}
+
+/// 从 token 流提取所有 `macro_rules!` 定义（库系统节 4 `build --lib` 用）。
+///
+/// 复用私有 `parse_item`，停在宏展开之前——返回的是原始 `MacroDef`（含 pattern/template
+/// token 流），供 CLI 转成 `ExportedMacro` 写入 `.ixlib`。本地宏的 `src.file_id = 0`。
+pub fn collect_macro_defs(tokens: &[Token]) -> Result<Vec<MacroDef>, ParseError> {
+    let mut parser = Parser::new(tokens.to_vec());
+    let mut out = Vec::new();
+    while !parser.check(&TokenKind::Eof) {
+        if let Item::Macro(def) = parser.parse_item()? {
+            out.push(def);
+        }
+    }
+    Ok(out)
 }
 
 /// 生成方法的唯一内部名（避免与用户函数冲突）。

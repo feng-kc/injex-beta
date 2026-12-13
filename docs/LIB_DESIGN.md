@@ -1,8 +1,9 @@
 # Injex 库系统（`.ixlib`）设计
 
 > 版本：第一版（节 1：ISSUE-6 宏导出决策）
-> 状态：**节 1 已关闭**——用户已确认方案 a（宏随库导出、消费者侧展开、分两期）。
-> 正式决策记录见本文档第 2 节；库系统节 2～6 待逐个出 Prompt，均未实现。
+> 状态：用户已确认方案 a（宏随库导出、消费者侧展开、分两期）；**节 1～4 已实现并关闭**。
+> 正式决策记录见本文档第 2 节；节 2（格式）、节 3（use 装载）、节 4（链接 + build --lib）落地对照
+> 见第 3 节；全局缓存写入与失效（节 5）仍未实现。
 > 注：本文档中的“第 N 节”指本文档章节；文中“库系统节 N”指库系统实施阶段，二者不同。
 
 ## 0. 前置说明：当前实现的硬事实
@@ -172,6 +173,34 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
 - **架构约束**：库宏以原始 token 流从 `.ixlib` 读出（`read_library`），经 `ExportedMacro -> MacroDef`
   仅搬运 token 与位置、不注入类型；消费者侧调用点展开，类型由 `let e: Vec<i64>` 上下文推断。
 
+### 节 4 落地对照（已实现，跨库符号链接 + 宏表接入 + build --lib）
+
+实现位于 `crates/injex-parser/src/{lib,macros}.rs`（双定位与宏提取）、
+`crates/injex-codegen/src/{ixlib,library}.rs`（前缀复核 + 冲突增强）、
+`crates/injex-cli/src/main.rs`（CLI 集成）。
+
+- **`build --lib`**：`injex build --lib tests/libsrc/mylib.ix [-o out.ixlib]`。宏停在展开前由
+  `collect_macro_defs` 收集（原始 token 流），加库名前缀写入宏表；顶层 `fn`/`struct`/`class`
+  名加前缀写入 `exports.symbols`；`macro_rules` 只进宏表不重复计入符号表。`--mode` 仅在非
+  `--lib` 构建时必填。端到端测试以真实 CLI 从库源构建 `.ixlib`，不再用 API 手搓 token。
+- **双定位（F3/F9）**：`SourcePos { file_id, line, column }` 随 `MacroDef`/`MacroRule` 进入展开器；
+  CLI 装载库后注册全局文件表并把每个库的 `SrcPos.file_id` 重映射到全局基址（`file_id=0` 为
+  消费者主文件，`>=1` 索引库文件表）。展开期规则错误经 `macro_error_with_src` 给出“库内规则位置”；
+  IR 错误经 `append_macro_trace` 追加“宏调用链 + 库内规则位置”。`ExportedMacro -> MacroDef`
+  转换锁有单测保证不丢 `file_id`/`line`/`column`。
+- **链接深度（约定）**：仅做“符号解析与校验”。`库名::符号` 限定路径校验导出表存在性；
+  宏调用 `库名::宏!()` 交消费者调用点展开；**真实跨库函数调用**明确报
+  “库符号已解析但 .ixlib 不含可执行代码（代码分发为节 2 格式 v2 预留）”，不静默降级为
+  “未定义函数”。可执行代码分挂账见 `KNOWN_ISSUES.md` ISSUE-6。
+- **冲突机制 A + 消歧（F4）**：两个库导出同名符号直接报错，错误含双方库名 + `.ixlib` 路径 +
+  库内文件位置，并提示用 `库名::符号` 限定名消歧。本地同名符号（fn/struct/class/macro）
+  遮蔽库导出（local-wins），只在 verbose/stderr 打印“本地 fn helper 遮蔽了库 mylib::helper”，
+  不进错误流。
+- **防篡改复核**：`read_library` 校验限制名导出表每一项的库名前缀与 `[package].name` 一致；
+  不一致报“库包声明名与导出前缀不一致，可能已损坏/被篡改”，区别于普通符号冲突。该校验独立于
+  hash——仅改声明名不会破坏 hash，但会让导出前缀自相矛盾。
+- **架构约束不变**：库侧不预展开、不为宏产物存类型；限制名 `库名::宏名` 从第一天就有。
+
 ## 4. 明确不做
 
 - ISSUE-7（异常元数据二进制分发）——单独阶段。
@@ -187,9 +216,10 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
   消费者 `use` 该库并以限定名 `libname::empty_vec!()` 在 `let e: Vec<i64>` 期望上下文中调用；
   要求展开后元素类型由消费者上下文推断成功、`e.push(42i64)` 成立、解释器与 `-m pkg` 输出一致。
   该断言直接锚定本文档第 2 节的“消费者侧展开”架构约束与 ISSUE-4 的类型推断回归。
-- 当前状态：**已解除占位并端到端运行**（库系统节 3）。集成测试
-  `crates/injex-cli/tests/lib_export_smoke.rs` 用节 2 的 `build_library` 工具构造 `mylib.ixlib`
-  （不手改二进制），以真实 CLI 运行该夹具：`injex run tests/lib_macro_export.ix --lib-path <dir> --verbose`，
+- 当前状态：**已解除占位并端到端运行**（库系统节 3 起，节 4 改为 CLI 构建库）。集成测试
+  `crates/injex-cli/tests/lib_export_smoke.rs` 先用真实 CLI 从库源 `tests/libsrc/mylib.ix`
+  执行 `injex build --lib` 产出 `mylib.ixlib`（不再用 API 手搓 token），再运行该夹具：
+  `injex run tests/lib_macro_export.ix --lib-path <dir> --verbose`，
   断言 stdout 为 `1\n42`、stderr 含 verbose 日志。`cargo test --workspace` 自动覆盖。
 
 ## 6. 本节状态（节 1：已关闭）

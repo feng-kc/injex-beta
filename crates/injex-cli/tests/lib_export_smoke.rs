@@ -1,15 +1,12 @@
-//! 库系统节 3 端到端冒烟：库导出宏 + 消费者 use + 调用点展开 + 类型推断正确。
+//! 库系统节 4 端到端：库源码经 `injex build --lib` 真实 CLI 打包为 `.ixlib`，
+//! 消费者 `use` 后调用点展开 + 类型推断；同时覆盖双定位、local-wins、
+//! “未导出符号”与“无可执行代码”四类跨库链接语义。
 //!
-//! fixture 用节 2 的格式工具 `build_library` 构造（不手改二进制），CLI 以真实二进制
-//! 运行 `tests/lib_macro_export.ix`，断言输出 `1\n42` 且 verbose 日志可见库名与来源路径。
+//! fixture `tests/libsrc/mylib.ix` 是唯一的库源真相来源（不再用 API 手搓 token 流）。
+//! CLI 以真实二进制运行消费者，verbose 日志走 stderr，不污染 stdout 程序输出。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-use injex_codegen::{
-    build_library, ExportedMacro, ExportedRule, LibraryInput, MacroModel, SrcPos,
-};
-use injex_lexer::{Position, Token, TokenKind};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -19,62 +16,67 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn write_empty_vec_library(dir: &Path) -> PathBuf {
-    // 与 `macro_rules! empty_vec { () => { [] } }` 等价：
-    // take_group 去掉最外层括号，故 pattern 为空、template 为 `[` `]`。
-    let m = ExportedMacro {
-        name: "mylib::empty_vec".to_owned(),
-        pos: SrcPos::new(0, Position::new(3, 1)),
-        rules: vec![ExportedRule {
-            pos: SrcPos::new(0, Position::new(4, 1)),
-            pattern: vec![],
-            template: vec![
-                Token { kind: TokenKind::LBracket, pos: Position::new(4, 16) },
-                Token { kind: TokenKind::RBracket, pos: Position::new(4, 17) },
-            ],
-        }],
-    };
-    let inputs: Vec<String> = Vec::new();
-    let input = LibraryInput {
-        name: "mylib",
-        macro_model: MacroModel::Full,
-        macros: &[m],
-        exports: &inputs,
-        defined_permissions: &inputs,
-        exported_permissions: &inputs,
-        source_files: &["src/lib.ix".to_owned()],
-    };
-    let bytes = build_library(&input).expect("构造 mylib.ixlib 应成功");
-    std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join("mylib.ixlib");
-    std::fs::write(&path, bytes).unwrap();
-    path
-}
-
 fn temp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("injex-s3-e2e-{}-{}", tag, std::process::id()));
+    let p = std::env::temp_dir().join(format!("injex-s4-e2e-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
+/// 用真实 CLI 把 `tests/libsrc/mylib.ix` 打包为 `<dir>/mylib.ixlib`。
+fn build_library_via_cli(dir: &Path) -> PathBuf {
+    let src = repo_root().join("tests").join("libsrc").join("mylib.ix");
+    assert!(src.exists(), "缺少库源夹具 {}", src.display());
+    let out = dir.join("mylib.ixlib");
+    let result = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .arg("build")
+        .arg("--lib")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("运行 injex build --lib 应成功");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success(),
+        "build --lib 失败: stdout={}, stderr={}",
+        stdout,
+        stderr
+    );
+    assert!(out.is_file(), "未生成 {}", out.display());
+    out
+}
+
+/// 把内联消费者源码写到独立临时目录并返回路径。
+fn write_consumer(tag: &str, src: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    let file = dir.join(format!("{}.ix", tag));
+    std::fs::write(&file, src).unwrap();
+    file
+}
+
+fn run_cli(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(args)
+        .output()
+        .expect("运行 injex 二进制应成功")
+}
+
 #[test]
 fn lib_macro_export_end_to_end() {
-    let root = repo_root();
     let lib_dir = temp_dir("lib");
-    let lib_path = write_empty_vec_library(&lib_dir);
-    let fixture = root.join("tests").join("lib_macro_export.ix");
+    let lib_path = build_library_via_cli(&lib_dir);
+    let fixture = repo_root().join("tests").join("lib_macro_export.ix");
     assert!(fixture.exists(), "缺少验收夹具 {}", fixture.display());
 
-    let out = Command::new(env!("CARGO_BIN_EXE_injex"))
-        .args(["run"])
-        .arg(&fixture)
-        .args(["--lib-path"])
-        .arg(&lib_dir)
-        .arg("--verbose")
-        .output()
-        .expect("运行 injex 二进制应成功");
-
+    let out = run_cli(&[
+        "run",
+        fixture.to_str().unwrap(),
+        "--lib-path",
+        lib_dir.to_str().unwrap(),
+        "--verbose",
+    ]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -89,6 +91,109 @@ fn lib_macro_export_end_to_end() {
         "verbose 日志未含库名/来源路径: stderr={}",
         stderr
     );
-    // 防御：fixture 确实来自工具构造的 .ixlib，未手改二进制。
     assert!(lib_path.exists());
+}
+
+#[test]
+fn lib_ir_error_carries_call_site_and_library_rule_location() {
+    // 无期望类型上下文：宏展开产生的 [] 在 IR lowering 报错，须同时给出
+    // 消费者调用点（AppError::Located 的文件前缀 + 宏调用链）与库内规则位置。
+    let lib_dir = temp_dir("double_loc_lib");
+    build_library_via_cli(&lib_dir);
+    let consumer = write_consumer(
+        "double_loc",
+        "use mylib;\nfn main() {\n    mylib::empty_vec!();\n}\n",
+    );
+    let pkg = lib_dir.join("out.injx");
+    let out = run_cli(&[
+        "build",
+        consumer.to_str().unwrap(),
+        "-m",
+        "pkg",
+        "-o",
+        pkg.to_str().unwrap(),
+        "--lib-path",
+        lib_dir.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "无上下文空 Vec 应报错: stderr={}", stderr);
+    assert!(stderr.contains("无法推断空 Vec 的元素类型"), "{}", stderr);
+    assert!(stderr.contains("宏调用链"), "{}", stderr);
+    assert!(stderr.contains("库内规则位置"), "{}", stderr);
+    assert!(stderr.contains("mylib/mylib.ix"), "{}", stderr);
+}
+
+#[test]
+fn lib_local_wins_shadow_log_goes_to_stderr_only() {
+    // 本地 fn helper 与库 mylib::helper 同名：只打印遮蔽日志到 stderr，
+    // 不进错误流；程序正常输出本地 helper 的返回值。
+    let lib_dir = temp_dir("shadow_lib");
+    build_library_via_cli(&lib_dir);
+    let consumer = write_consumer(
+        "shadow",
+        "use mylib;\nfn helper() -> i32 { return 7; }\nfn main() { print(helper()); }\n",
+    );
+    let out = run_cli(&[
+        "run",
+        consumer.to_str().unwrap(),
+        "--lib-path",
+        lib_dir.to_str().unwrap(),
+        "--verbose",
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={}, stderr={}", stdout, stderr);
+    assert_eq!(stdout.trim_end(), "7", "{}", stdout);
+    assert!(
+        stderr.contains("本地 fn helper 遮蔽了库 mylib::helper"),
+        "遮蔽日志缺失或走错流: stderr={}",
+        stderr
+    );
+}
+
+#[test]
+fn lib_rejects_undefined_qualified_symbol() {
+    let lib_dir = temp_dir("undef_lib");
+    build_library_via_cli(&lib_dir);
+    let consumer = write_consumer(
+        "undef",
+        "use mylib;\nfn main() { mylib::nope(); }\n",
+    );
+    let out = run_cli(&[
+        "run",
+        consumer.to_str().unwrap(),
+        "--lib-path",
+        lib_dir.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "未导出符号应报错: stderr={}", stderr);
+    assert!(
+        stderr.contains("库 'mylib' 未导出符号 'nope'"),
+        "{}",
+        stderr
+    );
+}
+
+#[test]
+fn lib_rejects_call_to_library_function_body() {
+    // 符号解析成功但 .ixlib 不含可执行代码：明确报错，不静默降级为“未定义函数”。
+    let lib_dir = temp_dir("nocode_lib");
+    build_library_via_cli(&lib_dir);
+    let consumer = write_consumer(
+        "nocode",
+        "use mylib;\nfn main() { print(mylib::helper()); }\n",
+    );
+    let out = run_cli(&[
+        "run",
+        consumer.to_str().unwrap(),
+        "--lib-path",
+        lib_dir.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "真实函数调用应报错: stderr={}", stderr);
+    assert!(
+        stderr.contains("库符号 'mylib::helper' 已解析但 .ixlib 不含可执行代码"),
+        "{}",
+        stderr
+    );
 }

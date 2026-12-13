@@ -1,0 +1,6 @@
+// 库系统节 4 端到端 fixture：由 `injex build --lib tests/libsrc/mylib.ix` 打包为 mylib.ixlib。
+// 宏以原始 token 流导出，严禁库侧预展开、严禁为产物存类型（ISSUE-4 强制约束）。
+macro_rules! empty_vec { () => { [] } }
+
+// 普通导出符号：函数名加库名前缀写入 exports.symbols（mylib::helper）。
+fn helper() -> i32 { return 42; }

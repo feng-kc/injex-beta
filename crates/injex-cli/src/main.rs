@@ -5,7 +5,8 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use injex_codegen::{
-    self as codegen, CodegenError, CodegenTarget, ExportedMacro, LibraryRegistry, LoadOptions,
+    self as codegen, CodegenError, CodegenTarget, ExportedMacro, ExportedRule, LibraryRegistry,
+    LoadOptions,
 };
 use injex_interp::{Interpreter, RuntimeError};
 use injex_ir::{self as ir, LowerError};
@@ -13,7 +14,8 @@ use injex_lexer::{LexError, Lexer};
 use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
 use injex_transpile::{Language as TranspileLanguage, TranspileError};
 use injex_parser::{
-    append_macro_trace, scan_use_modules, MacroDef, MacroRule, ParseError, Parser as IxParser,
+    append_macro_trace, collect_macro_defs, register_source_files, scan_use_modules, MacroDef,
+    MacroRule, ParseError, Parser as IxParser,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -46,9 +48,15 @@ enum Command {
         #[arg(value_name = "FILE")]
         file: PathBuf,
 
-        /// 输出模式
-        #[arg(short = 'm', long = "mode", value_enum, value_name = "MODE")]
-        mode: BuildMode,
+        /// 输出模式（`--lib` 构建库包时不需要）
+        #[arg(
+            short = 'm',
+            long = "mode",
+            value_enum,
+            value_name = "MODE",
+            required_unless_present = "lib"
+        )]
+        mode: Option<BuildMode>,
 
         /// 输出文件路径（默认与源文件同目录、同名）
         #[arg(short = 'o', long = "output", value_name = "OUT")]
@@ -61,6 +69,10 @@ enum Command {
         /// .injx 包仅限运行的系统（默认 any 不限制；仅 -m pkg 有效）
         #[arg(long = "target-os", value_enum, value_name = "OS", default_value = "any")]
         target_os: TargetOsArg,
+
+        /// 构建 .ixlib 库包而非可执行文件（宏以原始 token 流导出，不预展开）
+        #[arg(long = "lib")]
+        lib: bool,
     },
 
     /// 仅检查 Injex 源文件的词法、语法与静态语义，不执行、不生成产物
@@ -299,12 +311,19 @@ fn load_options(lib_paths: &[PathBuf], file: &Path) -> LoadOptions {
 
 /// 把库导出的宏（`ExportedMacro`）转换为 parser 的宏定义（`MacroDef`）。
 ///
-/// 只搬运原始 token 流与位置（line/column），不注入任何类型信息（ISSUE-4）；
-/// `SrcPos.file_id` 在节 4 实现“回库源码”双定位时才使用，本阶段丢弃。
-fn exported_macro_to_def(m: &ExportedMacro) -> MacroDef {
+/// 只搬运原始 token 流与位置，不注入任何类型信息（ISSUE-4）。
+/// `file_base` 是该库在全局文件表中的偏移：`SrcPos.file_id` 加上它得到全局 `SourcePos.file_id`，
+/// 保证多库装载时库内规则位置仍能映射回正确的库源码（双定位，节 4）。
+fn exported_macro_to_def(m: &ExportedMacro, file_base: u32) -> MacroDef {
+    let to_src = |p: &codegen::SrcPos| injex_parser::SourcePos {
+        file_id: p.file_id + file_base,
+        line: p.line,
+        column: p.column,
+    };
     MacroDef {
         name: m.name.clone(),
         pos: injex_lexer::Position::new(m.pos.line, m.pos.column),
+        src: to_src(&m.pos),
         rules: m
             .rules
             .iter()
@@ -312,9 +331,96 @@ fn exported_macro_to_def(m: &ExportedMacro) -> MacroDef {
                 pattern: r.pattern.clone(),
                 template: r.template.clone(),
                 pos: injex_lexer::Position::new(r.pos.line, r.pos.column),
+                src: to_src(&r.pos),
             })
             .collect(),
     }
+}
+
+/// 从 token 流收集本地定义的符号名 -> 种类标签（顶层 `fn` / `struct` / `class` / `macro_rules`）。
+/// 键用于 local-wins（本地同名符号遮蔽库导出），值用于遮蔽日志的“本地 fn helper”措辞。
+fn local_symbols(tokens: &[injex_lexer::Token]) -> std::collections::HashMap<String, &'static str> {
+    use injex_lexer::TokenKind;
+    let mut out = std::collections::HashMap::new();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match &tokens[i].kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => depth = depth.saturating_sub(1),
+            TokenKind::Fn | TokenKind::Struct | TokenKind::Class if depth == 0 => {
+                let kind = match tokens[i].kind {
+                    TokenKind::Fn => "fn",
+                    TokenKind::Struct => "struct",
+                    _ => "class",
+                };
+                if let Some(TokenKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
+                    out.insert(name.clone(), kind);
+                }
+            }
+            TokenKind::Ident(name)
+                if name == "macro_rules"
+                    && depth == 0
+                    && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Bang)) =>
+            {
+                if let Some(TokenKind::Ident(name)) = tokens.get(i + 2).map(|t| &t.kind) {
+                    out.insert(name.clone(), "macro");
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 扫描 `库名::符号` 形式的调用/路径，做“仅解析校验”（节 4 链接深度）。
+///
+/// 对每条限定路径：若前缀是已装载库名，检查 `库名::符号` 是否在库导出表中存在。
+/// 函数体不链接——真实函数调用以“库符号已解析但 .ixlib 不含可执行代码”明确报错；
+/// 宏调用（`库名::宏!()`）不是函数调用，交给 `expand_program` 在调用点展开。
+fn check_library_symbols(
+    tokens: &[injex_lexer::Token],
+    registry: &LibraryRegistry,
+    lib_names: &std::collections::HashSet<String>,
+) -> Result<(), AppError> {
+    use injex_lexer::TokenKind;
+    let mut i = 0usize;
+    while i + 2 < tokens.len() {
+        if let TokenKind::Ident(first) = &tokens[i].kind {
+            if tokens[i + 1].kind == TokenKind::ColonColon {
+                if let TokenKind::Ident(second) = &tokens[i + 2].kind {
+                    if lib_names.contains(first) {
+                        let qualified = format!("{}::{}", first, second);
+                        // 已登记为本地符号（local-wins 的另一种入口）则整体跳过。
+                        if registry.is_local(&qualified) {
+                            i += 1;
+                            continue;
+                        }
+                        if registry.resolve(&qualified).is_none() {
+                            return Err(AppError::Plain(format!(
+                                "库 '{}' 未导出符号 '{}'（该符号在库中不存在或未被导出）",
+                                first, second
+                            )));
+                        }
+                        // 真实函数调用：`库名::符号(`；宏调用是 `库名::宏!(`，不在此报错。
+                        if matches!(
+                            tokens.get(i + 3).map(|t| &t.kind),
+                            Some(TokenKind::LParen)
+                        ) {
+                            return Err(AppError::Plain(format!(
+                                "库符号 '{}' 已解析但 .ixlib 不含可执行代码\
+                                 （可执行代码分发为独立格式变更，节 2 格式 v2 预留）",
+                                qualified
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
@@ -332,7 +438,10 @@ fn parse_source_with_libs(
     // 关键顺序：先扫描 use 并装载库宏，再 parse（parse 内含宏展开）。
     let mut options = load_options(lib_paths, file);
     options.verbose = verbose;
-    let mut registry = LibraryRegistry::new(Vec::<String>::new());
+    let locals = local_symbols(&tokens);
+    let mut registry = LibraryRegistry::new(locals.keys().cloned());
+    let mut global_sources: Vec<String> = Vec::new();
+    let mut lib_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in scan_use_modules(&tokens) {
         let lib = codegen::load_library(&name, &options)
             .map_err(|e| AppError::Plain(format!("{}", e)))?;
@@ -340,19 +449,54 @@ fn parse_source_with_libs(
             // 日志走 stderr，避免污染 `injex run` 的程序输出（stdout 供管道使用）。
             eprintln!("injex: {}", lib.describe());
         }
+        for src in &lib.package.source_files {
+            global_sources.push(format!("{}/{}", lib.package.name, src));
+        }
+        lib_names.insert(lib.package.name.clone());
         registry
             .add(lib)
             .map_err(|e| AppError::Plain(format!("{}", e)))?;
     }
-    let macro_defs: Vec<MacroDef> = registry
-        .exported_macros()
-        .iter()
-        .map(exported_macro_to_def)
-        .collect();
 
-    IxParser::new(tokens)
+    // local-wins：本地同名符号遮蔽库导出，只进 verbose/stderr 日志，不进错误流。
+    if verbose {
+        for (local, kind) in &locals {
+            for lib in registry.libraries() {
+                let qualified = format!("{}::{}", lib.package.name, local);
+                if registry.resolve(&qualified).is_some() {
+                    eprintln!(
+                        "injex: 本地 {} {} 遮蔽了库 {}",
+                        kind, local, qualified
+                    );
+                }
+            }
+        }
+    }
+
+    // 注册全局库文件表供双定位（file_id>=1 索引 global_sources，0=消费者主文件）。
+    register_source_files(&global_sources);
+
+    // 按库分组把每个库的宏 file_id 重映射到全局基址。
+    let mut macro_defs: Vec<MacroDef> = Vec::new();
+    let mut offset = 1u32;
+    for lib in registry.libraries() {
+        let base = offset;
+        // global_sources 按库顺序连续 push（每库 source_files.len() 项），file_id 从 1 起。
+        // 因此下一库的基址只累加 source_files.len()，不能额外 +1，否则第二个库起映射错位。
+        offset += lib.package.source_files.len() as u32;
+        for m in &lib.package.macros {
+            macro_defs.push(exported_macro_to_def(m, base));
+        }
+    }
+
+    let program = IxParser::new(tokens.clone())
         .parse_program_with_macros(&macro_defs)
-        .map_err(|e| AppError::from(e).with_file(file))
+        .map_err(|e| AppError::from(e).with_file(file))?;
+
+    // 跨库符号“仅解析校验”（方案 A + 消歧语法 lib::name）。
+    check_library_symbols(&tokens, &registry, &lib_names)?;
+
+    Ok(program)
 }
 
 /// 读取源文件并降级为 IxIR。
@@ -519,21 +663,130 @@ fn build_file(
     Ok(())
 }
 
+/// `MacroDef -> ExportedMacro`（`build --lib` 用）：与 [`exported_macro_to_def`] 对称，
+/// 把本地宏的原始 token 流与位置写入 `.ixlib`。单源文件库的 `file_id` 归零，
+/// 不注入任何类型信息（ISSUE-4 强制架构约束）。
+fn macro_def_to_exported(def: &MacroDef, lib_name: &str) -> ExportedMacro {
+    let to_src = |p: &injex_parser::SourcePos| codegen::SrcPos {
+        // 库源码自身的 file_id=0 指向唯一源文件；消费者装载时再重映射到全局基址。
+        file_id: p.file_id,
+        line: p.line,
+        column: p.column,
+    };
+    ExportedMacro {
+        name: format!("{}::{}", lib_name, def.name),
+        pos: to_src(&def.src),
+        rules: def
+            .rules
+            .iter()
+            .map(|r| ExportedRule {
+                pattern: r.pattern.clone(),
+                template: r.template.clone(),
+                pos: to_src(&r.src),
+            })
+            .collect(),
+    }
+}
+
+/// `injex build --lib FILE`：把单个库源码打包为 `.ixlib`。
+///
+/// 宏停在展开前由 [`collect_macro_defs`] 收集（原始 token 流，绝不预展开）；
+/// 顶层 `fn`/`struct`/`class` 名加库名前缀写入导出表；`macro_rules` 只进宏表，
+/// 不重复计入 `exports.symbols`；`source_files` 用源文件名，`file_id=0` 指向它。
+fn build_library_file(file: &Path, output: Option<PathBuf>) -> Result<(), AppError> {
+    ensure_file_exists(file)?;
+    let source = std::fs::read_to_string(file)
+        .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| AppError::from(e).with_file(file))?;
+
+    let name = file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(AppError::Plain(format!(
+            "库名（源文件名）'{}' 非法：须为 ASCII 字母数字或下划线",
+            name
+        )));
+    }
+
+    // 宏表：停在展开前，保留原始 token 流与库内位置。
+    let defs = collect_macro_defs(&tokens).map_err(|e| AppError::from(e).with_file(file))?;
+    let macros: Vec<ExportedMacro> = defs
+        .iter()
+        .map(|d| macro_def_to_exported(d, &name))
+        .collect();
+
+    // 其它导出符号：顶层 fn/struct/class（宏不重复计入 exports.symbols）。
+    let exports: Vec<String> = local_symbols(&tokens)
+        .iter()
+        .filter(|(_, kind)| **kind != "macro")
+        .map(|(sym, _)| format!("{}::{}", name, sym))
+        .collect();
+
+    let source_name = file
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let source_files = vec![source_name];
+    let macro_model = if macros.is_empty() {
+        codegen::MacroModel::None
+    } else {
+        codegen::MacroModel::Full
+    };
+    let input = codegen::LibraryInput {
+        name: &name,
+        macro_model,
+        macros: &macros,
+        exports: &exports,
+        defined_permissions: &[],
+        exported_permissions: &[],
+        source_files: &source_files,
+    };
+
+    let out = output.unwrap_or_else(|| file.with_extension("ixlib"));
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::Plain(format!("创建输出目录 '{}' 失败: {}", parent.display(), e))
+            })?;
+        }
+    }
+    codegen::write_library(&input, &out)
+        .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+    println!("injex: 已生成 {}", out.display());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let lib_paths = cli.lib_paths;
     let verbose = cli.verbose;
 
     let result: Result<(), AppError> = match cli.command {
-        Command::Build { file, mode, output, allow, target_os } => build_file(
-            &file,
-            mode,
-            output,
-            permissions_from(&allow),
-            target_os.to_target_os(),
-            &lib_paths,
-            verbose,
-        ),
+        Command::Build { file, mode, output, allow, target_os, lib } => {
+            if lib {
+                build_library_file(&file, output)
+            } else {
+                build_file(
+                    &file,
+                    mode.expect("--mode 在非 --lib 构建时由 clap 保证提供"),
+                    output,
+                    permissions_from(&allow),
+                    target_os.to_target_os(),
+                    &lib_paths,
+                    verbose,
+                )
+            }
+        }
         Command::Check { file } => check_file(&file, &lib_paths, verbose),
         Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
         Command::Run { file, allow } => match run_file(&file, permissions_from(&allow), &lib_paths, verbose) {
@@ -553,5 +806,33 @@ fn main() -> ExitCode {
             eprintln!("{}", err);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod macro_def_tests {
+    use super::*;
+
+    /// 锁住 ExportedMacro→MacroDef 转换不丢位置（节 4 附加要求）。
+    #[test]
+    fn exported_macro_to_def_preserves_file_and_positions() {
+        let m = ExportedMacro {
+            name: "mylib::empty_vec".to_owned(),
+            pos: codegen::SrcPos { file_id: 0, line: 3, column: 1 },
+            rules: vec![codegen::ExportedRule {
+                pattern: vec![],
+                template: vec![],
+                pos: codegen::SrcPos { file_id: 0, line: 4, column: 5 },
+            }],
+        };
+        // 偏移 7：验证 file_id 既被保留又被正确重映射。
+        let def = exported_macro_to_def(&m, 7);
+        assert_eq!(def.src.file_id, 7);
+        assert_eq!(def.src.line, 3);
+        assert_eq!(def.src.column, 1);
+        assert_eq!(def.rules[0].src.file_id, 7);
+        assert_eq!(def.rules[0].src.line, 4);
+        assert_eq!(def.rules[0].src.column, 5);
+        assert_eq!(def.pos, injex_lexer::Position::new(3, 1));
     }
 }

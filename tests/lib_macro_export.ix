@@ -4,10 +4,11 @@
 // 架构约束（ISSUE-4）：宏只在消费者侧调用点展开；库侧不预展开、不为产物存类型，
 //   空 Vec 的元素类型由消费者的期望类型上下文（`let e: Vec<i64>`）推断。
 //
-// 运行方式（库系统节 3 起，测试自动驱动）：
-//   injex run tests/lib_macro_export.ix --lib-path <含 mylib.ixlib 的目录> --verbose
-// mylib.ixlib 由 crates/injex-cli/tests/lib_export_smoke.rs 用节 2 的 build_library
-// 工具构造（宏 `empty_vec { () => { [] } }`，原始 token 流），不手改二进制。
+// 运行方式（库系统节 4 起，测试自动驱动）：
+//   injex build --lib tests/libsrc/mylib.ix -o <dir>/mylib.ixlib
+//   injex run tests/lib_macro_export.ix --lib-path <dir> --verbose
+// mylib.ixlib 由 crates/injex-cli/tests/lib_export_smoke.rs 用真实 CLI 从库源
+// `tests/libsrc/mylib.ix` 构建（宏 `empty_vec { () => { [] } }`，原始 token 流，不预展开）。
 // 断言：输出 `1\n42`，且 verbose 日志含库名与来源路径。
 
 // 库侧 mylib 由 .ixlib 导出：`macro_rules! empty_vec { () => { [] } }`

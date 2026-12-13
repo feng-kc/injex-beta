@@ -493,6 +493,28 @@ pub fn read_library(bytes: &[u8]) -> Result<LibraryPackage, CodegenError> {
         return Err(err("[exports].macros 与宏表内容不一致"));
     }
 
+    // 防篡改复核（节 4）：限定名导出表的每一项都必须带「声明名::」前缀。
+    // 独立于 hash 校验——只改 [package].name 不会破坏 hash，但会让导出前缀自相矛盾；
+    // 这类错误与普通“两个库导出同名符号”不同，单独用明确的“损坏/篡改”措辞拒绝。
+    let prefix = format!("{}::", name);
+    let mut offenders: Vec<String> = Vec::new();
+    for m in &macros {
+        if !m.name.starts_with(&prefix) {
+            offenders.push(m.name.clone());
+        }
+    }
+    for sym in &exports {
+        if !sym.starts_with(&prefix) {
+            offenders.push(sym.clone());
+        }
+    }
+    if !offenders.is_empty() {
+        return Err(err(format!(
+            "库包声明名与导出前缀不一致，可能已损坏/被篡改：声明名 '{}'，异常条目 {:?}",
+            name, offenders
+        )));
+    }
+
     Ok(LibraryPackage {
         name,
         macro_model,
@@ -697,5 +719,54 @@ mod tests {
             zip.finish().unwrap();
         }
         assert!(read_library(&cursor.into_inner()).is_err());
+    }
+
+    #[test]
+    fn rejects_package_name_inconsistent_with_export_prefix() {
+        // 只改 manifest 的 [package].name（保留所有条目、hash 不变）：读回必须以
+        // “损坏/篡改”措辞拒绝，区别于普通符号冲突。
+        let macros = vec![empty_vec_macro()];
+        let exports = vec!["mylib::helper".to_owned()];
+        let sources = ["src/lib.ix".to_owned()];
+        let input = sample_input(&macros, &exports, &sources);
+        let bytes = build_library(&input).unwrap();
+
+        let (manifest_bytes, macros_bytes, sources_bytes) = {
+            let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            let mut m = Vec::new();
+            archive.by_name(MANIFEST_NAME).unwrap().read_to_end(&mut m).unwrap();
+            let mut c = Vec::new();
+            archive.by_name(MACROS_NAME).unwrap().read_to_end(&mut c).unwrap();
+            let mut s = Vec::new();
+            archive.by_name(SOURCES_NAME).unwrap().read_to_end(&mut s).unwrap();
+            (m, c, s)
+        };
+        let manifest = String::from_utf8(manifest_bytes)
+            .unwrap()
+            .replace("name = \"mylib\"", "name = \"evil\"");
+        assert!(manifest.contains("name = \"evil\""));
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let options: FileOptions<'_, ()> = FileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .last_modified_time(DateTime::default());
+            for (name, data) in [
+                (MANIFEST_NAME, manifest.as_bytes()),
+                (MACROS_NAME, macros_bytes.as_slice()),
+                (SOURCES_NAME, sources_bytes.as_slice()),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let err = read_library(&cursor.into_inner()).unwrap_err();
+        assert!(
+            err.message.contains("库包声明名与导出前缀不一致，可能已损坏/被篡改"),
+            "{}",
+            err.message
+        );
     }
 }

@@ -15,6 +15,25 @@ const MAX_MACRO_DEPTH: usize = 64;
 type Trace = Vec<(usize, usize)>;
 type Bindings = HashMap<String, Vec<Vec<TokenKind>>>;
 
+/// 带文件维度的源位置（库系统节 4 双定位）。
+///
+/// `file_id == 0` 表示当前消费者主文件；`> 0` 索引由 [`register_source_files`] 注册的
+/// 库文件表（已含库名前缀，如 `mylib/src/lib.ix`）。结构化 `file_id` 对应 `.ixlib`
+/// 的 `SrcPos.file_id`，展示时映射为可读路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourcePos {
+    pub file_id: u32,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl SourcePos {
+    /// 消费者主文件位置（file_id=0）。
+    pub fn local(pos: Position) -> Self {
+        Self { file_id: 0, line: pos.line, column: pos.column }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct MacroCallData {
     name: String,
@@ -28,6 +47,29 @@ thread_local! {
     static TRACES: RefCell<HashMap<(usize, usize), Trace>> = RefCell::new(HashMap::new());
     static CALLS: RefCell<HashMap<usize, MacroCallData>> = RefCell::new(HashMap::new());
     static NEXT_CALL_ID: Cell<usize> = const { Cell::new(0) };
+    /// file_id -> 可读来源（库名/路径）；索引即 `file_id - 1`。
+    static SOURCE_FILES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// 调用点 (line,col) -> 命中的库规则位置，供 IR 层错误追加双定位。
+    static RULE_SRC: RefCell<HashMap<(usize, usize), SourcePos>> = RefCell::new(HashMap::new());
+}
+
+/// 注册库文件表（由 CLI 在装载库后调用）；索引 i 对应 `file_id = i + 1`。
+pub fn register_source_files(files: &[String]) {
+    SOURCE_FILES.with(|f| *f.borrow_mut() = files.to_vec());
+}
+
+fn display_src(src: &SourcePos) -> String {
+    if src.file_id == 0 {
+        format!("{}:{}", src.line, src.column)
+    } else {
+        let label = SOURCE_FILES.with(|f| {
+            f.borrow()
+                .get((src.file_id - 1) as usize)
+                .cloned()
+                .unwrap_or_else(|| format!("<file_id {}>", src.file_id))
+        });
+        format!("{}:{}:{}", label, src.line, src.column)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +77,8 @@ pub struct MacroRule {
     pub pattern: Vec<Token>,
     pub template: Vec<Token>,
     pub pos: Position,
+    /// 库中规则定义位置（双定位）；本地宏为 file_id=0。
+    pub src: SourcePos,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +86,8 @@ pub struct MacroDef {
     pub name: String,
     pub rules: Vec<MacroRule>,
     pub pos: Position,
+    /// 库中宏定义位置（双定位）；本地宏为 file_id=0。
+    pub src: SourcePos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +140,8 @@ pub fn reset_traces() {
     TRACES.with(|traces| traces.borrow_mut().clear());
     CALLS.with(|calls| calls.borrow_mut().clear());
     NEXT_CALL_ID.with(|id| id.set(0));
+    RULE_SRC.with(|m| m.borrow_mut().clear());
+    // SOURCE_FILES 由 CLI 在装载库后注册，跨 parse 生命周期保留，不在此清空。
 }
 
 /// parser 遇到 `name!(...)` 时登记原始 token，返回普通变量形式的内部标记。
@@ -130,16 +178,28 @@ fn format_chain(chain: &Trace) -> String {
         .join(" -> ")
 }
 
-/// 为带位置的编译错误追加宏调用链（若该位置来自宏展开）。
+/// 为带位置的编译错误追加宏调用链与库内规则位置（若该位置来自宏展开）。
+///
+/// 双定位（节 1 方案 a 核心承诺）：消费者调用点由 `AppError::Located` 的文件前缀给出，
+/// 这里再追加“库内规则位置”，两者共同定位一个跨库宏展开错误。用 `message.contains`
+/// 幂等保护，避免同一错误被多次追加。
 pub fn append_macro_trace(pos: Position, message: &str) -> String {
-    TRACES.with(|traces| {
-        traces
-            .borrow()
-            .get(&(pos.line, pos.column))
-            .filter(|chain| !chain.is_empty() && !message.contains("宏调用链"))
-            .map(|chain| format!("{}\n宏调用链: {}", message, format_chain(chain)))
-            .unwrap_or_else(|| message.to_owned())
-    })
+    if message.contains("宏调用链") || message.contains("库内规则位置") {
+        return message.to_owned();
+    }
+    let key = (pos.line, pos.column);
+    let chain = TRACES.with(|traces| traces.borrow().get(&key).cloned());
+    let rule_src = RULE_SRC.with(|m| m.borrow().get(&key).copied());
+    let mut out = message.to_owned();
+    if let Some(chain) = chain.filter(|c| !c.is_empty()) {
+        out = format!("{}\n宏调用链: {}", out, format_chain(&chain));
+    }
+    if let Some(src) = rule_src {
+        if src.file_id != 0 {
+            out = format!("{}\n库内规则位置: {}", out, display_src(&src));
+        }
+    }
+    out
 }
 
 fn macro_error(pos: Position, message: impl Into<String>, chain: &Trace) -> ParseError {
@@ -149,6 +209,23 @@ fn macro_error(pos: Position, message: impl Into<String>, chain: &Trace) -> Pars
     } else {
         format!("{}\n宏调用链: {}", message, format_chain(chain))
     };
+    ParseError { pos, message }
+}
+
+/// 库规则错误：在调用链之外追加“库内规则位置”（双定位）。
+fn macro_error_with_src(
+    pos: Position,
+    src: &SourcePos,
+    message: impl Into<String>,
+    chain: &Trace,
+) -> ParseError {
+    let mut message = message.into();
+    if !chain.is_empty() {
+        message = format!("{}\n宏调用链: {}", message, format_chain(chain));
+    }
+    if src.file_id != 0 {
+        message = format!("{}\n库内规则位置: {}", message, display_src(src));
+    }
     ParseError { pos, message }
 }
 
@@ -395,15 +472,17 @@ fn expand_token_call(
 
     for rule in &def.rules {
         let pattern = parse_pattern_tokens(&rule.pattern).map_err(|e| {
-            macro_error(
+            macro_error_with_src(
                 rule.pos,
+                &rule.src,
                 format!("宏 '{}' 规则模式无效: {}", name, e.message),
                 &next_chain,
             )
         })?;
         let template = parse_template_tokens(&rule.template).map_err(|e| {
-            macro_error(
+            macro_error_with_src(
                 rule.pos,
+                &rule.src,
                 format!("宏 '{}' 规则模板无效: {}", name, e.message),
                 &next_chain,
             )
@@ -411,6 +490,11 @@ fn expand_token_call(
         let mut bindings = Bindings::new();
         if let Some((end, found)) = match_seq(&pattern, 0, args, 0, &bindings) {
             if end == args.len() {
+                // 记录调用点命中的库规则位置，供 IR 层错误（如空 Vec 类型推断失败）
+                // 通过 append_macro_trace 追加“库内规则位置”，实现双定位。
+                RULE_SRC.with(|m| {
+                    m.borrow_mut().insert((call_pos.line, call_pos.column), rule.src);
+                });
                 for (key, value) in found {
                     bindings.insert(key, value);
                 }

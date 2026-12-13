@@ -71,14 +71,30 @@ pub enum LibraryLoadError {
         found: String,
         path: PathBuf,
     },
-    /// 两个库导出了同名符号。
-    SymbolConflict {
-        symbol: String,
-        first: String,
-        second: String,
-    },
+    /// 两个库导出了同名符号（方案 A：直接报错，附双方库名 + 路径 + 库内文件位置）。
+    /// 详情装箱以控制 `Result` 的 `Err` 变体大小（`clippy::result_large_err`）。
+    SymbolConflict(Box<SymbolConflictInfo>),
     /// 其它格式/参数错误。
     Format(String),
+}
+
+/// 同名符号冲突的结构化详情（见 [`LibraryLoadError::SymbolConflict`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolConflictInfo {
+    /// 冲突的限定符号名。
+    pub symbol: String,
+    /// 第一个库名。
+    pub first: String,
+    /// 第一个库的 `.ixlib` 完整路径。
+    pub first_path: PathBuf,
+    /// 符号在第一个库内的文件位置（宏取 `SrcPos`；普通符号格式未记录定义行）。
+    pub first_location: String,
+    /// 第二个库名。
+    pub second: String,
+    /// 第二个库的 `.ixlib` 完整路径。
+    pub second_path: PathBuf,
+    /// 符号在第二个库内的文件位置。
+    pub second_location: String,
 }
 
 impl std::fmt::Display for LibraryLoadError {
@@ -122,15 +138,26 @@ impl std::fmt::Display for LibraryLoadError {
                 path.display(),
                 found
             ),
-            LibraryLoadError::SymbolConflict {
-                symbol,
-                first,
-                second,
-            } => write!(
-                f,
-                "符号冲突：'{}' 同时由库 '{}' 与 '{}' 导出",
-                symbol, first, second
-            ),
+            LibraryLoadError::SymbolConflict(info) => {
+                // 消歧提示：用 `库名::未限定名`（lib::name）分别引用两个库的符号。
+                let leaf = info.symbol.rsplit("::").next().unwrap_or(&info.symbol);
+                write!(
+                    f,
+                    "符号冲突：'{}' 同时由库 '{}'（{}，位置 {}）与库 '{}'（{}，位置 {}）导出；\
+                     请用限定名 `{}::{}` 或 `{}::{}` 消歧",
+                    info.symbol,
+                    info.first,
+                    info.first_path.display(),
+                    info.first_location,
+                    info.second,
+                    info.second_path.display(),
+                    info.second_location,
+                    info.first,
+                    leaf,
+                    info.second,
+                    leaf
+                )
+            }
             LibraryLoadError::Format(msg) => write!(f, "库格式错误：{}", msg),
         }
     }
@@ -241,6 +268,26 @@ pub fn load_library(name: &str, options: &LoadOptions) -> Result<LoadedLibrary, 
     })
 }
 
+/// 库内符号的可读位置（供冲突错误双定位）：
+/// - 宏：`SrcPos.file_id` 映射到 `source_files`，输出 `路径:行:列`；
+/// - 普通导出符号：格式未记录定义行，标注“导出表项（该符号类型）”并给出库路径。
+fn symbol_location(lib: &LoadedLibrary, symbol: &str) -> String {
+    for m in &lib.package.macros {
+        if m.name == symbol {
+            let p = m.pos;
+            return lib
+                .package
+                .source_files
+                .get(p.file_id as usize)
+                .map(|src| format!("{}:{}:{}", src, p.line, p.column))
+                .unwrap_or_else(|| {
+                    format!("<file_id {}>:{}:{}", p.file_id, p.line, p.column)
+                });
+        }
+    }
+    "导出表项（格式未记录符号定义行）".to_owned()
+}
+
 /// 已装载库的符号表：登记导出符号并检测冲突，本地符号优先遮蔽库符号。
 #[derive(Debug, Clone, Default)]
 pub struct LibraryRegistry {
@@ -270,11 +317,25 @@ impl LibraryRegistry {
             }
             if let Some(prev) = self.symbols.get(&symbol) {
                 if prev != &owner {
-                    return Err(LibraryLoadError::SymbolConflict {
-                        symbol,
-                        first: prev.clone(),
-                        second: owner,
-                    });
+                    let first_lib = self.libraries.iter().find(|l| &l.package.name == prev);
+                    // 先在 symbol 仍可用时算好两边位置，避免在结构体字面量里借用已 move 的值。
+                    let first_path = first_lib.map(|l| l.source.clone()).unwrap_or_default();
+                    let first_location = first_lib
+                        .map(|l| symbol_location(l, &symbol))
+                        .unwrap_or_default();
+                    let second_path = lib.source.clone();
+                    let second_location = symbol_location(&lib, &symbol);
+                    return Err(LibraryLoadError::SymbolConflict(Box::new(
+                        SymbolConflictInfo {
+                            symbol,
+                            first: prev.clone(),
+                            first_path,
+                            first_location,
+                            second: owner,
+                            second_path,
+                            second_location,
+                        },
+                    )));
                 }
                 continue;
             }
@@ -580,18 +641,47 @@ mod tests {
         };
         reg.add(make("alpha", "shared::thing")).unwrap();
         let err = reg.add(make("beta", "shared::thing")).unwrap_err();
+        // 错误文本须含双方库名 + 路径 + 文件位置 + `lib::name` 消歧提示。
+        let text = format!("{}", err);
+        assert!(text.contains("alpha") && text.contains("beta"), "{}", text);
+        assert!(text.contains("alpha.ixlib") && text.contains("beta.ixlib"), "{}", text);
+        assert!(text.contains("alpha::thing") && text.contains("beta::thing"), "{}", text);
         match err {
-            LibraryLoadError::SymbolConflict {
-                symbol,
-                first,
-                second,
-            } => {
-                assert_eq!(symbol, "shared::thing");
-                assert_eq!(first, "alpha");
-                assert_eq!(second, "beta");
+            LibraryLoadError::SymbolConflict(info) => {
+                assert_eq!(info.symbol, "shared::thing");
+                assert_eq!(info.first, "alpha");
+                assert_eq!(info.second, "beta");
+                assert_eq!(info.first_path, PathBuf::from("alpha.ixlib"));
+                assert_eq!(info.second_path, PathBuf::from("beta.ixlib"));
             }
             other => panic!("期望 SymbolConflict，得到 {:?}", other),
         }
+    }
+
+    #[test]
+    fn macro_conflict_error_carries_both_file_locations() {
+        let mut reg = LibraryRegistry::new([]);
+        let make = |name: &str, src_file: &str| LoadedLibrary {
+            package: crate::LibraryPackage {
+                name: name.to_owned(),
+                macro_model: MacroModel::Full,
+                macros: vec![ExportedMacro {
+                    name: "shared::thing".to_owned(),
+                    pos: SrcPos::new(0, Position::new(7, 3)),
+                    rules: vec![],
+                }],
+                exports: vec![],
+                source_files: vec![src_file.to_owned()],
+                macro_hash: "0".repeat(16),
+                format_version: IXLIB_FORMAT_VERSION.to_owned(),
+            },
+            source: PathBuf::from(format!("{}.ixlib", name)),
+        };
+        reg.add(make("alpha", "alpha-src.ix")).unwrap();
+        let err = reg.add(make("beta", "beta-src.ix")).unwrap_err();
+        let text = format!("{}", err);
+        assert!(text.contains("alpha-src.ix:7:3"), "{}", text);
+        assert!(text.contains("beta-src.ix:7:3"), "{}", text);
     }
 
     #[test]

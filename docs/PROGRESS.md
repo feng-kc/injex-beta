@@ -351,7 +351,11 @@
 ### `.ixlib` 库系统（下一阶段）
 
 - [x] 节 1：ISSUE-6 宏导出决策（方案 a，消费者侧展开）——已确认并关闭，见顶部状态小结与 `LIB_DESIGN.md`
-- [ ] `injex build --lib` / `injex new --lib`：产出 `.ixlib` 库包
+- [x] 节 4：`injex build --lib` 产出 `.ixlib`（`tests/libsrc/mylib.ix` 为库源真相来源；宏原始 token 流，不预展开；
+  `--mode` 仅在非 `--lib` 时必填）
+- [x] 节 4：错误双定位（`SourcePos` 文件维度 + 全局表重映射；展开期“库内规则位置” + IR 期“宏调用链 + 库内规则位置”）
+- [x] 节 4：跨库符号链接（方案 A）——`库名::符号` 解析校验、真实函数调用明确报“不含可执行代码”、同名冲突报错含
+  双方库名/路径/位置 + `lib::name` 消歧、local-wins 只进 verbose 日志、限制名前缀防篡改复核
 - [x] 节 3：`use` 真实装载语义（`--lib-path` > 当前目录 > 只读全局缓存）+ 库宏注入 + 端到端夹具解除占位
 - [ ] 全局缓存 `~/.injex/cache/<name>-<version>/` 的写入与失效（节 5；本节仅只读）
 - [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验
