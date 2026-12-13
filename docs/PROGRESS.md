@@ -2,6 +2,27 @@
 
 本文件按里程碑记录进度。未经用户确认，不跳阶段、不擅自更改架构决策。
 
+## v0.3 当前状态小结（截至 2026-12-13）
+
+- **版本**：v0.3，代码位于 `main` 分支，最新提交 `856ccdd`。
+- **已交付能力**：struct / u8、impl 方法与 self、Vec\<T\> / i64、symbiosis 结构化 API；
+  解释器与 WASM（`-m pkg`）双路径一致，权限默认全部拒绝。
+- **CI 状态**：`856ccdd` 的 4 个 job（build / native-backends / symbiosis / wasm-backend）全部 success。
+- **本轮 CI 修复**（`cbb6910` → `d9f0c9b` → `856ccdd`）：
+  - `wasm-backend` 失败：`tests/struct_basic.ix` 自定义 `struct Process` 与阶段三预置 `Process` 重名，改名 `Point`。
+  - `symbiosis` 验收 2a 失败：解释器 `coerce_to_type` 的 Vec 元素校验只认基础类型，Linux 上非空
+    `Vec<Process>` 触发类型不匹配（Windows 因空 Vec 侥幸通过）；新增递归 `value_matches_type`
+    支持 Named / 嵌套 Vec，并加回归单测。
+  - `symbiosis` 验收 5 失败：脚本在 `host::attach`（需 `process_read`）就被拒绝，到不了要验证的
+    `h.write`（inject）权限门；为该步 CLI 增加 `--allow process-read`。
+  - 三个 bug 均只在 Linux 触发，借助 Linux 实机（Debian 12 + LLVM 19）复现确认后修复。
+- **已知缺陷**：见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)（原生后端不支持 struct/Vec、WASM `Vec.push`
+  不扩容、`print(i64)` 截断低 32 位），目标 v0.4 修复。
+- **文档**：设计与架构见 [`OVERVIEW.md`](OVERVIEW.md)；语法见 [`LANGUAGE.md`](LANGUAGE.md)；
+  包格式见 [`INJX_FORMAT.md`](INJX_FORMAT.md)。
+- **下一阶段**：`.ixlib` 库系统（`injex build --lib` / `use` 真实导入 / 全局缓存 / 严格 `[exports]`
+  签名校验 / 权限联合校验），尚未开始。
+
 ## 阶段 0：项目骨架（已完成）
 
 - [x] 建立 workspace 结构（7 个 crate）
@@ -97,7 +118,8 @@
 - [x] WASM host ABI 重写：结构化结果槽（Process/Handle/Vec 布局）+ i64 参数类型
 - [x] `tests/symbiosis_typed.ix`、`vec_basic.ix`、`handle_err_literal.ix`；sym_denied/granted 迁移
 - [x] 解释器与 WASM 输出一致；`cargo test` 27 通过、clippy 零 warning
-- [ ] 提交与推送；下一阶段：.ixlib 库系统
+- [x] 提交 `cbb6910` 并推送
+- [x] CI 失败修复（提交 `d9f0c9b` / `856ccdd`）：详见顶部「v0.3 当前状态小结」
 
 ## 阶段 8：v0.3 阶段二 — impl 方法与 self（已完成）
 
@@ -144,3 +166,13 @@
 - [x] 本机 `cargo clippy --workspace -- -D warnings` 零 warning；示例 05/07 改为扁平 if 以兼容 WASM 后端
 
 ## 后续阶段（未开始）
+
+### `.ixlib` 库系统（下一阶段）
+
+- [ ] `injex build --lib` / `injex new --lib`：产出 `.ixlib` 库包
+- [ ] `use stringx;` 等语句的真实导入语义（当前仅解析）
+- [ ] 全局缓存 `~/.injex/cache/<name>-<version>/`
+- [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验
+- [ ] Injex ABI 校验 + 权限联合校验（库 manifest `[exports]` 签名）
+- [ ] `docs/INJX_FORMAT.md` 新增 Foreign libraries 章节
+- [ ] 明确：`.ixlib` 是编译产物容器，内部 wasm 可由第三方语言生成
