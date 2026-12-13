@@ -411,14 +411,10 @@ jobs:
           # read 链路：task 端口授权 + mach_vm_read_overwrite，任何环境都是硬断言。
           grep -q 'PLAIN task_for_pid .* kr=0' /tmp/tfp_probe_root.log
           grep -q 'PLAIN mach_vm_read_overwrite kr=0' /tmp/tfp_probe_root.log
-          # write→readback 端到端：先实测取证。沙箱下若不通，按约定只告警不判失败，
-          # 待确认后决定是否转为硬断言（见 KNOWN_ISSUES 的 macOS runner 条目）。
-          if grep -q 'PLAIN write_readback kr=0 same=1' /tmp/tfp_probe_root.log; then
-            echo "write_readback 端到端通过：spawn → sudo write → readback 内容一致。"
-          else
-            echo "::warning title=TFP_WRITE::sudo write→readback 未在沙箱中通过（见上方探针日志）。"
-            echo "  read 链路仍为硬断言并通过；write 链路待实测确认后再决定是否转硬断言。"
-          fi
+          # write→readback 端到端：已在 namespace runner 实测 kr=0 same=1（run 49102675700），
+          # 与进程枚举无关，提升为硬断言。
+          grep -q 'PLAIN write_readback kr=0 same=1' /tmp/tfp_probe_root.log
+          echo "write_readback 端到端通过：spawn → sudo write → readback 内容一致。"
   # ---------------------------------------------------------------- macOS（Intel）：x86_64 对称验证
   macos-intel:
     # macos-13 镜像已于 2025-12-04 退役；x86_64 继任标签为 macos-15-intel。
@@ -574,6 +570,7 @@ jobs:
           cat /tmp/tfp_probe_root.log
           grep -q 'PLAIN task_for_pid .* kr=0' /tmp/tfp_probe_root.log
           grep -q 'PLAIN mach_vm_read_overwrite kr=0' /tmp/tfp_probe_root.log
+          grep -q 'PLAIN write_readback kr=0 same=1' /tmp/tfp_probe_root.log
 
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
