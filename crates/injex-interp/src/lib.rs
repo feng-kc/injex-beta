@@ -901,6 +901,27 @@ fn as_vec_bytes(v: Option<&Value>, pos: Position) -> Result<Vec<u8>, RuntimeErro
     }
 }
 
+/// 递归校验运行时值是否匹配声明类型（用于 Vec 元素等复合类型）。
+///
+/// 与 `coerce_to_type` 的区别：这里只做形状匹配、不做字面量上下文推断，
+/// 且支持 Named（struct，含 Process/Handle 等预置类型）与嵌套 Vec。
+fn value_matches_type(value: &Value, ty: &AstType) -> bool {
+    match ty {
+        AstType::I32 => matches!(value, Value::Int(_)),
+        AstType::I64 => matches!(value, Value::I64(_) | Value::Int(_)),
+        AstType::U8 => matches!(value, Value::U8(_)),
+        AstType::Bool => matches!(value, Value::Bool(_)),
+        AstType::Str => matches!(value, Value::Str(_)),
+        AstType::Named(name) => matches!(value, Value::Struct(n, _) if n == name),
+        AstType::Vec(inner) => match value {
+            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner)),
+            _ => false,
+        },
+        // self 在方法注册时已替换为具体类型；f64 尚未实现。
+        AstType::SelfType | AstType::F64 => false,
+    }
+}
+
 /// 将运行时值按声明类型做一致性校验 / 上下文推断（不做跨语义隐式转换）。
 fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, RuntimeError> {
     // 上下文推断：整数字面量按 u8 声明推断（仅 0..=255）。
@@ -925,16 +946,7 @@ fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, Ru
         AstType::Str => matches!(value, Value::Str(_)),
         AstType::Named(name) => matches!(&value, Value::Struct(n, _) if n == name),
         AstType::Vec(inner) => match &value {
-            Value::Vec(items) => items.borrow().iter().all(|v| {
-                matches!(
-                    (inner.as_ref(), v),
-                    (AstType::I32, Value::Int(_))
-                        | (AstType::I64, Value::I64(_))
-                        | (AstType::U8, Value::U8(_))
-                        | (AstType::Bool, Value::Bool(_))
-                        | (AstType::Str, Value::Str(_))
-                )
-            }),
+            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner)),
             _ => false,
         },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
@@ -1024,6 +1036,22 @@ mod tests {
             }
         "#;
         assert_eq!(run(src).unwrap(), vec!["5", "5", "6", "12"]);
+    }
+
+    #[test]
+    fn vec_of_struct_type_check() {
+        // 回归：coerce_to_type 曾只认基础类型元素，非空 Vec<Named> 校验失败；
+        // 空 Vec 因 all() 空集为真而侥幸通过，故这里显式构造非空结构体 Vec。
+        let src = r#"
+            struct P { n: i32 }
+            fn main() {
+                let a: Vec<P> = [P { n: 1 }, P { n: 2 }];
+                print(a.len());
+                let b: Vec<P> = [];
+                print(b.len());
+            }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["2", "0"]);
     }
 
     #[test]

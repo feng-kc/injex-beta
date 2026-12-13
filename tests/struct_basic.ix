@@ -4,18 +4,18 @@
 //       injex-runtime struct_basic.injx
 // 三者输出必须一致。
 
-struct Process {
+struct Point {
     pid: i32,
     name: string,
     tag: u8,
 }
 
-fn make(pid: i32) -> Process {
-    return Process { pid: pid, name: "unknown", tag: 7u8 };
+fn make(pid: i32) -> Point {
+    return Point { pid: pid, name: "unknown", tag: 7u8 };
 }
 
 fn main() {
-    let p: Process = Process { pid: 1, name: "init", tag: 3 };
+    let p: Point = Point { pid: 1, name: "init", tag: 3 };
     print(p.pid);
     print(p.name);
     print(p.tag);
@@ -27,7 +27,7 @@ fn main() {
     print(p.tag);
 
     // 作为返回值 + 值拷贝语义
-    let q: Process = make(100);
+    let q: Point = make(100);
     print(q.pid);
     print(q.name);
     print(q.tag);
