@@ -366,6 +366,27 @@ jobs:
           echo "$wasm"
           test "$interp" = "$wasm"
 
+  # ---------------------------------------------------------------- 探针：task_for_pid 可行性（节 2 前置，拿到结果后移除）
+  macos-probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 编译并运行 task_for_pid 探针（${{ matrix.arch }}）
+        run: |
+          set -euo pipefail
+          clang -O0 -Wall -o /tmp/tfp_probe tests/macos/task_for_pid_probe.c
+          /tmp/tfp_probe | tee /tmp/tfp_probe.log
+          echo "--- PROBE RESULT (${{ matrix.arch }}) ---"
+          cat /tmp/tfp_probe.log
+
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
     runs-on: ubuntu-24.04
