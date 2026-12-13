@@ -104,10 +104,12 @@ pub fn emit_object_file(
         .map_err(|e| CodegenError { message: format!("LLVM 模块校验失败: {}", e) })?;
 
     Target::initialize_x86(&InitializationConfig::default());
-    // Apple Silicon 需要 AArch64 target；仅在 macOS 初始化，避免 Windows LLVM-C.lib
-    // 未导出这些符号时产生链接错误。
+    // Apple Silicon 需要注册原生 AArch64 target。用 initialize_native 而非引入
+    // inkwell 的 target-aarch64 feature：后者会让未装 LLVM 19 的 Linux runner
+    // 在链接通用 libLLVM 时缺少 AArch64 初始化符号。
     #[cfg(target_os = "macos")]
-    Target::initialize_aarch64(&InitializationConfig::default());
+    Target::initialize_native(&InitializationConfig::default())
+        .map_err(|e| CodegenError { message: format!("初始化原生 LLVM target 失败: {}", e) })?;
     let arch = host_arch()?;
     let triple_str = target_triple(target)?;
     let triple = TargetTriple::create(&triple_str);
