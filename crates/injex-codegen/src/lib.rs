@@ -418,15 +418,27 @@ fn define_report_uncaught<'ctx>(
         .build_global_string_ptr("Uncaught %s: %s\n", "uncaught_fmt")
         .map_err(builder_err)?
         .as_pointer_value();
-    // stderr 的取法随 CRT 不同：glibc 导出全局 FILE* stderr；MSVC（VS2015+ UCRT）
-    // 把 stderr 定义为宏 __acrt_iob_func(2)，不导出同名符号，直接引用会 LNK2019。
+    // stderr 的取法随 CRT 不同：
+    //  - glibc：导出全局 FILE* stderr，直接 load 该全局。
+    //  - macOS(libSystem)：没有 _stderr 符号；stderr 是宏 (*__stderrp)，
+    //    真正导出的是 FILE** __stderrp，需 load `__stderrp` 得到 FILE*。
+    //  - MSVC（VS2015+ UCRT）：stderr 是宏 __acrt_iob_func(2)，不导出同名符号，
+    //    直接引用会 LNK2019，改调用该函数。
     let stderr_val: BasicValueEnum<'ctx> = match target {
-        CodegenTarget::Elf | CodegenTarget::MachO => {
+        CodegenTarget::Elf => {
             let stderr = module
                 .get_global("stderr")
                 .unwrap_or_else(|| module.add_global(i8ptr, None, "stderr"));
             builder
                 .build_load(i8ptr, stderr.as_pointer_value(), "stderr_val")
+                .map_err(builder_err)?
+        }
+        CodegenTarget::MachO => {
+            let stderrp = module
+                .get_global("__stderrp")
+                .unwrap_or_else(|| module.add_global(i8ptr, None, "__stderrp"));
+            builder
+                .build_load(i8ptr, stderrp.as_pointer_value(), "stderr_val")
                 .map_err(builder_err)?
         }
         CodegenTarget::Exe => {
