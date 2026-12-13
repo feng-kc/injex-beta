@@ -86,6 +86,106 @@ jobs:
           check_native vec_grow $'5\n1\n2\n3\n4\n5\n30\n3\n10\n20\n30'
           check_native class_interop $'5\n4\n5\n15\n4\n4\n15\n3\n30'
 
+      - name: ISSUE-5 原生异常 ELF（catch 顺序/跨库/权限拒绝，与解释器一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          expected=$'404\nmissing\ngeneric\n503\nproxy-down\nproxy-down\nsafe\ncaught PermissionDenied\n'"'host::list' 需要权限 'process_read'（manifest [permissions].process_read 为 false）"$'\ndone'
+          "$CLI" build tests/exceptions_native.ix -m elf -o /tmp/exceptions_native_elf
+          native=$("/tmp/exceptions_native_elf")
+          echo "--- native elf ---"; echo "$native"
+          test "$native" = "$expected"
+          interp=$("$CLI" run tests/exceptions_native.ix)
+          test "$native" = "$interp"
+          # 既有异常 fixture 逐个 ELF 验收
+          for f in exceptions_basic exceptions_crosslib; do
+            "$CLI" build "tests/$f.ix" -m elf -o "/tmp/$f.elf"
+            diff -u <("$CLI" run "tests/$f.ix") <("/tmp/$f.elf")
+          done
+
+      - name: ISSUE-5 未捕获异常 ELF（stderr 与退出码一致）
+        run: |
+          set -euo pipefail
+          CLI=target/debug/injex
+          expected='Uncaught Fatal: uncaught-boom'
+          "$CLI" build tests/exceptions_uncaught.ix -m elf -o /tmp/exceptions_uncaught_elf
+          set +e
+          /tmp/exceptions_uncaught_elf > /tmp/unc_native.out 2> /tmp/unc_native.err
+          code=$?
+          set -e
+          echo "--- native stderr ---"; cat /tmp/unc_native.err
+          test "$code" -ne 0
+          test "$(cat /tmp/unc_native.err)" = "$expected"
+
+  # ---------------------------------------------------------------- ISSUE-5：Windows 原生后端异常（EXE）
+  native-exe:
+    runs-on: windows-latest
+    needs: build
+    env:
+      # 覆盖项目 .cargo/config.toml 的 Windows 绝对路径； installs 的 LLVM 落在 C:\LLVM
+      LLVM_LIB_DIR: 'C:\LLVM\lib'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 LLVM 19.1.7（C API + clang）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'LLVM-19.1.7-win64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-win64.exe' -OutFile $installer
+          # NSIS 静默安装；/D= 目标无空格，避免 Start-Process 自动加引号导致路径被误解析
+          $p = Start-Process -FilePath $installer -ArgumentList @('/S', '/D=C:\LLVM') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "LLVM 安装失败（退出码 $($p.ExitCode)）" }
+          # injex CLI 运行期需 LLVM-C.dll，link_executable 需 clang.exe
+          'C:\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: 配置 MSVC x64 链接环境
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建 CLI
+        run: cargo build -p injex-cli
+
+      - name: ISSUE-5 原生异常 EXE（catch 顺序/跨库/权限拒绝，与解释器逐字节一致）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = '.\target\debug\injex.exe'
+          & $cli build tests/exceptions_native.ix -m exe -o .\exceptions_native.exe
+          if ($LASTEXITCODE -ne 0) { throw '构建 exceptions_native EXE 失败' }
+          & $cli run tests/exceptions_native.ix > .\native_interp.out
+          & .\exceptions_native.exe > .\native_exe.out
+          Get-Content .\native_exe.out
+          if ((Get-FileHash .\native_interp.out).Hash -ne (Get-FileHash .\native_exe.out).Hash) {
+            throw 'EXE 输出与解释器不一致'
+          }
+          # 既有异常 fixture 逐个 EXE 验收
+          foreach ($f in @('exceptions_basic', 'exceptions_crosslib')) {
+            & $cli build "tests\$f.ix" -m exe -o ".\$f.exe"
+            if ($LASTEXITCODE -ne 0) { throw "构建 $f EXE 失败" }
+            & $cli run "tests\$f.ix" > ".\$f.interp.out"
+            & ".\$f.exe" > ".\$f.exe.out"
+            if ((Get-FileHash ".\$f.interp.out").Hash -ne (Get-FileHash ".\$f.exe.out").Hash) {
+              throw "$f 的 EXE 输出与解释器不一致"
+            }
+          }
+
+      - name: ISSUE-5 未捕获异常 EXE（stderr 与退出码）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = '.\target\debug\injex.exe'
+          & $cli build tests/exceptions_uncaught.ix -m exe -o .\exceptions_uncaught.exe
+          if ($LASTEXITCODE -ne 0) { throw '构建 exceptions_uncaught EXE 失败' }
+          & .\exceptions_uncaught.exe > .\unc.out 2> .\unc.err
+          $code = $LASTEXITCODE
+          if ($code -eq 0) { throw '未捕获异常退出码应为非零' }
+          $err = Get-Content .\unc.err -Raw
+          Write-Host "exit=$code stderr=$err"
+          if (-not $err.Contains('Uncaught Fatal: uncaught-boom')) { throw 'stderr 与预期不符' }
+
   # ---------------------------------------------------------------- 阶段 3：WASM 后端 + .injx
   wasm-backend:
     runs-on: ubuntu-24.04

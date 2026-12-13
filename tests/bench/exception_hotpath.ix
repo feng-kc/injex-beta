@@ -1,0 +1,30 @@
+// 性能微基准：try 内正常返回（无异常抛出）热路径。
+// 与 exception_baseline.ix 循环工作量相同，唯一差异是每轮迭代包在 try 内。
+// 用法（Linux 原生）：
+//   injex build tests/bench/exception_hotpath.ix -m elf -o /tmp/bench_hot
+//   time /tmp/bench_hot
+// 回归超过 5% 需在 ISSUE-5 验收报告说明。
+
+fn work() -> i32 {
+    let acc: i32 = 0;
+    let i: i32 = 0;
+    while i < 2000 {
+        acc = acc + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let total: i32 = 0;
+    let round: i32 = 0;
+    while round < 2000 {
+        try {
+            total = total + work();
+        } catch e: Error {
+            print("unexpected");
+        }
+        round = round + 1;
+    }
+    print(total);
+}

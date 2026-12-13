@@ -190,6 +190,208 @@ fn declare_malloc<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     module.add_function("malloc", malloc_ty, Some(Linkage::External));
 }
 
+/// 原生后端的错误槽：与 WASM 线性内存错误槽语义等价，用 LLVM 全局变量实现。
+/// IR 层已把异常控制流显式化（IsError/CondBr 跳转到 catch 分派块），
+/// 后端只需实现槽的读写，无需 setjmp/longjmp 栈展开。
+struct ErrorSlots<'ctx> {
+    flag: PointerValue<'ctx>,
+    ty: PointerValue<'ctx>,
+    value: PointerValue<'ctx>,
+    name: PointerValue<'ctx>,
+    msg: PointerValue<'ctx>,
+    /// 指向 [N x i64] 匹配位图常量数组。
+    match_bits: PointerValue<'ctx>,
+}
+
+/// 创建错误槽全局变量与匹配位图常量。
+fn declare_error_slots<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    ix: &IxModule,
+) -> Result<ErrorSlots<'ctx>, CodegenError> {
+    let i32ty = ctx.i32_type();
+    let ptrty = ctx.ptr_type(AddressSpace::default());
+
+    let mk_i32 = |name: &str| -> PointerValue<'ctx> {
+        let g = module.add_global(i32ty, None, name);
+        g.set_initializer(&i32ty.const_zero());
+        g.as_pointer_value()
+    };
+    let mk_ptr = |name: &str| -> PointerValue<'ctx> {
+        let g = module.add_global(ptrty, None, name);
+        g.set_initializer(&ptrty.const_null());
+        g.as_pointer_value()
+    };
+
+    let flag = mk_i32("ix_err_flag");
+    let ty = mk_i32("ix_err_type");
+    let value = mk_ptr("ix_err_value");
+    let name = mk_ptr("ix_err_name");
+    let msg = mk_ptr("ix_err_msg");
+
+    // 匹配位图：至少 1 个元素，避免零长数组。
+    let n = ix.exception_match_bits.len().max(1);
+    let arr_ty = ctx.i64_type().array_type(n as u32);
+    let arr_val: BasicValueEnum<'ctx> = if ix.exception_match_bits.is_empty() {
+        arr_ty.const_zero().into()
+    } else {
+        let vals: Vec<IntValue<'ctx>> = (0..n)
+            .map(|i| {
+                let bits = ix.exception_match_bits.get(i).copied().unwrap_or(0);
+                ctx.i64_type().const_int(bits, false)
+            })
+            .collect();
+        ctx.i64_type().const_array(&vals).into()
+    };
+    let bits_global = module.add_global(arr_ty, None, "ix_err_match_bits");
+    bits_global.set_initializer(&arr_val);
+    bits_global.set_constant(true);
+    let match_bits = bits_global.as_pointer_value();
+
+    Ok(ErrorSlots { flag, ty, value, name, msg, match_bits })
+}
+
+/// 为 symbiosis 宿主 API 生成原生 stub：原生后端没有宿主实现，
+/// 默认全部拒绝 —— stub 写 PermissionDenied 错误槽并返回零值。
+/// IR 在调用后插入的 IsError 检查会把异常分派到 catch，与解释器/WASM 语义一致。
+fn define_symbiosis_stubs<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    ix: &IxModule,
+    error_slots: &ErrorSlots<'ctx>,
+) -> Result<(), CodegenError> {
+    let i32ty = ctx.i32_type();
+    let ptrty = ctx.ptr_type(AddressSpace::default());
+
+    // PermissionDenied 的 struct id 与其类型名字符串指针。
+    let denied_id = ix
+        .structs
+        .iter()
+        .position(|s| s.name == "PermissionDenied")
+        .ok_or_else(|| CodegenError { message: "缺少内置异常类 PermissionDenied".to_owned() })?;
+    let name_id = ix
+        .exception_name_string_ids
+        .get(denied_id)
+        .copied()
+        .unwrap_or(usize::MAX);
+    let denied_name = module
+        .get_global(&format!(".str{}", name_id));
+
+    for (api, class) in injex_std::API_PERMISSIONS {
+        let sig = injex_ir::symbiosis_signature(api, &ix.structs);
+        let (ret_ty, llvm_ret): (IrType, Option<BasicTypeEnum<'ctx>>) = match &sig {
+            Some((_, r)) => (r.clone(), Some(ir_basic_type(ctx, r))),
+            None => (IrType::Void, None),
+        };
+        // 用 IR 签名的真实参数类型，保证与调用点的 LLVM ABI 一致。
+        let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = match &sig {
+            Some((params, _)) => params
+                .iter()
+                .map(|p| BasicMetadataTypeEnum::from(ir_basic_type(ctx, p)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let fn_ty = match &llvm_ret {
+            Some(t) => t.fn_type(&param_types, false),
+            None => ctx.void_type().fn_type(&param_types, false),
+        };
+        let stub = module.add_function(api, fn_ty, None);
+        let bb = ctx.append_basic_block(stub, "entry");
+        builder.position_at_end(bb);
+
+        // 构造 PermissionDenied 消息：'api' 需要权限 'field'（manifest [permissions].field 为 false）
+        let field = class.field_name();
+        let message = format!(
+            "'{}' 需要权限 '{}'（manifest [permissions].{} 为 false）",
+            api, field, field
+        );
+        let msg_ptr = builder
+            .build_global_string_ptr(&message, &format!("denied_{}", api.replace("::", "_")))
+            .map_err(builder_err)?
+            .as_pointer_value();
+
+        // 分配异常实例：malloc(16)，offset 0 写 message 指针。
+        let size = ctx.i64_type().const_int(16, false);
+        let instance = call_malloc(ctx, builder, module, size, "denied_instance")?;
+        builder.build_store(instance, msg_ptr).map_err(builder_err)?;
+
+        builder
+            .build_store(error_slots.value, instance)
+            .map_err(builder_err)?;
+        builder
+            .build_store(error_slots.ty, i32ty.const_int(denied_id as u64, false))
+            .map_err(builder_err)?;
+        builder.build_store(error_slots.msg, msg_ptr).map_err(builder_err)?;
+        if let Some(g) = denied_name {
+            let np = builder
+                .build_load(ptrty, g.as_pointer_value(), "denied_name")
+                .map_err(builder_err)?;
+            builder.build_store(error_slots.name, np).map_err(builder_err)?;
+        }
+        builder
+            .build_store(error_slots.flag, i32ty.const_int(1, false))
+            .map_err(builder_err)?;
+
+        // 返回零值（调用方通过 IsError 分派到 catch，不使用该返回值）。
+        match &llvm_ret {
+            Some(t) => {
+                let zero = zero_value(ctx, &ret_ty);
+                let _ = t;
+                builder.build_return(Some(&zero)).map_err(builder_err)?;
+            }
+            None => {
+                builder.build_return(None).map_err(builder_err)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 定义未捕获异常上报 helper：`ix_report_uncaught(name, msg)` 打印到 stderr。
+/// 使用 `fprintf(stderr, "Uncaught %s: %s\n", name, msg)`，与解释器/WASM 输出一致。
+fn define_report_uncaught<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+) -> Result<(), CodegenError> {
+    let i8ptr = ctx.ptr_type(AddressSpace::default());
+    // fprintf(i8* stream, i8* fmt, ...) -> i32
+    let fprintf_ty = ctx
+        .i32_type()
+        .fn_type(&[i8ptr.into(), i8ptr.into()], true);
+    let fprintf = module
+        .get_function("fprintf")
+        .unwrap_or_else(|| module.add_function("fprintf", fprintf_ty, Some(Linkage::External)));
+    // stderr: 外部全局 FILE*。
+    let stderr = module
+        .get_global("stderr")
+        .unwrap_or_else(|| module.add_global(i8ptr, None, "stderr"));
+
+    let reporter_ty = ctx.void_type().fn_type(&[i8ptr.into(), i8ptr.into()], false);
+    let reporter = module.add_function("ix_report_uncaught", reporter_ty, None);
+    let bb = ctx.append_basic_block(reporter, "entry");
+    builder.position_at_end(bb);
+    let name = reporter.get_nth_param(0).unwrap();
+    let msg = reporter.get_nth_param(1).unwrap();
+    let fmt_ptr = builder
+        .build_global_string_ptr("Uncaught %s: %s\n", "uncaught_fmt")
+        .map_err(builder_err)?
+        .as_pointer_value();
+    let stderr_val = builder
+        .build_load(i8ptr, stderr.as_pointer_value(), "stderr_val")
+        .map_err(builder_err)?;
+    builder
+        .build_call(
+            fprintf,
+            &[stderr_val.into(), fmt_ptr.into(), name.into(), msg.into()],
+            "report",
+        )
+        .map_err(builder_err)?;
+    builder.build_return(None).map_err(builder_err)?;
+    Ok(())
+}
+
 fn call_malloc<'ctx>(
     _ctx: &'ctx Context,
     builder: &Builder<'ctx>,
@@ -406,7 +608,9 @@ fn build_module<'ctx>(
 
     declare_printf(ctx, &module);
     declare_malloc(ctx, &module);
+    let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
+    define_report_uncaught(ctx, &module, &builder)?;
 
     let native_layouts: Vec<NativeStructLayout> =
         ix.structs.iter().map(native_struct_layout).collect();
@@ -419,6 +623,9 @@ fn build_module<'ctx>(
             .map_err(builder_err)?;
         string_ptrs.insert(idx, gv.as_pointer_value());
     }
+
+    // 宿主 API 原生 stub（默认拒绝 → PermissionDenied 错误槽）。
+    define_symbiosis_stubs(ctx, &module, &builder, ix, &error_slots)?;
 
     let mut slot_ptrs: HashMap<VarId, PointerValue<'ctx>> = HashMap::new();
     for g in &ix.globals {
@@ -480,7 +687,7 @@ fn build_module<'ctx>(
                 lower_instr(
                     ctx, &builder, &module, instr, &mut values, &mut slot_ptrs,
                     &string_ptrs, &func_values, &ix.structs, &native_layouts,
-                    &value_types,
+                    &value_types, &error_slots, &ix.exception_name_string_ids,
                 )?;
                 record_result_type(instr, &mut value_types);
             }
@@ -488,7 +695,8 @@ fn build_module<'ctx>(
                 message: format!("函数 {} 的基本块 {} 缺少终止符", f.name, b.id),
             })?;
             lower_terminator(
-                ctx, &builder, term, &block_map, &values, &string_ptrs, &f.ret, &f.name,
+                ctx, &builder, &module, term, &block_map, &values, &string_ptrs, &f.ret, &f.name,
+                &error_slots,
             )?;
         }
     }
@@ -509,6 +717,8 @@ fn lower_instr<'ctx>(
     structs: &[StructInfo],
     native_layouts: &[NativeStructLayout],
     value_types: &HashMap<VarId, IrType>,
+    error_slots: &ErrorSlots<'ctx>,
+    exception_name_string_ids: &[usize],
 ) -> Result<(), CodegenError> {
     match instr {
         Instr::Alloca { id, ty } => {
@@ -768,12 +978,85 @@ fn lower_instr<'ctx>(
             };
             values.insert(*id, result.into());
         }
-        Instr::SetError { .. }
-        | Instr::IsError { .. }
-        | Instr::ClearError
-        | Instr::ErrorMatches { .. }
-        | Instr::BindCaught { .. } => {
-            return Err(CodegenError { message: "原生后端暂不支持异常；请使用解释器或 -m pkg".to_owned() });
+        Instr::SetError { struct_id, value } => {
+            // 异常实例是指向 struct 堆块的 i8*；Error.message 为偏移 0 的 string 字段。
+            let v = lower_operand(ctx, value, values, string_ptrs)?;
+            let v_ptr = as_pointer(v)?;
+            let i32ty = ctx.i32_type();
+            let ptrty = ctx.ptr_type(AddressSpace::default());
+            builder.build_store(error_slots.value, v_ptr).map_err(builder_err)?;
+            builder
+                .build_store(error_slots.ty, i32ty.const_int(*struct_id as u64, false))
+                .map_err(builder_err)?;
+            // ERR_MSG = load(value + 0)：message 字段（string 槽指针，即 i8*）。
+            let msg = builder
+                .build_load(ptrty, v_ptr, "err_msg")
+                .map_err(builder_err)?;
+            builder.build_store(error_slots.msg, msg).map_err(builder_err)?;
+            // ERR_NAME = 类型名字符串池指针。
+            let name_id = exception_name_string_ids
+                .get(*struct_id)
+                .copied()
+                .unwrap_or(usize::MAX);
+            let name_ptr = string_ptrs.get(&name_id).copied().ok_or_else(|| CodegenError {
+                message: format!("异常类型 #{} 缺少类型名字符串", struct_id),
+            })?;
+            builder.build_store(error_slots.name, name_ptr).map_err(builder_err)?;
+            // ERR_FLAG = 1（最后写，作为发布屏障）。
+            builder
+                .build_store(error_slots.flag, i32ty.const_int(1, false))
+                .map_err(builder_err)?;
+        }
+        Instr::IsError { id } => {
+            let flag = builder
+                .build_load(ctx.i32_type(), error_slots.flag, "is_err")
+                .map_err(builder_err)?;
+            values.insert(*id, flag);
+        }
+        Instr::ClearError => {
+            builder
+                .build_store(error_slots.flag, ctx.i32_type().const_zero())
+                .map_err(builder_err)?;
+        }
+        Instr::ErrorMatches { id, struct_id } => {
+            // bits = match_bits[type_id]; matched = (bits >> struct_id) & 1。
+            let i32ty = ctx.i32_type();
+            let i64ty = ctx.i64_type();
+            let type_id = builder
+                .build_load(i32ty, error_slots.ty, "err_type")
+                .map_err(builder_err)?
+                .into_int_value();
+            let arr_ty = i64ty.array_type(exception_name_string_ids.len().max(1) as u32);
+            let slot = unsafe {
+                builder.build_gep(
+                    arr_ty,
+                    error_slots.match_bits,
+                    &[i32ty.const_zero(), type_id],
+                    "bits_slot",
+                )
+            }
+            .map_err(builder_err)?;
+            let bits = builder
+                .build_load(i64ty, slot, "bits")
+                .map_err(builder_err)?
+                .into_int_value();
+            let shifted = builder
+                .build_right_shift(bits, i64ty.const_int(*struct_id as u64, false), false, "shift")
+                .map_err(builder_err)?;
+            let masked = builder
+                .build_and(shifted, i64ty.const_int(1, false), "matched")
+                .map_err(builder_err)?;
+            let matched_i32 = builder
+                .build_int_truncate(masked, i32ty, "matched_i32")
+                .map_err(builder_err)?;
+            values.insert(*id, matched_i32.into());
+        }
+        Instr::BindCaught { id, .. } => {
+            let ptrty = ctx.ptr_type(AddressSpace::default());
+            let caught = builder
+                .build_load(ptrty, error_slots.value, "caught")
+                .map_err(builder_err)?;
+            values.insert(*id, caught);
         }
     }
     Ok(())
@@ -872,18 +1155,19 @@ fn lower_operand<'ctx>(
 fn lower_terminator<'ctx>(
     ctx: &'ctx Context,
     builder: &Builder<'ctx>,
+    module: &Module<'ctx>,
     term: &Terminator,
     block_map: &HashMap<BlockId, BasicBlock<'ctx>>,
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
     fn_ret: &IrType,
     fn_name: &str,
+    error_slots: &ErrorSlots<'ctx>,
 ) -> Result<(), CodegenError> {
     match term {
         Terminator::Ret(op) => {
             if fn_name == "main" {
-                let zero = ctx.i32_type().const_zero();
-                builder.build_return(Some(&zero)).map_err(builder_err)?;
+                build_main_return(ctx, builder, module, error_slots)?;
                 return Ok(());
             }
             if *fn_ret == IrType::Void {
@@ -903,7 +1187,7 @@ fn lower_terminator<'ctx>(
             builder.build_unconditional_branch(bb).map_err(builder_err)?;
         }
         Terminator::CondBr { cond, then_bb, else_bb } => {
-            let cv = match cond {
+            let raw = match cond {
                 Operand::Var(id) => values
                     .get(id)
                     .copied()
@@ -911,6 +1195,15 @@ fn lower_terminator<'ctx>(
                     .into_int_value(),
                 Operand::ConstBool(b) => ctx.bool_type().const_int(u64::from(*b), false),
                 _ => return Err(CodegenError { message: "条件必须是 bool".to_owned() }),
+            };
+            // 异常分派条件（IsError/ErrorMatches）在 IR 中是 i32，LLVM 分支需要 i1。
+            let cv = if raw.get_type().get_bit_width() == 1 {
+                raw
+            } else {
+                let zero = raw.get_type().const_zero();
+                builder
+                    .build_int_compare(IntPredicate::NE, raw, zero, "cond_i1")
+                    .map_err(builder_err)?
             };
             let t = *block_map
                 .get(then_bb)
@@ -921,12 +1214,79 @@ fn lower_terminator<'ctx>(
             builder.build_conditional_branch(cv, t, e).map_err(builder_err)?;
         }
         Terminator::Throw { .. } | Terminator::Rethrow => {
-            return Err(CodegenError {
-                message: "原生后端暂不支持异常；请使用解释器或 -m pkg".to_owned(),
-            });
+            // 错误槽已由 SetError 填好，终止符只需按函数签名返回。
+            // 调用方在 Call 后由 IR 插入的 IsError 检查负责分派到 catch 或继续上抛。
+            if fn_name == "main" {
+                // main 内直接抛出且未被 catch：统一走未捕获上报。
+                build_main_return(ctx, builder, module, error_slots)?;
+                return Ok(());
+            }
+            if *fn_ret == IrType::Void {
+                builder.build_return(None).map_err(builder_err)?;
+            } else {
+                let zero = zero_value(ctx, fn_ret);
+                builder.build_return(Some(&zero)).map_err(builder_err)?;
+            }
         }
     }
     Ok(())
+}
+
+/// main 的返回：若错误槽残留未捕获异常，打印 `Uncaught T: msg` 到 stderr 并返回 1，
+/// 否则返回 0。与解释器/WASM runtime 的未捕获异常行为对齐。
+fn build_main_return<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    module: &Module<'ctx>,
+    slots: &ErrorSlots<'ctx>,
+) -> Result<(), CodegenError> {
+    let i32ty = ctx.i32_type();
+    let flag = builder
+        .build_load(i32ty, slots.flag, "uncaught_flag")
+        .map_err(builder_err)?
+        .into_int_value();
+    let zero = i32ty.const_zero();
+    let cond = builder
+        .build_int_compare(IntPredicate::NE, flag, zero, "uncaught_cond")
+        .map_err(builder_err)?;
+    let catch_bb = ctx.append_basic_block(builder.get_insert_block().unwrap().get_parent().unwrap(), "uncaught");
+    let normal_bb = ctx.append_basic_block(builder.get_insert_block().unwrap().get_parent().unwrap(), "normal_ret");
+    builder
+        .build_conditional_branch(cond, catch_bb, normal_bb)
+        .map_err(builder_err)?;
+
+    builder.position_at_end(catch_bb);
+    let reporter = module
+        .get_function("ix_report_uncaught")
+        .ok_or_else(|| CodegenError { message: "ix_report_uncaught 未声明".to_owned() })?;
+    let name = builder
+        .build_load(ctx.ptr_type(AddressSpace::default()), slots.name, "uncaught_name")
+        .map_err(builder_err)?;
+    let msg = builder
+        .build_load(ctx.ptr_type(AddressSpace::default()), slots.msg, "uncaught_msg")
+        .map_err(builder_err)?;
+    builder
+        .build_call(reporter, &[name.into(), msg.into()], "report")
+        .map_err(builder_err)?;
+    let one = i32ty.const_int(1, false);
+    builder.build_return(Some(&one)).map_err(builder_err)?;
+
+    builder.position_at_end(normal_bb);
+    builder.build_return(Some(&zero)).map_err(builder_err)?;
+    Ok(())
+}
+
+/// 返回类型的零值（用于异常路径的占位返回）。
+fn zero_value<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicValueEnum<'ctx> {
+    match ty {
+        IrType::I32 | IrType::U8 => ctx.i32_type().const_zero().into(),
+        IrType::I64 => ctx.i64_type().const_zero().into(),
+        IrType::Bool => ctx.bool_type().const_zero().into(),
+        IrType::Str | IrType::Struct(_) | IrType::Vec(_) => {
+            ctx.ptr_type(AddressSpace::default()).const_null().into()
+        }
+        IrType::Void => ctx.i32_type().const_zero().into(),
+    }
 }
 
 fn declare_printf<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {

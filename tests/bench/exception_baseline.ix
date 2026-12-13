@@ -1,0 +1,25 @@
+// 性能微基准基线：与 exception_hotpath.ix 工作量相同，但无 try 包裹。
+// 代表「无异常支持时」的等价循环耗时，作为 try 热路径开销的对照基准。
+// 用法（Linux 原生）：
+//   injex build tests/bench/exception_baseline.ix -m elf -o /tmp/bench_base
+//   time /tmp/bench_base
+
+fn work() -> i32 {
+    let acc: i32 = 0;
+    let i: i32 = 0;
+    while i < 2000 {
+        acc = acc + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let total: i32 = 0;
+    let round: i32 = 0;
+    while round < 2000 {
+        total = total + work();
+        round = round + 1;
+    }
+    print(total);
+}
