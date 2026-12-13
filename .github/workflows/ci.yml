@@ -184,7 +184,9 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -eq 0) { throw '未捕获异常退出码应为非零' }
           $err = Get-Content .\unc.err -Raw
+          $out = Get-Content .\unc.out -Raw
           Write-Host "exit=$code stderr=$err"
+          Write-Host "::notice title=UNC_EXE_INFO::exit=$code stderr=$err stdout=$out"
           if (-not $err.Contains('Uncaught Fatal: uncaught-boom')) { throw 'stderr 与预期不符' }
 
   # ---------------------------------------------------------------- macOS（Apple Silicon）：全 workspace + Mach-O 端到端
@@ -197,6 +199,8 @@ jobs:
         run: |
           set -euo pipefail
           brew install llvm@19
+          # runner 已装 llvm@20 时 brew 不会自动 link 19；显式 link 以暴露 llvm-config。
+          brew link llvm@19 --force || true
           PREFIX="$(brew --prefix llvm@19)"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
@@ -208,9 +212,22 @@ jobs:
 
       - name: 构建 / 测试 / Clippy
         run: |
-          cargo build --workspace
-          cargo test --workspace
-          cargo clippy --workspace -- -D warnings
+          set -o pipefail
+          {
+            echo "== cargo build =="
+            cargo build --workspace
+            echo "== cargo test =="
+            cargo test --workspace
+            echo "== cargo clippy =="
+            cargo clippy --workspace -- -D warnings
+          } > /tmp/macos_check.log 2>&1 || {
+            cat /tmp/macos_check.log
+            tail -30 /tmp/macos_check.log | while IFS= read -r line; do
+              echo "::error title=MACOS_CHECK::$line"
+            done
+            exit 1
+          }
+          cat /tmp/macos_check.log
 
       - name: Mach-O 端到端（arm64）
         run: |
@@ -287,6 +304,8 @@ jobs:
         run: |
           set -euo pipefail
           brew install llvm@19
+          # runner 已装 llvm@20 时 brew 不会自动 link 19；显式 link 以暴露 llvm-config。
+          brew link llvm@19 --force || true
           PREFIX="$(brew --prefix llvm@19)"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "LLVM_LIB_DIR=$PREFIX/lib" >> "$GITHUB_ENV"
@@ -298,9 +317,22 @@ jobs:
 
       - name: 构建 / 测试 / Clippy
         run: |
-          cargo build --workspace
-          cargo test --workspace
-          cargo clippy --workspace -- -D warnings
+          set -o pipefail
+          {
+            echo "== cargo build =="
+            cargo build --workspace
+            echo "== cargo test =="
+            cargo test --workspace
+            echo "== cargo clippy =="
+            cargo clippy --workspace -- -D warnings
+          } > /tmp/macos_check.log 2>&1 || {
+            cat /tmp/macos_check.log
+            tail -30 /tmp/macos_check.log | while IFS= read -r line; do
+              echo "::error title=MACOS_CHECK::$line"
+            done
+            exit 1
+          }
+          cat /tmp/macos_check.log
 
       - name: Mach-O 端到端（x86_64）
         run: |
@@ -788,7 +820,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: 构建 CLI
-        run: cargo build -p injex-cli
+        run: |
+          cargo build -p injex-cli > /tmp/transpile_build.log 2>&1 || {
+            cat /tmp/transpile_build.log
+            tail -30 /tmp/transpile_build.log | while IFS= read -r line; do
+              echo "::error title=TRANSPILE_BUILD::$line"
+            done
+            exit 1
+          }
+          cat /tmp/transpile_build.log
 
       - name: C 批量转译 → check → run 输出与语义一致
         run: |
