@@ -20,7 +20,21 @@ jobs:
 
       - name: 安装 LLVM 19（C API + clang）
         run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          # apt.llvm.org 偶发返回 100（仓库/索引短暂不可用）；重试 3 次避免整条 CI 被网络抖动判红。
+          set -o pipefail
+          llvm_ok=0
+          for attempt in 1 2 3; do
+            if wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"; then
+              llvm_ok=1
+              break
+            fi
+            echo "::warning::LLVM $LLVM_VERSION 安装失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$llvm_ok" -ne 1 ]; then
+            echo "::error::LLVM $LLVM_VERSION 安装失败，已重试 3 次"
+            exit 1
+          fi
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
           # llvm.sh 写入的 LD_LIBRARY_PATH 可能含空段，会让 rustc 启动失败；覆盖为干净值
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
@@ -50,7 +64,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: 安装 LLVM 19
         run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          # apt.llvm.org 偶发返回 100（仓库/索引短暂不可用）；重试 3 次避免整条 CI 被网络抖动判红。
+          set -o pipefail
+          llvm_ok=0
+          for attempt in 1 2 3; do
+            if wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"; then
+              llvm_ok=1
+              break
+            fi
+            echo "::warning::LLVM $LLVM_VERSION 安装失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$llvm_ok" -ne 1 ]; then
+            echo "::error::LLVM $LLVM_VERSION 安装失败，已重试 3 次"
+            exit 1
+          fi
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
           # llvm.sh 写入的 LD_LIBRARY_PATH 可能含空段，会让 rustc 启动失败；覆盖为干净值
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
@@ -202,7 +230,21 @@ jobs:
       - name: 安装 LLVM 19（Homebrew）
         run: |
           set -euo pipefail
-          brew install llvm@19
+          # GitHub-hosted Intel runner 偶发 bottle 下载失败；先刷新索引并重试 3 次。
+          brew update || true
+          brew_ok=0
+          for attempt in 1 2 3; do
+            if brew install llvm@19; then
+              brew_ok=1
+              break
+            fi
+            echo "::warning::brew install llvm@19 失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$brew_ok" -ne 1 ]; then
+            echo "::error::brew install llvm@19 失败，已重试 3 次"
+            exit 1
+          fi
           # runner 已装 llvm@20 时 brew 不会自动 link 19；显式 link 以暴露 llvm-config。
           brew link llvm@19 --force || true
           PREFIX="$(brew --prefix llvm@19)"
@@ -425,7 +467,21 @@ jobs:
       - name: 安装 LLVM 19（Homebrew）
         run: |
           set -euo pipefail
-          brew install llvm@19
+          # GitHub-hosted Intel runner 偶发 bottle 下载失败；先刷新索引并重试 3 次。
+          brew update || true
+          brew_ok=0
+          for attempt in 1 2 3; do
+            if brew install llvm@19; then
+              brew_ok=1
+              break
+            fi
+            echo "::warning::brew install llvm@19 失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$brew_ok" -ne 1 ]; then
+            echo "::error::brew install llvm@19 失败，已重试 3 次"
+            exit 1
+          fi
           # runner 已装 llvm@20 时 brew 不会自动 link 19；显式 link 以暴露 llvm-config。
           brew link llvm@19 --force || true
           PREFIX="$(brew --prefix llvm@19)"
@@ -580,7 +636,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: 安装 LLVM 19
         run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          # apt.llvm.org 偶发返回 100（仓库/索引短暂不可用）；重试 3 次避免整条 CI 被网络抖动判红。
+          set -o pipefail
+          llvm_ok=0
+          for attempt in 1 2 3; do
+            if wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"; then
+              llvm_ok=1
+              break
+            fi
+            echo "::warning::LLVM $LLVM_VERSION 安装失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$llvm_ok" -ne 1 ]; then
+            echo "::error::LLVM $LLVM_VERSION 安装失败，已重试 3 次"
+            exit 1
+          fi
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
           # llvm.sh 写入的 LD_LIBRARY_PATH 可能含空段，会让 rustc 启动失败；覆盖为干净值
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
@@ -859,7 +929,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: 安装 LLVM 19
         run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          # apt.llvm.org 偶发返回 100（仓库/索引短暂不可用）；重试 3 次避免整条 CI 被网络抖动判红。
+          set -o pipefail
+          llvm_ok=0
+          for attempt in 1 2 3; do
+            if wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"; then
+              llvm_ok=1
+              break
+            fi
+            echo "::warning::LLVM $LLVM_VERSION 安装失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$llvm_ok" -ne 1 ]; then
+            echo "::error::LLVM $LLVM_VERSION 安装失败，已重试 3 次"
+            exit 1
+          fi
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
           # llvm.sh 写入的 LD_LIBRARY_PATH 可能含空段，会让 rustc 启动失败；覆盖为干净值
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
@@ -964,7 +1048,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: 安装 LLVM 19（CLI 构建依赖）
         run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"
+          # apt.llvm.org 偶发返回 100（仓库/索引短暂不可用）；重试 3 次避免整条 CI 被网络抖动判红。
+          set -o pipefail
+          llvm_ok=0
+          for attempt in 1 2 3; do
+            if wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- "$LLVM_VERSION"; then
+              llvm_ok=1
+              break
+            fi
+            echo "::warning::LLVM $LLVM_VERSION 安装失败（第 ${attempt}/3 次），15 秒后重试"
+            sleep 15
+          done
+          if [ "$llvm_ok" -ne 1 ]; then
+            echo "::error::LLVM $LLVM_VERSION 安装失败，已重试 3 次"
+            exit 1
+          fi
           echo "LLVM_LIB_DIR=$(llvm-config-$LLVM_VERSION --libdir)" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable

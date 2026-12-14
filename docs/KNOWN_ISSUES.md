@@ -12,6 +12,7 @@
 | ISSUE-5 | 原生后端（`-m elf` / `-m exe`）不支持异常 | **已修复**（v0.4 清债） |
 | ISSUE-6 | 声明宏不导出、不能跨库共享 | **开放**（v0.4 阶段 2） |
 | ISSUE-7 | CI macOS 沙箱 runner 进程不可见，`host::list` 成功路径仅本地 Mac 可验 | **开放**（环境限制，非缺陷） |
+| ISSUE-8 | 节 3 `use` 真实装载后 `use symbiosis;` 被误当外部库 | **已修复**（v0.5-lib s4 后续修复） |
 
 ---
 
@@ -167,6 +168,25 @@
     函数体，属于**独立的格式变更**（格式版本 2），需设计 IR/wasm 段、签名校验与 ABI 约定，
     不在本节范围；未设计前不得静默把库调用降级为“未定义函数”。
   - 本节（决策）已关闭；全局缓存写入与失效（节 5）仍未实现。
+
+## ISSUE-8：`use symbiosis;` 在节 3 `use` 真实装载后被误当外部库 ✅ 已修复
+
+- **影响**
+  - 节 3 把 `use <名>;` 从“语法接受、运行时忽略”改成真实 `.ixlib` 装载后，内置模块
+    `symbiosis`（其宿主 API 由 `injex_ir::symbiosis_signature` 与 `injex_std` 直接提供，
+    磁盘上没有 `symbiosis.ixlib`）被误当外部库装载，报“库 'symbiosis' 未找到”。
+  - 连带把 CI 的 `native-backends` / `wasm-backend` / `macos` job 第一步（跑 `tests/hello.ix`，
+    其中含 `use symbiosis;`）全部判红；`examples/08`、`09`、`10` 同样受影响。
+- **复现方式**
+  1. `injex run tests/hello.ix` 或 `injex check tests/hello.ix` → 报
+     “库 'symbiosis' 未找到；已搜索以下路径：…/symbiosis.ixlib”。
+  2. 节 2 commit `5a11a10` 的 CI 该三步全绿；节 3 commit `309c95a` 起转红——确认回归引入点。
+- **状态/目标版本**：**已修复**。CLI 装载循环对内置模块 `symbiosis` 做豁免（`is_builtin_module`），
+  恢复其“语法接受、运行时忽略”语义；补单测（内置模块判定）与端到端回归
+  （`crates/injex-cli/tests/builtin_use_smoke.rs` 直接跑 `tests/hello.ix` 的 run + check）。
+  本地 `cargo test --workspace`（78 passed）+ `clippy -D warnings` 全绿。
+  另：CI 的 apt/Homebrew LLVM 安装步骤加 3 次重试，消解偶发网络抖动（transpile 的 apt exit 100、
+  macos-intel 的 bottle 下载失败）。
 
 ## ISSUE-7：CI macOS 沙箱 runner 进程不可见（环境限制，非缺陷，开放）
 

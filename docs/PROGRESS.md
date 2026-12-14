@@ -356,6 +356,8 @@
 - [x] 节 4：错误双定位（`SourcePos` 文件维度 + 全局表重映射；展开期“库内规则位置” + IR 期“宏调用链 + 库内规则位置”）
 - [x] 节 4：跨库符号链接（方案 A）——`库名::符号` 解析校验、真实函数调用明确报“不含可执行代码”、同名冲突报错含
   双方库名/路径/位置 + `lib::name` 消歧、local-wins 只进 verbose 日志、限制名前缀防篡改复核
+- [x] CI 回归修复（ISSUE-8）：节 3 `use` 真实装载误把内置 `symbiosis` 当外部库（tests/hello.ix 连带
+  native-backends/wasm-backend/macos 判红）；CLI 豁免内置模块 + 单测/端到端回归；apt/Homebrew LLVM 安装加 3 次重试
 - [x] 节 3：`use` 真实装载语义（`--lib-path` > 当前目录 > 只读全局缓存）+ 库宏注入 + 端到端夹具解除占位
 - [ ] 全局缓存 `~/.injex/cache/<name>-<version>/` 的写入与失效（节 5；本节仅只读）
 - [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验

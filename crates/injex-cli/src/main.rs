@@ -423,6 +423,16 @@ fn check_library_symbols(
     Ok(())
 }
 
+/// 内置模块：其 API 由编译器/运行时直接提供，不对应磁盘上的 `.ixlib`。
+///
+/// `symbiosis` 是 Injex 标准库的一等内置模块（`host::` / `inject::` / `net::` 宿主 API，
+/// 签名在 `injex_ir::symbiosis_signature`、权限在 `injex_std`），从 v0.1 起 `use symbiosis;`
+/// 的语义就是“语法接受、运行时忽略”。节 3 把 `use` 改为真实库装载后必须豁免内置模块，
+/// 否则会把 `use symbiosis;` 误当外部库去磁盘找 `symbiosis.ixlib` 并报错。
+fn is_builtin_module(name: &str) -> bool {
+    matches!(name, "symbiosis")
+}
+
 /// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
 fn parse_source_with_libs(
     file: &Path,
@@ -443,6 +453,10 @@ fn parse_source_with_libs(
     let mut global_sources: Vec<String> = Vec::new();
     let mut lib_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in scan_use_modules(&tokens) {
+        // 内置模块（symbiosis）无 .ixlib，保持“语法接受、运行时忽略”，不参与外部库装载。
+        if is_builtin_module(&name) {
+            continue;
+        }
         let lib = codegen::load_library(&name, &options)
             .map_err(|e| AppError::Plain(format!("{}", e)))?;
         if verbose {
@@ -834,5 +848,13 @@ mod macro_def_tests {
         assert_eq!(def.rules[0].src.line, 4);
         assert_eq!(def.rules[0].src.column, 5);
         assert_eq!(def.pos, injex_lexer::Position::new(3, 1));
+    }
+
+    /// 内置模块 symbiosis 不得被当作外部 .ixlib 装载（CI 回归锁）。
+    #[test]
+    fn symbiosis_is_builtin_but_unknown_names_are_not() {
+        assert!(is_builtin_module("symbiosis"));
+        assert!(!is_builtin_module("mylib"));
+        assert!(!is_builtin_module(""));
     }
 }
