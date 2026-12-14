@@ -883,6 +883,7 @@ dependencies = [
 name = "injex-interp"
 version = "0.1.0"
 dependencies = [
+ "injex-ir",
  "injex-lexer",
  "injex-parser",
  "injex-std",

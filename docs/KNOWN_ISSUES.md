@@ -13,6 +13,7 @@
 | ISSUE-6 | 声明宏不导出、不能跨库共享 | **开放**（v0.4 阶段 2） |
 | ISSUE-7 | CI macOS 沙箱 runner 进程不可见，`host::list` 成功路径仅本地 Mac 可验 | **开放**（环境限制，非缺陷） |
 | ISSUE-8 | 节 3 `use` 真实装载后 `use symbiosis;` 被误当外部库 | **已修复**（v0.5-lib s4 后续修复） |
+| ISSUE-9 | `size_of()` 三后端不一致（IR/wasm 8 vs 原生物理 16） | **已修复**（自定义类型第一版，按现存 bug 记） |
 
 ---
 
@@ -193,6 +194,20 @@
   另：CI 的 apt/Homebrew LLVM 安装步骤加 3 次重试，消解偶发网络抖动（transpile 的 apt exit 100、
   macos-intel 的 bottle 下载失败）。
 
+## ISSUE-9：`size_of()` 三后端不一致 ✅ 已修复（自定义类型第一版，按现存 bug 记）
+
+- **影响**
+  - `struct S { p: string, x: i32 }`：IR / wasm 口径 `string` 字段按 4 字节指针槽算得 `size = 8`，
+    原生后端按 64 位物理布局（指针 8 字节）算得 16。若 `size_of()` 直接读取后端物理大小，
+    同一程序在解释器 / `-m pkg` / `-m exe` 下会返回不同值，破坏三后端行为一致性。
+- **复现方式**
+  1. 修复前用 `size_of(S)`（`S` 同上）分别在 `injex run`、`-m pkg`、`-m exe` 下打印，出现 8 / 8 / 16 分歧。
+- **状态/目标版本**：**已修复**。在 `injex-ir` 抽出唯一规范布局 `canonical_layout`（声明顺序 + 自然对齐，
+  指针槽 4 字节、`i64` 8 字节对齐、末尾对齐到 8），`size_of()` 三后端统一返回规范逻辑大小（本例 8）。
+  **决定：逻辑大小 ≠ 原生物理大小**——原生保留自身 8 字节指针槽的 malloc 布局，字段偏移不暴露给用户，
+  差异不可观测。回归 `crates/injex-cli/tests/sizeof_smoke.rs` 钉住三路一致。
+- **挂账**：FFI / C 互操作章节出现时，逻辑布局须升格为物理布局（布局规范 v2，重审 4 字节指针槽）。
+
 ## ISSUE-7：CI macOS 沙箱 runner 进程不可见（环境限制，非缺陷，开放）
 
 - **影响**
@@ -230,7 +245,7 @@
 
 ## 备注
 
-- ISSUE-1 ~ ISSUE-5 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
+- ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
 - 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
   详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。

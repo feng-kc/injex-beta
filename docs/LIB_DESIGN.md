@@ -265,3 +265,44 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
 - [x] 失效重建：仅无更高优先级候选时从记录源路径重建覆盖
 - [x] 四类必需端到端测试 + 编译器升级单测
 - [x] 全量测试 + `clippy -D warnings` 全绿后独立 commit `v0.5-lib: s5 ...` 并 push
+
+## 8. 自定义类型 + 运算符重载（第一版：已关闭）
+
+用户确认的三项设计（先对比、后实施）：
+
+1. **a1：方法调用脱糖为自由函数 `Point::add`**。parser 归一化阶段把白名单运算符改写为
+   `mangle_method` 修饰名调用；IR 不新增 method 节点，三后端与 `.ixlib` 导出链路零改动。
+   白名单：`add/sub/mul/div/eq/lt/gt/neg/index`（对应 `+ - * / == < >`、一元 `-`、`[]`）。
+   仅左侧 dispatch：`1 + p` 报错并提示“请写 p + 1”，不暴露 `__impl_*` 内部名；
+   每个白名单运算符各有一条错误文案测试。
+2. **b1：解释器 struct 用槽位向量**。`Value::Struct(String, Vec<Value>)` 按声明顺序存字段，
+   字段名经 struct 定义映射为索引；替代原 `HashMap`，消除字段访问的字符串哈希。
+3. **复用现有 `struct`，不引入 `type` 关键字**。`class` 经核实与 `struct` 完全等价
+   （同一 parser 分支 + `class_is_equivalent_to_struct` 测试），文档标注“`class` 为 `struct` 同义词”。
+
+### 8.1 规范布局与 `size_of()`（按“修现存 bug”记）
+
+修复前 `StructInfo.size` 按 wasm32 口径算（`string` 字段 4 字节 → `struct S { p: string, x: i32 }`
+为 8），原生后端按 64 位物理布局算（16），`size_of()` 若取物理值会三后端不一致。
+
+- 在 `injex-ir` 抽出唯一规范布局 `canonical_layout` / `StructInfo::layout`：
+  声明顺序 + 自然对齐，指针槽（`string` / `Vec` / struct）4 字节，`i64` 8 字节且 8 字节对齐，
+  末尾对齐到 8。IR 字段偏移、`size_of`、解释器槽位索引都取自它。
+- **决定：逻辑大小 ≠ 原生物理大小**。原生后端保留自身 8 字节指针槽的 malloc 布局，
+  `size_of()` 返回规范逻辑大小；字段偏移不暴露给用户，差异不可观测。
+- **挂账（FFI / C 互操作）**：FFI 章节出现时，逻辑布局必须升格为物理布局（布局规范 v2），
+  届时需重新审视 4 字节指针槽并重新评估三后端一致性策略。
+- **挂账（class 分化）**：若将来引入引用语义，`class` 可能与 `struct` 分化；本节不处理。
+- 三路一致性测试 `crates/injex-cli/tests/sizeof_smoke.rs` 用上述 `struct S` 断言解释器、
+  `-m exe`、`-m pkg` 都输出 `8`。
+
+### 8.2 范围外（按骨架严格执行）
+
+泛型、trait/接口、隐式转换、运算符镜像 fallback、自由函数运算符重载、`#[repr]` 控制、
+字段偏移暴露、析构 / 所有权语义；白名单外运算符一律不映射。
+
+### 8.3 验收
+
+- `crates/injex-cli/tests/custom_types_smoke.rs`：9 个白名单运算符正例（三后端）、
+  9 条“请写 …”错误文案、白名单外不映射、嵌套 struct 槽位顺序与字段写回。
+- `size_of` 三路一致性、`struct`/`class` 既有回归全部通过。

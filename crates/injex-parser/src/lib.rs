@@ -100,6 +100,66 @@ pub enum BinOp {
     Assign,
 }
 
+/// 白名单运算符：仅这些语法形式脱糖为同名的自定义类型方法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operator {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Eq,
+    Lt,
+    Gt,
+    Neg,
+    Index,
+}
+
+impl Operator {
+    /// 对应的方法名（固定白名单，不提供运算符镜像 fallback）。
+    pub fn method_name(self) -> &'static str {
+        match self {
+            Operator::Add => "add",
+            Operator::Sub => "sub",
+            Operator::Mul => "mul",
+            Operator::Div => "div",
+            Operator::Eq => "eq",
+            Operator::Lt => "lt",
+            Operator::Gt => "gt",
+            Operator::Neg => "neg",
+            Operator::Index => "index",
+        }
+    }
+
+    /// 面向用户的合法写法示例，用于替代内部修饰名出现在错误里。
+    pub fn example(self) -> &'static str {
+        match self {
+            Operator::Add => "p + 1",
+            Operator::Sub => "p - 1",
+            Operator::Mul => "p * 1",
+            Operator::Div => "p / 1",
+            Operator::Eq => "p == 1",
+            Operator::Lt => "p < 1",
+            Operator::Gt => "p > 1",
+            Operator::Neg => "-p",
+            Operator::Index => "p[0]",
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Operator::Add => "+",
+            Operator::Sub => "-",
+            Operator::Mul => "*",
+            Operator::Div => "/",
+            Operator::Eq => "==",
+            Operator::Lt => "<",
+            Operator::Gt => ">",
+            Operator::Neg => "-",
+            Operator::Index => "[]",
+        }
+    }
+}
+
 /// 一元运算符。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
@@ -133,6 +193,8 @@ pub enum ExprKind {
     BoolLit(bool),
     /// 变量引用。
     Var(String),
+    /// 内置 `size_of(Type)`：语言级逻辑字节数，三后端共用规范布局。
+    SizeOf(Box<Type>),
     /// 结构体字面量 `Name { field: expr, ... }`。
     StructLiteral {
         /// 结构体名。
@@ -183,6 +245,8 @@ pub enum ExprKind {
         name: String,
         /// 除 self 外的实参。
         args: Vec<Expr>,
+        /// 语法来源：白名单运算符脱糖时带有原运算符，用于给出“请写 p + 1”诊断。
+        op: Option<Operator>,
     },
 }
 
@@ -937,8 +1001,23 @@ impl Parser {
             }
             _ => self.parse_primary()?,
         };
-        // 后缀：字段访问 p.name / 方法调用 p.method(args) / 链式 a.b.c()
+        // 后缀：索引 p[i] / 字段访问 p.name / 方法调用 p.method(args) / 链式 a.b.c()
         loop {
+            if self.eat(&TokenKind::LBracket) {
+                let index = self.parse_expr()?;
+                self.expect(&TokenKind::RBracket)?;
+                let epos = expr.pos;
+                expr = Expr {
+                    kind: ExprKind::MethodCall {
+                        object: Box::new(expr),
+                        name: Operator::Index.method_name().to_owned(),
+                        args: vec![index],
+                        op: Some(Operator::Index),
+                    },
+                    pos: epos,
+                };
+                continue;
+            }
             if !self.eat(&TokenKind::Dot) {
                 break;
             }
@@ -960,6 +1039,7 @@ impl Parser {
                         object: Box::new(expr),
                         name,
                         args,
+                        op: None,
                     },
                     pos: epos,
                 };
@@ -1039,6 +1119,19 @@ impl Parser {
                 })
             }
             TokenKind::Ident(name) => {
+                // 内置 size_of(Type)：此处只解析类型语法，字节数由 IR 规范布局统一计算。
+                if name == "size_of"
+                    && self.tokens.get(self.idx + 1).map(|t| &t.kind) == Some(&TokenKind::LParen)
+                {
+                    self.bump(); // size_of
+                    self.bump(); // (
+                    let ty = self.parse_type()?;
+                    self.expect(&TokenKind::RParen)?;
+                    return Ok(Expr {
+                        kind: ExprKind::SizeOf(Box::new(ty)),
+                        pos,
+                    });
+                }
                 self.bump();
                 // 路径调用：host::list() / mem::read(...) → 名称拼接为 "host::list"。
                 let mut path = name;
@@ -1591,6 +1684,7 @@ fn infer_type(
         }
         ExprKind::BoolLit(_) => Some(Type::Bool),
         ExprKind::Var(n) => env.get(n).cloned(),
+        ExprKind::SizeOf(_) => Some(Type::I32),
         ExprKind::StructLiteral { name, .. } => Some(Type::Named(name.clone())),
         ExprKind::FieldAccess { object, field } => {
             let base = infer_type(object, env, methods, fields)?;
@@ -1743,6 +1837,27 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         }
     }
 
+    fn operator_for_binop(op: BinOp) -> Option<Operator> {
+        Some(match op {
+            BinOp::Add => Operator::Add,
+            BinOp::Sub => Operator::Sub,
+            BinOp::Mul => Operator::Mul,
+            BinOp::Div => Operator::Div,
+            BinOp::Eq => Operator::Eq,
+            BinOp::Lt => Operator::Lt,
+            BinOp::Gt => Operator::Gt,
+            // 白名单外（%/!=/<=/>=/&&/||/=）一律不映射。
+            _ => return None,
+        })
+    }
+
+    fn operator_for_unop(op: UnOp) -> Option<Operator> {
+        match op {
+            UnOp::Neg => Some(Operator::Neg),
+            UnOp::Not => None,
+        }
+    }
+
     fn norm_expr(
         expr: &mut Expr,
         env: &HashMap<String, Type>,
@@ -1750,8 +1865,97 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         fields: &HashMap<String, HashMap<String, Type>>,
         structs: &std::collections::HashSet<String>,
     ) -> Result<(), ParseError> {
+        // 白名单运算符脱糖：仅左侧为自定义 struct 时映射为同名方法调用（a1）。
+        // 脱糖发生在 parser 归一化阶段，IR / 解释器看到的仍是普通 Call（修饰名自由函数）。
+        if let ExprKind::Binary { op, lhs, rhs } = &expr.kind {
+            if let Some(operator) = operator_for_binop(*op) {
+                let mut object = (**lhs).clone();
+                let mut arg = (**rhs).clone();
+                norm_expr(&mut object, env, methods, fields, structs)?;
+                norm_expr(&mut arg, env, methods, fields, structs)?;
+                let lhs_ty = infer_type(&object, env, methods, fields);
+                let rhs_ty = infer_type(&arg, env, methods, fields);
+                let is_struct = |ty: &Option<Type>| {
+                    matches!(ty, Some(Type::Named(n)) if structs.contains(n))
+                };
+                if is_struct(&lhs_ty) {
+                    let Type::Named(type_name) = lhs_ty.clone().unwrap() else {
+                        unreachable!()
+                    };
+                    if !methods.contains_key(&(type_name.clone(), operator.method_name().to_owned())) {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
+                                type_name, operator.symbol(), operator.method_name(), operator.example()
+                            ),
+                        });
+                    }
+                    expr.kind = ExprKind::MethodCall {
+                        object: Box::new(object),
+                        name: operator.method_name().to_owned(),
+                        args: vec![arg],
+                        op: Some(operator),
+                    };
+                    return norm_expr(expr, env, methods, fields, structs);
+                }
+                if is_struct(&rhs_ty) {
+                    return Err(ParseError {
+                        pos: expr.pos,
+                        message: format!(
+                            "运算符 '{}' 左侧为 {}，不支持与 {} 运算；请写 {}（仅左侧自定义类型参与运算符方法）",
+                            operator.symbol(),
+                            lhs_ty.map(|t| t.to_string()).unwrap_or_else(|| "未知类型".to_owned()),
+                            rhs_ty.unwrap(),
+                            operator.example()
+                        ),
+                    });
+                }
+                // 两侧都不是自定义类型：把已归一化的操作数写回，保持原 Binary 走标量 lowering。
+                expr.kind = ExprKind::Binary {
+                    op: *op,
+                    lhs: Box::new(object),
+                    rhs: Box::new(arg),
+                };
+                return Ok(());
+            }
+        }
+        if let ExprKind::Unary { op, operand } = &expr.kind {
+            if let Some(operator) = operator_for_unop(*op) {
+                let mut object = (**operand).clone();
+                norm_expr(&mut object, env, methods, fields, structs)?;
+                let ty = infer_type(&object, env, methods, fields);
+                if !matches!(&ty, Some(Type::Named(n)) if structs.contains(n)) {
+                    expr.kind = ExprKind::Unary {
+                        op: *op,
+                        operand: Box::new(object),
+                    };
+                    return Ok(());
+                }
+                {
+                    let Type::Named(type_name) = ty.clone().unwrap() else { unreachable!() };
+                    if !methods.contains_key(&(type_name.clone(), operator.method_name().to_owned())) {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
+                                type_name, operator.symbol(), operator.method_name(), operator.example()
+                            ),
+                        });
+                    }
+                    expr.kind = ExprKind::MethodCall {
+                        object: Box::new(object),
+                        name: operator.method_name().to_owned(),
+                        args: Vec::new(),
+                        op: Some(operator),
+                    };
+                    return norm_expr(expr, env, methods, fields, structs);
+                }
+            }
+        }
         match &mut expr.kind {
-            ExprKind::MethodCall { object, name, args } => {
+            ExprKind::MethodCall { object, name, args, op } => {
+                let origin = *op;
                 norm_expr(object, env, methods, fields, structs)?;
                 for a in args.iter_mut() {
                     norm_expr(a, env, methods, fields, structs)?;
@@ -1814,17 +2018,25 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 let ty_name = match receiver {
                     Type::Named(n) => n,
                     other => {
-                        return Err(ParseError {
-                            pos: expr.pos,
-                            message: format!("类型 '{}' 没有方法 '{}'（方法只能用于 struct）", other, name),
-                        });
+                        let message = match origin {
+                            Some(op) => format!(
+                                "运算符 '{}' 不能用于类型 '{}'；请写 {}",
+                                op.symbol(), other, op.example()
+                            ),
+                            None => format!("类型 '{}' 没有方法 '{}'（方法只能用于 struct）", other, name),
+                        };
+                        return Err(ParseError { pos: expr.pos, message });
                     }
                 };
                 let info = methods.get(&(ty_name.clone(), name.clone())).ok_or_else(|| {
-                    ParseError {
-                        pos: expr.pos,
-                        message: format!("struct '{}' 没有方法 '{}'", ty_name, name),
-                    }
+                    let message = match origin {
+                        Some(op) => format!(
+                            "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
+                            ty_name, op.symbol(), op.method_name(), op.example()
+                        ),
+                        None => format!("struct '{}' 没有方法 '{}'", ty_name, name),
+                    };
+                    ParseError { pos: expr.pos, message }
                 })?;
                 if !info.has_self {
                     return Err(ParseError {

@@ -495,35 +495,100 @@ fn ty_name(ty: &AstType) -> String {
 }
 
 /// 将 AST 程序降级为 IxIR 模块。
-pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
-    // 1. 构建 struct 注册表（i64 占 8 字节且 8 字节对齐；其余 4 字节）。
+/// 语言级规范布局：按声明顺序、自然对齐；指针槽（string / Vec / struct）按 wasm32 口径 4 字节，
+/// i64 为 8 字节且 8 字节对齐，整体末尾对齐到 8。
+///
+/// 这是 `size_of()` 的唯一真相来源：wasm 的物理布局、原生的**逻辑返回值**、解释器槽位索引
+/// 都从这里取。原生后端保留自身 8 字节指针槽的物理 malloc 布局，二者不必相等（字段偏移不暴露）。
+/// FFI/C 互操作出现时必须升格为物理布局（布局规范 v2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructLayout {
+    /// 各字段在规范布局中的字节偏移，顺序与 `StructInfo.fields` 一致。
+    pub offsets: Vec<u32>,
+    /// 规范逻辑字节数（`size_of()` 返回值）。
+    pub size: u32,
+}
+
+/// 规范布局下单个类型占用的字节数和对齐要求。
+pub fn canonical_field_layout(ty: &IrType) -> (u32, u32) {
+    match ty {
+        IrType::I64 => (8, 8),
+        // void 不进入实例字段；仍给 4 字节槽以免布局算法出现 0 步进。
+        IrType::Void | IrType::I32 | IrType::U8 | IrType::Bool | IrType::Str
+        | IrType::Struct(_) | IrType::Vec(_) => (4, 4),
+    }
+}
+
+fn align_up_u32(value: u32, align: u32) -> u32 {
+    (value + align - 1) & !(align - 1)
+}
+
+/// 由字段类型表计算规范布局。
+pub fn canonical_layout(fields: &[StructFieldInfo]) -> StructLayout {
+    let mut cursor = 0u32;
+    let mut offsets = Vec::with_capacity(fields.len());
+    for f in fields {
+        let (size, align) = canonical_field_layout(&f.ty);
+        cursor = align_up_u32(cursor, align);
+        offsets.push(cursor);
+        cursor += size;
+    }
+    StructLayout {
+        offsets,
+        size: align_up_u32(cursor, 8),
+    }
+}
+
+impl StructInfo {
+    /// 该 struct 的语言级规范布局。
+    pub fn layout(&self) -> StructLayout {
+        canonical_layout(&self.fields)
+    }
+}
+
+/// 类型在规范布局下的逻辑字节数；`Struct` 递归查表，未知类型返回 `None`。
+pub fn logical_type_size(ty: &IrType, structs: &[StructInfo]) -> Option<u32> {
+    match ty {
+        IrType::Void => None,
+        IrType::Struct(id) => structs.get(*id).map(|s| s.layout().size),
+        other => Some(canonical_field_layout(other).0),
+    }
+}
+
+/// 源码类型在规范布局下的逻辑字节数；供解释器求值时复用同一份布局规则。
+pub fn ast_logical_size(ty: &AstType, structs: &[StructInfo]) -> Option<u32> {
+    to_ir_type(ty, structs)
+        .ok()
+        .and_then(|ir_ty| logical_type_size(&ir_ty, structs))
+}
+
+/// 收集 struct 注册表（含字段偏移与规范大小）。`lower_program` 与解释器共用，
+/// 保证 `size_of()` 与字段索引在三后端取自同一份布局。
+pub fn collect_struct_infos(program: &Program) -> Result<Vec<StructInfo>, LowerError> {
     let mut structs: Vec<StructInfo> = Vec::new();
     let mut struct_ids: HashMap<String, usize> = HashMap::new();
     let mut parent_names: Vec<Option<String>> = Vec::new();
     for item in &program.items {
         if let Item::Struct(def) = item {
             let mut fields = Vec::new();
-            let mut cursor = 0u32;
             for f in def.fields.iter() {
                 let ty = simple_field_type(&f.ty, &structs, f.pos)?;
-                let size = if ty == IrType::I64 { 8 } else { 4 };
-                if size == 8 && !cursor.is_multiple_of(8) {
-                    cursor += 4; // 8 字节对齐
-                }
                 fields.push(StructFieldInfo {
                     name: f.name.clone(),
                     ty,
-                    offset: cursor,
+                    offset: 0,
                 });
-                cursor += size;
             }
-            let size = if !cursor.is_multiple_of(8) { cursor + 4 } else { cursor };
+            let layout = canonical_layout(&fields);
+            for (field, offset) in fields.iter_mut().zip(layout.offsets.iter()) {
+                field.offset = *offset;
+            }
             struct_ids.insert(def.name.clone(), structs.len());
             parent_names.push(def.parent.clone());
             structs.push(StructInfo {
                 name: def.name.clone(),
                 fields,
-                size,
+                size: layout.size,
                 parent: None,
                 is_error: def.is_error,
             });
@@ -532,6 +597,12 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     for (i, parent) in parent_names.iter().enumerate() {
         structs[i].parent = parent.as_ref().and_then(|name| struct_ids.get(name).copied());
     }
+    Ok(structs)
+}
+
+pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
+    // 1. 构建 struct 注册表（规范布局，wasm32 口径）。
+    let structs = collect_struct_infos(program)?;
     let exception_names: Vec<String> = structs
         .iter()
         .map(|s| if s.is_error { s.name.clone() } else { String::new() })
@@ -1089,6 +1160,17 @@ impl<'a> FnLowerer<'a> {
                 pos: expr.pos,
                 message: "方法调用未归一化：请检查 parser 校验".to_owned(),
             }),
+            ExprKind::SizeOf(ty) => {
+                let ir_ty = to_ir_type(ty, self.structs).map_err(|mut e| {
+                    e.pos = expr.pos;
+                    e
+                })?;
+                let size = logical_type_size(&ir_ty, self.structs).ok_or_else(|| LowerError {
+                    pos: expr.pos,
+                    message: format!("size_of 不支持类型 {}", ty_name(ty)),
+                })?;
+                Ok(Operand::ConstI32(size as i64))
+            }
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),

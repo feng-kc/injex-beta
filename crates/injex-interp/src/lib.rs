@@ -46,8 +46,8 @@ pub enum Value {
     Bool(bool),
     /// 字符串。
     Str(String),
-    /// 结构体实例（字段名 -> 值；Copy 语义通过 clone 实现）。
-    Struct(String, HashMap<String, Value>),
+    /// 结构体实例（按声明顺序的槽位向量；字段名经 struct 定义映射为索引）。
+    Struct(String, Vec<Value>),
     /// 动态数组（引用语义：多个变量共享同一底层数据）。
     Vec(Rc<RefCell<Vec<Value>>>),
     /// 无返回值。
@@ -66,13 +66,13 @@ impl fmt::Display for Value {
                 let vals: Vec<_> = items.borrow().iter().map(ToString::to_string).collect();
                 write!(f, "[{}]", vals.join(", "))
             }
-            Value::Struct(name, fields) => {
+            Value::Struct(name, slots) => {
                 write!(f, "{} {{", name)?;
-                for (i, (k, v)) in fields.iter().enumerate() {
+                for (i, v) in slots.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{}: {}", k, v)?;
+                    write!(f, "{}", v)?;
                 }
                 write!(f, "}}")
             }
@@ -113,6 +113,8 @@ type Scope = HashMap<String, Value>;
 pub struct Interpreter {
     funcs: HashMap<String, FnDecl>,
     structs: HashMap<String, StructDef>,
+    /// 规范布局注册表；`size_of()` 与字段槽位索引的唯一来源。
+    struct_infos: Vec<injex_ir::StructInfo>,
     globals: Scope,
     output: Vec<String>,
     /// symbiosis 宿主上下文（权限 + 句柄表）。默认全拒绝。
@@ -171,9 +173,12 @@ impl Interpreter {
             }
         }
 
+        // 规范布局失败不阻断解释执行（--no-typecheck 兼容）；只有真正求值 size_of 时才报错。
+        let struct_infos = injex_ir::collect_struct_infos(program).unwrap_or_default();
         let mut interp = Self {
             funcs,
             structs,
+            struct_infos,
             globals: HashMap::new(),
             output: Vec::new(),
             host: HostContext::new(permissions),
@@ -227,14 +232,33 @@ impl Interpreter {
         }
     }
 
+    /// 字段名 -> 声明顺序槽位索引（struct 定义是唯一映射来源）。
+    fn field_index(&self, type_name: &str, field: &str, pos: Position) -> Result<usize, RuntimeError> {
+        let def = self.structs.get(type_name).ok_or_else(|| RuntimeError {
+            pos,
+            message: format!("未定义的 struct '{}'", type_name),
+        })?;
+        def.fields
+            .iter()
+            .position(|f| f.name == field)
+            .ok_or_else(|| RuntimeError {
+                pos,
+                message: format!("struct '{}' 无字段 '{}'", type_name, field),
+            })
+    }
+
     fn uncaught_message(&self, value: &Value) -> String {
         match value {
-            Value::Struct(name, fields) => {
-                let msg = match fields.get("message") {
-                    Some(Value::Str(s)) => s.clone(),
-                    Some(other) => other.to_string(),
-                    None => "".to_owned(),
-                };
+            Value::Struct(name, slots) => {
+                let msg = self
+                    .field_index(name, "message", Position::default())
+                    .ok()
+                    .and_then(|i| slots.get(i))
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default();
                 format!("Uncaught {}: {}", name, msg)
             }
             other => format!("Uncaught {}", other.type_name()),
@@ -268,9 +292,8 @@ impl Interpreter {
         let text = err.to_string();
         let prefix = format!("{}: ", class);
         let message = text.strip_prefix(&prefix).unwrap_or(&text).to_owned();
-        let mut fields = HashMap::new();
-        fields.insert("message".to_owned(), Value::Str(message));
-        Value::Struct(class.to_owned(), fields)
+        // Error.message 是 prelude 中 Error 的首字段，子类继承后被平铺到索引 0。
+        Value::Struct(class.to_owned(), vec![Value::Str(message)])
     }
 
     /// 将更新后的 struct 写回其存储位置（当前仅支持变量路径，嵌套字段需逐层展开）。
@@ -289,8 +312,16 @@ impl Interpreter {
             ExprKind::FieldAccess { object, field } => {
                 let mut parent = self.eval(object)?;
                 match &mut parent {
-                    Value::Struct(_, fields) => {
-                        fields.insert(field.clone(), value);
+                    Value::Struct(type_name, slots) => {
+                        let idx = self.field_index(type_name, field, pos)?;
+                        if let Some(slot) = slots.get_mut(idx) {
+                            *slot = value;
+                        } else {
+                            return Err(RuntimeError {
+                                pos,
+                                message: format!("struct '{}' 字段 '{}' 槽位越界", type_name, field),
+                            });
+                        }
                     }
                     other => {
                         return Err(RuntimeError {
@@ -358,10 +389,11 @@ impl Interpreter {
             "host::list" => injex_std::host_list(&self.host).map(|procs| {
                 let mut out = Vec::new();
                 for p in procs {
-                    let mut fields = HashMap::new();
-                    fields.insert("pid".to_owned(), Value::I64(p.pid as i64));
-                    fields.insert("name".to_owned(), Value::Str(p.name));
-                    out.push(Value::Struct("Process".to_owned(), fields));
+                    // Process 声明顺序：pid, name。
+                    out.push(Value::Struct(
+                        "Process".to_owned(),
+                        vec![Value::I64(p.pid as i64), Value::Str(p.name)],
+                    ));
                 }
                 Value::Vec(Rc::new(RefCell::new(out)))
             }),
@@ -557,6 +589,13 @@ impl Interpreter {
                 pos: expr.pos,
                 message: format!("未定义的变量 '{}'", name),
             }),
+            ExprKind::SizeOf(ty) => {
+                let size = injex_ir::ast_logical_size(ty, &self.struct_infos).ok_or_else(|| RuntimeError {
+                    pos: expr.pos,
+                    message: format!("size_of 不支持类型 '{}'", ty),
+                })?;
+                Ok(Value::Int(size as i64))
+            }
             ExprKind::StructLiteral { name, fields } => {
                 let def = self.structs.get(name).cloned().ok_or_else(|| RuntimeError {
                     pos: expr.pos,
@@ -573,29 +612,29 @@ impl Interpreter {
                         ),
                     });
                 }
-                let mut values: HashMap<String, Value> = HashMap::new();
+                let mut values = vec![Value::Void; def.fields.len()];
                 for (fname, fexpr) in fields {
-                    let fdef = def.fields.iter().find(|f| f.name == *fname).ok_or_else(|| {
+                    let idx = def.fields.iter().position(|f| f.name == *fname).ok_or_else(|| {
                         RuntimeError {
                             pos: expr.pos,
                             message: format!("struct '{}' 无字段 '{}'", name, fname),
                         }
                     })?;
                     let v = self.eval(fexpr)?;
-                    let v = coerce_to_type(v, &fdef.ty, fexpr.pos)?;
-                    values.insert(fname.clone(), v);
+                    let v = coerce_to_type(v, &def.fields[idx].ty, fexpr.pos)?;
+                    values[idx] = v;
                 }
                 Ok(Value::Struct(name.clone(), values))
             }
             ExprKind::FieldAccess { object, field } => {
                 let base = self.eval(object)?;
                 match base {
-                    Value::Struct(name, mut fields) => {
-                        let v = fields.remove(field).ok_or_else(|| RuntimeError {
+                    Value::Struct(name, slots) => {
+                        let idx = self.field_index(&name, field, expr.pos)?;
+                        slots.get(idx).cloned().ok_or_else(|| RuntimeError {
                             pos: expr.pos,
-                            message: format!("struct '{}' 无字段 '{}'", name, field),
-                        })?;
-                        Ok(v)
+                            message: format!("struct '{}' 字段 '{}' 槽位越界", name, field),
+                        })
                     }
                     other => Err(RuntimeError {
                         pos: expr.pos,
@@ -640,15 +679,14 @@ impl Interpreter {
                             let base = self.eval(object)?;
                             let value = self.eval(rhs)?;
                             let updated = match base {
-                                Value::Struct(name, mut fields) => {
-                                    if !fields.contains_key(field) {
-                                        return Err(RuntimeError {
-                                            pos: expr.pos,
-                                            message: format!("struct '{}' 无字段 '{}'", name, field),
-                                        });
-                                    }
-                                    fields.insert(field.clone(), value.clone());
-                                    Value::Struct(name, fields)
+                                Value::Struct(name, mut slots) => {
+                                    let idx = self.field_index(&name, field, expr.pos)?;
+                                    let slot = slots.get_mut(idx).ok_or_else(|| RuntimeError {
+                                        pos: expr.pos,
+                                        message: format!("struct '{}' 字段 '{}' 槽位越界", name, field),
+                                    })?;
+                                    *slot = value.clone();
+                                    Value::Struct(name, slots)
                                 }
                                 other => {
                                     return Err(RuntimeError {
@@ -965,17 +1003,19 @@ fn op_symbol(op: BinOp) -> &'static str {
 
 /// HostHandle → 语言层 Handle 结构值。
 fn handle_to_value(h: injex_std::HostHandle) -> Value {
-    let mut fields = HashMap::new();
-    fields.insert("pid".to_owned(), Value::I64(h.pid as i64));
-    fields.insert("id".to_owned(), Value::I64(h.id));
-    Value::Struct("Handle".to_owned(), fields)
+    // Handle 声明顺序：pid, id。
+    Value::Struct(
+        "Handle".to_owned(),
+        vec![Value::I64(h.pid as i64), Value::I64(h.id)],
+    )
 }
 
 /// 从 Handle 结构值取出句柄表 id。
 fn handle_id(v: Option<&Value>, pos: Position) -> Result<i32, RuntimeError> {
     match v {
-        Some(Value::Struct(name, fields)) if name == "Handle" => {
-            match fields.get("id") {
+        Some(Value::Struct(name, slots)) if name == "Handle" => {
+            // Handle 声明顺序：pid(0), id(1)。
+            match slots.get(1) {
                 Some(Value::I64(id)) => Ok(*id as i32),
                 _ => Err(RuntimeError {
                     pos,
