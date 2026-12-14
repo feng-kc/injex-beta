@@ -35,6 +35,10 @@ struct Cli {
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
 
+    /// 跳过 `injex run` 前的静态类型检查（逃生口；默认开启）
+    #[arg(long, global = true)]
+    no_typecheck: bool,
+
     /// 要执行的子命令
     #[command(subcommand)]
     command: Command,
@@ -596,15 +600,31 @@ fn transpile_source(
     }
 }
 
+/// 默认静态类型检查：复用与 `build` 相同的 IR lowering，只取诊断、丢弃产物。
+/// 这样 `run` 与后端编译共享同一套类型规则，不会出现“能跑但编不过”的偏差。
+fn static_typecheck(file: &Path, program: &injex_parser::Program) -> Result<(), AppError> {
+    ir::lower_program(program).map_err(|e: LowerError| AppError::Located {
+        file: file.to_path_buf(),
+        pos: e.pos,
+        category: "类型检查错误",
+        message: append_macro_trace(e.pos, &e.message),
+    })?;
+    Ok(())
+}
+
 /// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
 fn run_file(
     file: &Path,
     permissions: PermissionSet,
     lib_paths: &[PathBuf],
     verbose: bool,
+    typecheck: bool,
 ) -> Result<Vec<String>, AppError> {
     ensure_file_exists(file)?;
     let program = parse_source_with_libs(file, lib_paths, verbose)?;
+    if typecheck {
+        static_typecheck(file, &program)?;
+    }
     let mut interpreter = Interpreter::with_permissions(&program, permissions)
         .map_err(|e| AppError::from(e).with_file(file))?;
     interpreter.run().map_err(|e| {
@@ -864,6 +884,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let lib_paths = cli.lib_paths;
     let verbose = cli.verbose;
+    let no_typecheck = cli.no_typecheck;
 
     let result: Result<(), AppError> = match cli.command {
         Command::Build { file, mode, output, allow, target_os, lib } => {
@@ -883,7 +904,13 @@ fn main() -> ExitCode {
         }
         Command::Check { file } => check_file(&file, &lib_paths, verbose),
         Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
-        Command::Run { file, allow } => match run_file(&file, permissions_from(&allow), &lib_paths, verbose) {
+        Command::Run { file, allow } => match run_file(
+            &file,
+            permissions_from(&allow),
+            &lib_paths,
+            verbose,
+            !no_typecheck,
+        ) {
             Ok(lines) => {
                 for line in lines {
                     println!("{}", line);

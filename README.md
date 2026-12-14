@@ -20,6 +20,7 @@ Injex 是一门静态类型、表达式导向的语言（源文件 `.ix`），�
 - 纯编译期声明宏（parser 产出 AST 后展开，后端零改动）
 - symbiosis 权限系统：宿主 API 默认全部拒绝，按类显式授权
 - 四个执行后端：`injex run`（解释器）、`-m elf`/`-m exe`/`-m macho`（LLVM 原生）、`-m pkg`（WASM 包）
+- `injex run` 默认先做静态类型检查（与 `build` 共用 IR lowering）；逃生口 `injex run file.ix --no-typecheck`
 - `injex check`：只做词法、语法与静态校验，不执行、不生成产物
 - `injex transpile`：将受限 C / Python L1 子集转为 `.ix`，不可转译语法输出 TODO 并计入报告
 

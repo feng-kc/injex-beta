@@ -1,0 +1,21 @@
+// 吞吐基准：固定迭代的整数累加循环，三种执行模式共用同一份源码。
+// 每次迭代 = 1 次比较 + 2 次 i32 自增；用 print 输出校验结果防止被优化掉。
+// 用法：
+//   injex run tests/bench/throughput.ix
+//   injex build tests/bench/throughput.ix -m exe -o <out>
+//   injex build tests/bench/throughput.ix -m pkg -o <out.injx> && injex-runtime <out.injx>
+
+fn work() -> i32 {
+    let acc: i32 = 0;
+    let i: i32 = 0;
+    while i < 10000000 {
+        acc = acc + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let total: i32 = work();
+    print(total);
+}

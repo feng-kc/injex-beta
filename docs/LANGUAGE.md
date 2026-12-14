@@ -171,6 +171,8 @@ fn make(pid: i32) -> Process {
 
 - **解释器**（`injex run`）、**WASM 包**（`-m pkg` + `injex-runtime`）与
   **原生后端**（`-m elf` / `-m exe`）行为一致。
+- `injex run` 默认在解释前跑一遍静态类型检查（复用 IR lowering，丢弃产物），静态错误在执行前报出；
+  需要旧解释器动态行为时加 `--no-typecheck`。
 - WASM 后端用线性内存 bump 分配器实现 struct 实例（IR 布局：每字段 4 字节，`i64` 字段 8 字节对齐），
   `obj.field` 按字段类型编译为 `i32.load` / `i64.load`（base + offset）。堆区 64 KiB，
   越界会 trap（无回收）。

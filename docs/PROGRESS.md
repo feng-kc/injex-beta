@@ -29,8 +29,20 @@
 - **验收**：`crates/injex-cli/tests/lib_cache_smoke.rs` 四项端到端（复用免重建 / 源码变更重建 /
   损坏自愈 / `--lib-path` 压过缓存）；codegen 单测覆盖编译器升级失效与临时文件无残留。
   `cargo test --workspace` 全绿，`cargo clippy --workspace --all-targets -- -D warnings` 零告警。
-- **挂账不变**：macos-intel CI 留待最终发版阶段验证，与本节正交；解释器默认静态类型检查 +
-  `--no-typecheck` 逃生口在节 5 之后或并行推进，未丢失。
+- **挂账不变**：macos-intel CI 留待最终发版阶段验证，与本节正交。
+
+## 解释器默认静态类型检查状态小结（截至 2026-12-14）
+
+- **范围**：仅 `injex run`；`build` / `check` 语义不变。
+- **实现**：`injex-cli/src/main.rs` 新增 `static_typecheck()`，在 parse 之后、解释执行之前复用
+  `ir::lower_program`，只取诊断、丢弃 IR 产物，错误归类为 `类型检查错误` 并保留宏调用链；
+  新增全局 `--no-typecheck` 跳过该步，恢复旧解释器的动态行为。
+- **验收**：`crates/injex-cli/tests/typecheck_smoke.rs` 用“把 string 赋给 i32 变量”钉住默认报错与
+  逃生口正常输出。全量 `cargo test --workspace` 96 passed、clippy `-D warnings` 零告警。
+- **开销**：静态检查是一次性启动成本；在 `tests/hello.ix` 上 20 次运行对照约 +4ms/次。
+- **基准**：新增 `tests/bench/throughput.ix`（1000 万次整数累加）。Windows x86_64 debug CLI 实测：
+  `-m exe` 编译 0.254s、执行 0.039s（约 2.56 亿次/秒）；`-m pkg` 编译 0.064s、执行 0.070s
+  （约 1.43 亿次/秒）；解释器 11.95s（约 84 万次/秒）。三种模式输出均为 `10000000`。
 
 ## 库系统节 3 状态小结（截至 2026-12-13）
 
