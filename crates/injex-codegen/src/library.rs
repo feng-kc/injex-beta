@@ -165,17 +165,38 @@ impl std::fmt::Display for LibraryLoadError {
 
 impl std::error::Error for LibraryLoadError {}
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+fn cache_root(options: &LoadOptions) -> Option<PathBuf> {
+    options.cache_dir.clone().or_else(crate::cache::default_root)
 }
 
-fn cache_root(options: &LoadOptions) -> Option<PathBuf> {
-    options
-        .cache_dir
-        .clone()
-        .or_else(|| home_dir().map(|h| h.join(".injex").join("cache")))
+/// 是否存在优先级高于全局缓存的候选（显式 `--lib-path` 或当前源文件目录）。
+/// CLI 只在返回 `false` 时才考虑对失效缓存做自动重建，避免污染用户显式指定的库来源。
+pub fn has_pre_cache_candidate(name: &str, options: &LoadOptions) -> bool {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        let file = format!("{}.ixlib", name);
+        for p in &options.lib_paths {
+            let hit = if p.extension().and_then(|e| e.to_str()) == Some("ixlib") {
+                p.file_name().map(|n| n == std::ffi::OsStr::new(&file)).unwrap_or(false)
+            } else {
+                p.join(&file).is_file()
+            };
+            if hit {
+                return true;
+            }
+        }
+        let current = options
+            .current_dir
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        if current.join(&file).is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 /// 按优先级生成候选路径：`--lib-path` > 当前目录 > 全局缓存。
@@ -198,19 +219,11 @@ fn search_candidates(name: &str, options: &LoadOptions) -> Vec<PathBuf> {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     out.push(current.join(&file));
 
+    // 节 5：缓存候选只纳入通过新鲜度校验的目录。损坏/过期/版本不符的条目
+    // 在这里被静默跳过，装载层不会尝试读它们，因此缓存永远不会变成致命错误。
     if let Some(root) = cache_root(options) {
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            let prefix = format!("{}-", name);
-            let mut dirs: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-                .map(|e| e.path())
-                .collect();
-            dirs.sort();
-            for dir in dirs {
-                out.push(dir.join(&file));
-            }
+        for dir in crate::cache::fresh_dirs(name, &root) {
+            out.push(dir.join(&file));
         }
     }
 
@@ -450,8 +463,22 @@ mod tests {
         let cache = root.join("cache");
         write_lib(&explicit, "mylib", &[], &[]);
         write_lib(&current, "mylib", &[], &[]);
-        let cache_lib = cache.join("mylib-0.1.0");
-        write_lib(&cache_lib, "mylib", &[], &[]);
+        // 节 5：缓存目录必须带合法 record.toml 才会进入候选；用真实写入 API 构造。
+        let cache_lib = cache.join(format!("mylib-{}", crate::CACHE_DIR_VERSION));
+        let cache_src = root.join("mylib.ix");
+        let cache_source = b"fn helper() -> i32 { return 1; }\n";
+        std::fs::write(&cache_src, cache_source).unwrap();
+        let bytes = std::fs::read(write_lib(&root.join("libbytes"), "mylib", &[], &[])).unwrap();
+        crate::cache::write_cache(
+            &cache,
+            "mylib",
+            &cache_src,
+            cache_source,
+            &bytes,
+            crate::cache::compiler_version(),
+            0,
+        )
+        .unwrap();
 
         let opts = LoadOptions {
             lib_paths: vec![explicit.clone()],

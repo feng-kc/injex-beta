@@ -14,6 +14,24 @@
 - **下一步**：逐个出 Prompt 实施库系统节 2（`.ixlib` 格式）→ 节 3/4（use 装载、宏表注册与展开）→ 节 5（缓存）。
   每节独立 commit `v0.5-lib: sN ...`，全量测试 + clippy 全绿后再 push。
 
+## 库系统节 5 状态小结（截至 2026-12-14）
+
+- **范围**：全局 `.ixlib` 缓存写入与失效；不改节 3 的装载优先级（`--lib-path` > 当前目录 > 缓存）。
+- **策略**：编码前产出内容 hash vs mtime 对比，采纳内容 hash（FNV-1a 64）；mtime 的同秒修改漏判不可接受。
+- **实现**：
+  - `injex-codegen/src/cache.rs`：`CacheRecord`（`source_hash` / `built_at` / `injex_version` /
+    `ixlib_format_version` / `source_path`）+ `inspect` 新鲜度判定（全程不抛错）+ `write_cache` 原子写
+    （临时文件 + `rename`，record 为提交点）。目录版本取 `.ixlib` 格式版本 `0.1`。
+  - `injex-codegen/src/library.rs`：缓存候选只纳入通过新鲜度校验的目录，损坏 / 过期静默跳过；
+    新增 `has_pre_cache_candidate` 供 CLI 判断是否允许重建。
+  - `injex-cli/src/main.rs`：`build --lib` 同步写缓存（失败只告警）；`use` 装载前若无更高优先级候选
+    且缓存失效，则从记录源路径重建覆盖，仍走原装载顺序。
+- **验收**：`crates/injex-cli/tests/lib_cache_smoke.rs` 四项端到端（复用免重建 / 源码变更重建 /
+  损坏自愈 / `--lib-path` 压过缓存）；codegen 单测覆盖编译器升级失效与临时文件无残留。
+  `cargo test --workspace` 全绿，`cargo clippy --workspace --all-targets -- -D warnings` 零告警。
+- **挂账不变**：macos-intel CI 留待最终发版阶段验证，与本节正交；解释器默认静态类型检查 +
+  `--no-typecheck` 逃生口在节 5 之后或并行推进，未丢失。
+
 ## 库系统节 3 状态小结（截至 2026-12-13）
 
 - **范围**：`use` 装载与库符号表（方案 c）；不实现 IR 跨库符号链接（节 4 剩余）与缓存写入（节 5）。
@@ -359,7 +377,7 @@
 - [x] CI 回归修复（ISSUE-8）：节 3 `use` 真实装载误把内置 `symbiosis` 当外部库（tests/hello.ix 连带
   native-backends/wasm-backend/macos 判红）；CLI 豁免内置模块 + 单测/端到端回归；apt/Homebrew LLVM 安装加 3 次重试
 - [x] 节 3：`use` 真实装载语义（`--lib-path` > 当前目录 > 只读全局缓存）+ 库宏注入 + 端到端夹具解除占位
-- [ ] 全局缓存 `~/.injex/cache/<name>-<version>/` 的写入与失效（节 5；本节仅只读）
+- [x] 全局缓存 `~/.injex/cache/<name>-<version>/` 的写入与失效（节 5；内容 hash + 原子写 + 容错自愈）
 - [ ] 严格逐参数 / 返回值的 `[exports]` 签名校验
 - [ ] Injex ABI 校验 + 权限联合校验（库 manifest `[exports]` 签名）
 - [x] 节 2：`.ixlib` 格式层（`injex-codegen::ixlib`）与 `docs/INJX_FORMAT.md` Foreign libraries 章节——已实现；`build --lib` CLI 待节 3/4

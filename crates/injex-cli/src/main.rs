@@ -21,6 +21,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Injex 编译器与运行工具
 #[derive(Debug, Parser)]
@@ -457,6 +458,8 @@ fn parse_source_with_libs(
         if is_builtin_module(&name) {
             continue;
         }
+        // 节 5：无更高优先级候选时，先修复失效/损坏缓存再走原装载顺序。
+        maybe_rebuild_stale_cache(&name, &options, verbose);
         let lib = codegen::load_library(&name, &options)
             .map_err(|e| AppError::Plain(format!("{}", e)))?;
         if verbose {
@@ -707,10 +710,12 @@ fn macro_def_to_exported(def: &MacroDef, lib_name: &str) -> ExportedMacro {
 /// 宏停在展开前由 [`collect_macro_defs`] 收集（原始 token 流，绝不预展开）；
 /// 顶层 `fn`/`struct`/`class` 名加库名前缀写入导出表；`macro_rules` 只进宏表，
 /// 不重复计入 `exports.symbols`；`source_files` 用源文件名，`file_id=0` 指向它。
-fn build_library_file(file: &Path, output: Option<PathBuf>) -> Result<(), AppError> {
+fn build_library_bytes(file: &Path) -> Result<(String, Vec<u8>, Vec<u8>), AppError> {
     ensure_file_exists(file)?;
-    let source = std::fs::read_to_string(file)
+    let source_bytes = std::fs::read(file)
         .map_err(|e| AppError::Plain(format!("读取文件 '{}' 失败: {}", file.display(), e)))?;
+    let source = String::from_utf8(source_bytes.clone())
+        .map_err(|_| AppError::Plain(format!("文件 '{}' 不是合法 UTF-8", file.display())))?;
     let tokens = Lexer::new(&source)
         .tokenize()
         .map_err(|e| AppError::from(e).with_file(file))?;
@@ -765,6 +770,22 @@ fn build_library_file(file: &Path, output: Option<PathBuf>) -> Result<(), AppErr
         exported_permissions: &[],
         source_files: &source_files,
     };
+    let bytes = codegen::build_library(&input)
+        .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+    Ok((name, bytes, source_bytes))
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// `injex build --lib FILE`：写用户指定输出，并同步写入全局缓存。
+/// 缓存写入失败只告警，不阻断构建（缓存永远不该成为故障源）。
+fn build_library_file(file: &Path, output: Option<PathBuf>) -> Result<(), AppError> {
+    let (name, bytes, source_bytes) = build_library_bytes(file)?;
 
     let out = output.unwrap_or_else(|| file.with_extension("ixlib"));
     if let Some(parent) = out.parent() {
@@ -774,10 +795,69 @@ fn build_library_file(file: &Path, output: Option<PathBuf>) -> Result<(), AppErr
             })?;
         }
     }
-    codegen::write_library(&input, &out)
-        .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
+    std::fs::write(&out, &bytes)
+        .map_err(|e| AppError::Plain(format!("写入 '{}' 失败: {}", out.display(), e)))?;
     println!("injex: 已生成 {}", out.display());
+
+    if let Some(root) = codegen::default_root() {
+        match codegen::write_cache(
+            &root,
+            &name,
+            file,
+            &source_bytes,
+            &bytes,
+            codegen::compiler_version(),
+            unix_seconds(),
+        ) {
+            Ok(dir) => eprintln!("injex: 已写入全局缓存 {}", dir.display()),
+            Err(e) => eprintln!("injex: 警告: 写入全局缓存失败，已忽略: {}", e),
+        }
+    }
     Ok(())
+}
+
+/// 缓存失效时从记录里的源路径重建并覆盖；任何失败都只告警/静默跳过。
+/// 存在 `--lib-path` 或当前目录候选时不介入，保持节 3 的优先级语义不变。
+fn maybe_rebuild_stale_cache(name: &str, options: &LoadOptions, verbose: bool) {
+    if codegen::has_pre_cache_candidate(name, options) {
+        return;
+    }
+    let root = match options.cache_dir.clone().or_else(codegen::default_root) {
+        Some(root) => root,
+        None => return,
+    };
+    let source = match codegen::inspect_cache(name, &root, codegen::compiler_version()).rebuild_source() {
+        Some(p) => p.to_path_buf(),
+        None => return,
+    };
+    if verbose {
+        eprintln!("injex: 缓存 '{}' 已失效，正在从 {} 重建", name, source.display());
+    }
+    let (built_name, bytes, source_bytes) = match build_library_bytes(&source) {
+        Ok(parts) => parts,
+        Err(e) => {
+            eprintln!("injex: 警告: 缓存重建失败，已忽略缓存: {}", e);
+            return;
+        }
+    };
+    if built_name != name {
+        eprintln!(
+            "injex: 警告: 缓存记录的源 '{}' 构建出库 '{}'（期望 '{}'），已忽略缓存",
+            source.display(), built_name, name
+        );
+        return;
+    }
+    if let Err(e) = codegen::write_cache(
+        &root,
+        name,
+        &source,
+        &source_bytes,
+        &bytes,
+        codegen::compiler_version(),
+        unix_seconds(),
+    ) {
+        eprintln!("injex: 警告: 重建缓存写入失败，已忽略缓存: {}", e);
+    }
 }
 
 fn main() -> ExitCode {

@@ -3,6 +3,7 @@
 //! 采用 inkwell（LLVM 19）。打印辅助函数由本 crate 生成 LLVM IR 实现
 //! （基于 libc `printf`），因此产物只需标准 C 运行库即可链接。
 
+pub mod cache;
 mod ixlib;
 mod library;
 mod pkg;
@@ -10,9 +11,14 @@ mod pkg;
 mod stubs;
 mod wasm;
 
+pub use cache::{
+    cache_dir, compiler_version, default_root, fresh_dirs, inspect as inspect_cache, source_hash,
+    write_cache, CacheError, CacheRecord, CacheState, CacheStaleReason, CACHE_DIR_VERSION,
+    CACHE_RECORD_NAME,
+};
 pub use library::{
-    load_library, is_cache_layout, LibraryLoadError, LibraryRegistry, LoadedLibrary, LoadOptions,
-    SymbolConflictInfo,
+    has_pre_cache_candidate, load_library, is_cache_layout, LibraryLoadError, LibraryRegistry,
+    LoadedLibrary, LoadOptions, SymbolConflictInfo,
 };
 pub use ixlib::{
     build_library, macro_table_hash, make_library_manifest_full, read_library, write_library,

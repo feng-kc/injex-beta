@@ -153,8 +153,35 @@ os = "any"
 
 ### 实现边界（库系统节 2）
 
-本节只定义物理容器与序列化：不装载 `use`、不在库侧展开宏、不实现链接与全局缓存。
-`read_library` 供节 3/4 装载宏表使用；最小可执行验收锚点 `tests/lib_macro_export.ix` 待节 3/4 落地后启用。
+本节（文件格式层）只定义物理容器与序列化：不装载 `use`、不在库侧展开宏、不实现链接。
+`read_library` 供节 3/4 装载宏表使用；全局缓存的布局与失效由下方「全局 `.ixlib` 缓存（节 5）」定义。
+最小可执行验收锚点 `tests/lib_macro_export.ix` 已在节 3/4 启用。
+
+## 全局 `.ixlib` 缓存（库系统节 5）
+
+布局：`~/.injex/cache/<name>-<version>/{<name>.ixlib, record.toml}`。`<version>` 取 `.ixlib`
+格式版本 `0.1`，跨编译器补丁稳定；编译器升级由记录字段判定失效并原地覆盖。
+
+`record.toml`（手写 TOML，字符串需转义 `\` 与 `"`；`built_at` 为裸数字）：
+
+```toml
+[cache]
+lib_name = "mylib"
+lib_version = "0.1"
+source_path = "C:/work/mylib.ix"
+source_hash = "0123456789abcdef"   # 源码 FNV-1a 64，16 位小写 hex
+built_at = 1700000000              # Unix 秒
+injex_version = "0.1.0"            # 构建该缓存的编译器版本
+ixlib_format_version = "0.1"
+```
+
+- **失效判定**：读取源码并重算 `source_hash` 比对；编译器版本或格式版本不符、库名 / 版本段不符、
+  `.ixlib` 读失败或 hash 与包内宏表不一致，均判失效。机制上采用内容 hash 而非 mtime，避免同秒修改漏判。
+- **容错**：任何读取异常一律当未命中并静默跳过；仅当记录仍带可行 `source_path` 时，CLI 在无
+  `--lib-path` / 当前目录候选的前提下从该源重建覆盖。缓存失败不改写出错，只告警或忽略。
+- **原子性**：`.ixlib` 与 `record.toml` 各自写 `*.tmp-<pid>-<n>` 后 `rename` 替换；先替换 `.ixlib`，
+  最后替换 `record.toml`（提交点）。读取端只认最终文件名。
+- **优先级**：`--lib-path` > 当前源文件目录 > 全局缓存；缓存只提供候选，不改变节 3 的搜索语义。
 
 ## 运行时内存 ABI（v0.4）
 

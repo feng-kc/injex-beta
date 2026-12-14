@@ -23,12 +23,22 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
+/// 节 5 起 `build --lib` 会写全局缓存；把子进程的 HOME 重定向到临时目录，
+/// 避免测试污染真实用户目录（也不在 C 盘留构建产物）。
+fn e2e_home() -> PathBuf {
+    let p = std::env::temp_dir().join(format!("injex-s4-e2e-home-{}", std::process::id()));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
 /// 用真实 CLI 把 `tests/libsrc/mylib.ix` 打包为 `<dir>/mylib.ixlib`。
 fn build_library_via_cli(dir: &Path) -> PathBuf {
     let src = repo_root().join("tests").join("libsrc").join("mylib.ix");
     assert!(src.exists(), "缺少库源夹具 {}", src.display());
     let out = dir.join("mylib.ixlib");
     let result = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .env("HOME", e2e_home())
+        .env("USERPROFILE", e2e_home())
         .arg("build")
         .arg("--lib")
         .arg(&src)
@@ -58,6 +68,8 @@ fn write_consumer(tag: &str, src: &str) -> PathBuf {
 
 fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_injex"))
+        .env("HOME", e2e_home())
+        .env("USERPROFILE", e2e_home())
         .args(args)
         .output()
         .expect("运行 injex 二进制应成功")
