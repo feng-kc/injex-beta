@@ -4,7 +4,7 @@
 //! `use` 语句在语法层接受但运行时忽略（注入语法 v0.1 不实现）。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -116,6 +116,8 @@ pub struct Interpreter {
     /// 规范布局注册表；`size_of()` 与字段槽位索引的唯一来源。
     struct_infos: Vec<injex_ir::StructInfo>,
     globals: Scope,
+    /// `const` 声明的全局名集合；赋值时拒绝。
+    const_globals: HashSet<String>,
     output: Vec<String>,
     /// symbiosis 宿主上下文（权限 + 句柄表）。默认全拒绝。
     host: HostContext,
@@ -180,6 +182,7 @@ impl Interpreter {
             structs,
             struct_infos,
             globals: HashMap::new(),
+            const_globals: HashSet::new(),
             output: Vec::new(),
             host: HostContext::new(permissions),
             pending_throw: None,
@@ -188,6 +191,9 @@ impl Interpreter {
             if let Item::Var(v) = item {
                 let value = interp.eval(&v.init)?;
                 interp.globals.insert(v.name.clone(), value);
+                if v.is_const {
+                    interp.const_globals.insert(v.name.clone());
+                }
             }
         }
         Ok(interp)
@@ -474,6 +480,8 @@ impl Interpreter {
                     Value::Struct(_, _) => value.clone(),
                     _ => value,
                 };
+                // 局部 let 遮蔽同名全局 const 后，该名字在作用域内变为可变。
+                self.const_globals.remove(&decl.name);
                 self.globals.insert(decl.name.clone(), value);
                 Flow::Normal
             }
@@ -647,6 +655,7 @@ impl Interpreter {
                 match op {
                     UnOp::Neg => match v {
                         Value::Int(n) => Ok(Value::Int(-n)),
+                        Value::I64(n) => Ok(Value::I64(-n)),
                         other => Err(RuntimeError {
                             pos: expr.pos,
                             message: format!("'-' 需要 i32 操作数，发现 {}", other.type_name()),
@@ -670,6 +679,12 @@ impl Interpreter {
                                 return Err(RuntimeError {
                                     pos: expr.pos,
                                     message: format!("未定义的变量 '{}'", n),
+                                });
+                            }
+                            if self.const_globals.contains(n) {
+                                return Err(RuntimeError {
+                                    pos: expr.pos,
+                                    message: format!("常量 '{}' 不可赋值", n),
                                 });
                             }
                             self.globals.insert(n.clone(), value.clone());

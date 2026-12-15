@@ -104,6 +104,9 @@ pub enum TokenKind {
     /// `char`（别名 → u8；定宽 8 位）
     KwChar,
 
+    /// `const`（顶层静态常量声明）
+    KwConst,
+
     /// `+`
     Plus,
     /// `-`
@@ -203,6 +206,7 @@ impl fmt::Display for TokenKind {
             TokenKind::KwFloat => write!(f, "类型 `float`（f64 别名）"),
             TokenKind::KwDouble => write!(f, "类型 `double`（f64 别名）"),
             TokenKind::KwChar => write!(f, "类型 `char`（u8 别名）"),
+            TokenKind::KwConst => write!(f, "`const`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -308,6 +312,7 @@ impl TokenKind {
             TokenKind::KwFloat => 62,
             TokenKind::KwDouble => 63,
             TokenKind::KwChar => 64,
+            TokenKind::KwConst => 65,
         }
     }
 
@@ -382,6 +387,7 @@ impl TokenKind {
             62 => TokenKind::KwFloat,
             63 => TokenKind::KwDouble,
             64 => TokenKind::KwChar,
+            65 => TokenKind::KwConst,
             _ => return None,
         })
     }
@@ -728,6 +734,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "float" => TokenKind::KwFloat,
         "double" => TokenKind::KwDouble,
         "char" => TokenKind::KwChar,
+        "const" => TokenKind::KwConst,
         _ => return None,
     })
 }

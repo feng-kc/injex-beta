@@ -4,7 +4,7 @@
 //! `Alloca`/`Load`/`Store` 建模（与 LLVM 的 O0 风格一致），控制流用
 //! 基本块 + 显式分支表示。`injex-codegen` 负责将其降级到 LLVM IR。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub use injex_lexer::Position;
@@ -414,6 +414,8 @@ pub struct Global {
     pub ty: IrType,
     /// 常量初值。
     pub init: Operand,
+    /// 是否由 `const` 声明（不可赋值）。
+    pub is_const: bool,
 }
 
 /// IxIR 模块。
@@ -660,6 +662,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     let mut next_var: VarId = 0;
     let mut globals = Vec::new();
     let mut global_map = HashMap::new();
+    let mut const_globals: HashSet<String> = HashSet::new();
 
     for item in &program.items {
         if let Item::Var(v) = item {
@@ -672,7 +675,11 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
                 name: v.name.clone(),
                 ty,
                 init,
+                is_const: v.is_const,
             });
+            if v.is_const {
+                const_globals.insert(v.name.clone());
+            }
             global_map.insert(v.name.clone(), id);
         }
     }
@@ -687,6 +694,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             strings: &mut strings,
             sigs: &sigs,
             globals: &global_map,
+            const_globals: &const_globals,
             structs: &structs,
             struct_names: structs.iter().map(|s| s.name.clone()).collect(),
             types: initial_types,
@@ -787,6 +795,7 @@ fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, Lowe
             ..
         } => match &operand.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(-v)),
+            ExprKind::I64Lit(v) => Ok(Operand::ConstI64(-v)),
             _ => Err(LowerError {
                 pos: expr.pos,
                 message: "全局变量初值必须是常量".to_owned(),
@@ -812,6 +821,8 @@ struct FnLowerer<'a> {
     strings: &'a mut Vec<String>,
     sigs: &'a HashMap<String, (Vec<IrType>, IrType)>,
     globals: &'a HashMap<String, VarId>,
+    /// `const` 声明的全局名集合；对其赋值在 lowering 阶段拒绝。
+    const_globals: &'a HashSet<String>,
     structs: &'a [StructInfo],
     struct_names: Vec<String>,
     types: HashMap<VarId, IrType>,
@@ -1310,7 +1321,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Unary { op, operand, .. } => {
                 let val = self.lower_expr(operand)?;
                 let ty = match op {
-                    AstUnOp::Neg => IrType::I32,
+                    AstUnOp::Neg => self.operand_type(&val),
                     AstUnOp::Not => IrType::Bool,
                 };
                 let id = self.next_id();
@@ -1327,6 +1338,15 @@ impl<'a> FnLowerer<'a> {
                     match &lhs.kind {
                         ExprKind::Var(n) => {
                             let slot = self.slot_for(n, expr.pos)?;
+                            // const 全局不可赋值；若被同名局部变量遮蔽，则允许（slot 不是全局槽）。
+                            if self.const_globals.contains(n)
+                                && self.globals.get(n).copied() == Some(slot)
+                            {
+                                return Err(LowerError {
+                                    pos: expr.pos,
+                                    message: format!("常量 '{}' 不可赋值", n),
+                                });
+                            }
                             let expected = self.slot_type(slot);
                             let val = self.lower_expr(rhs)?;
                             let val = self.coerce_operand(val, expected, expr.pos)?;
@@ -1629,9 +1649,10 @@ impl<'a> FnLowerer<'a> {
 ///
 /// 内置模块的 API 由编译器 / 运行时直接提供，不对应磁盘上的 `.ixlib`：
 /// `symbiosis` 的宿主 API 由 [`symbiosis_signature`] 与 `injex_std` 提供；
-/// 将来新增内置模块（如 `std`）时，**只在此集合登记**，不要在装载侧或构建侧新增分支。
+/// `std` 为预留内置模块（当前无额外 API：语法接受 `import "std";`，运行时忽略，等价于语言内建能力）。
+/// 将来新增内置模块时，**只在此集合登记**，不要在装载侧或构建侧新增分支。
 /// 装载侧（`is_builtin_module`）与库构建侧（保留名校验）共用此集合，防止硬编码漂移。
-pub const BUILTIN_MODULES: &[&str] = &["symbiosis"];
+pub const BUILTIN_MODULES: &[&str] = &["symbiosis", "std"];
 
 /// 名字是否为内置模块保留名。
 pub fn is_builtin_module(name: &str) -> bool {
@@ -1781,7 +1802,9 @@ mod tests {
     fn builtin_modules_is_single_source_of_truth() {
         // 装载侧（is_builtin_module）与构建侧保留名校验共用此集合。
         assert!(BUILTIN_MODULES.contains(&"symbiosis"));
+        assert!(BUILTIN_MODULES.contains(&"std"));
         assert!(is_builtin_module("symbiosis"));
+        assert!(is_builtin_module("std"));
         assert!(!is_builtin_module("mylib"));
         assert!(!is_builtin_module(""));
         assert!(!is_builtin_module("SYMBIOSIS")); // 大小写敏感

@@ -464,7 +464,7 @@ fn parse_source_with_libs(
     let mut global_sources: Vec<String> = Vec::new();
     let mut lib_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in scan_use_modules(&tokens) {
-        // 内置模块（symbiosis）无 .ixlib，保持“语法接受、运行时忽略”，不参与外部库装载。
+        // 内置模块（symbiosis / std）无 .ixlib，保持“语法接受、运行时忽略”，不参与外部库装载。
         if is_builtin_module(&name) {
             continue;
         }
@@ -979,10 +979,11 @@ mod macro_def_tests {
         assert_eq!(def.pos, injex_lexer::Position::new(3, 1));
     }
 
-    /// 内置模块 symbiosis 不得被当作外部 .ixlib 装载（CI 回归锁）。
+    /// 内置模块 symbiosis / std 不得被当作外部 .ixlib 装载（CI 回归锁）。
     #[test]
     fn symbiosis_is_builtin_but_unknown_names_are_not() {
         assert!(is_builtin_module("symbiosis"));
+        assert!(is_builtin_module("std"));
         assert!(!is_builtin_module("mylib"));
         assert!(!is_builtin_module(""));
     }

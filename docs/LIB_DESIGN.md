@@ -384,8 +384,9 @@ import 节落地时，需统一/审视的分支点：
 ### 10.2 别名机制的边界（写死）
 
 - `unsigned_int` **只是名字层面的语义声明**：别名层不做无符号范围校验，负数赋值不因"unsigned"名字而报错。
-  能否构造负值取决于底层 `i64` 的既有能力（当前 i64 算术/负号在静态检查下受限，这是既有规则，与别名无关）。
-  将来若引入真正的 `u32` 原生类型，再升级 `unsigned_int` 映射并重新评估无符号语义。
+  底层 `i64` 是有符号整数，`-5i64` 等负值经一元 `-` 正常取负；本轮顺带修复了一元负号结果类型被硬编码为
+  `i32` 的既有缺陷，使 `let a: i64 = -5i64;` 与 `let a: unsigned_int = -5i64;` 一致成立。这是底层负号能力
+  修正，不是别名引入的新语义。将来若引入真正的 `u32` 原生类型，再升级映射并重新评估无符号语义。
 - 别名不引入隐式转换：`int` 变量与 `i32` 变量双向赋值是**同一类型**（零转换），不是"自动转换"。
 - `f64` 在语言里当前标注"预留未实现"，所以 `float`/`double` 别名虽能解析，实际使用会触发既有的
   "暂不支持类型 f64"诊断。这是底层类型状态，不是别名缺陷；别名映射正确性由该诊断锁定。
@@ -398,7 +399,39 @@ import 节落地时，需统一/审视的分支点：
 ### 10.4 实现与验收
 
 - lexer 追加 5 个关键字 token（码值 60~64，追加不 bump `.ixlib` 版本）：`int`/`unsigned_int`/`float`/`double`/`char`；
-  parser `parse_type` 直接映射为现有 `Type::{I32,I64,F64,F64,U8}`，IR 与三后端零改动。
+  parser `parse_type` 直接映射为现有 `Type::{I32,I64,F64,F64,U8}`，别名映射本身对 IR 与三后端零改动。
+- 配套修复（支撑"负数赋值不报错"）：一元 `Neg` 结果类型不再硬编码 `i32`，改为跟随操作数类型——parser
+  `infer_type`、IR `lower_expr`、解释器 `Value::I64` 取负、WASM 按结果类型选 `i32.sub`/`i64.sub`
+  （LLVM `build_int_neg` 天然按值类型工作，无需改动）。属底层负号能力修正，非别名新语义。
 - `crates/injex-cli/tests/std_types_alias_smoke.rs`：5 项——`int↔i32`、`unsigned_int↔i64`、`char↔u8`
-  双向赋值无转换；`float`/`double` 映射 F64（以既有"暂不支持 f64"诊断锁定）；`unsigned_int` 无运行时无符号校验。
-- token 编码稳定性测试上界推到 `from_code(65)=None`。
+  双向赋值无转换；`float`/`double` 映射 F64（以既有"暂不支持 f64"诊断锁定）；`unsigned_int` 无运行时无符号校验
+  （含负数 `-5i64` 赋值，输出 `-5`）。
+- token 编码稳定性测试上界推到 `from_code(66)=None`（65 由 `const` 占用，见第 11 节）。
+
+## 11. `const` 顶层静态常量
+
+### 11.1 语义（写死）
+
+- 语法：`const NAME: Type = expr;`，**仅顶层**（函数内 `const` 报解析错误，改用 `let`）。
+- 声明**必须初始化**（复用 `let` 的 `expect(=)` 路径，缺 `=` 即报错）。
+- 初值为**编译期常量**：复用全局 `const_operand`（整数 / u8 / i64 / 布尔 / 字符串 / 一元负号）；
+  本轮补上 `-I64Lit` 支持，使 `const OFFSET: i64 = -5i64;` 可编译期求值。
+- 不可赋值：对 `const` 名字赋值在 **IR lowering**（默认 `injex run` / `check` 的 typecheck 路径）
+  与 **解释器**（`--no-typecheck` 路径）双重拒绝，错误消息 `常量 'N' 不可赋值`。
+- 遮蔽语义：函数内同名 `let` 遮蔽全局常量后，该名字在作用域内恢复可变（IR 按槽位区分、解释器移除 const 标记，二者一致）。
+- 实现落点：lexer `KwConst`（码值 65）；parser `VarDecl.is_const`；IR `Global.is_const` +
+  `FnLowerer.const_globals`；解释器 `Interpreter.const_globals`。token 追加不 bump `.ixlib` 版本。
+
+### 11.2 验收
+
+`crates/injex-cli/tests/const_smoke.rs`：7 项——读取值、编译期 i64 负数、赋值拒绝（IR 路径）、
+赋值拒绝（解释器 `--no-typecheck` 路径）、缺初值拒绝、函数内 const 拒绝、局部 let 遮蔽。
+
+## 12. `std` 内置模块
+
+- `std` 已在 `injex_ir::BUILTIN_MODULES` 登记（与 `symbiosis` 并列）。`import "std";` 语法接受、
+  运行时忽略（无 `.ixlib`、不查磁盘），等价于直接使用语言内建能力；当前 `std` 不额外暴露宿主 API。
+- 装载侧（`main.rs` 库扫描）与库构建侧保留名校验共用 `BUILTIN_MODULES`，因此造名为 `std` 的 `.ixlib`
+  会在构建期被"内置保留名"校验拒绝。新增内置模块只需改这一处集合。
+- 验收：`builtin_reserved_name_smoke.rs::std_is_builtin_import_ignored_and_reserved_for_build`
+  与 `builtin_use_smoke.rs`（`symbiosis` 既有语义不回归）。

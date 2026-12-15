@@ -766,13 +766,19 @@ fn encode_instr(
             }
             sink.local_set(locals.get(*id)?);
         }
-        Instr::Unary { id, op, val, .. } => {
+        Instr::Unary { id, op, val, ty } => {
             match op {
                 UnOp::Neg => {
-                    // i32.sub 的栈序为 [lhs, rhs] → lhs - rhs，故先压 0。
-                    sink.i32_const(0);
-                    lower_operand(val, locals, sink)?;
-                    sink.i32_sub();
+                    // sub 的栈序为 [lhs, rhs] → lhs - rhs，故先压 0；按结果类型选 i32/i64。
+                    if *ty == IrType::I64 {
+                        sink.i64_const(0);
+                        lower_operand(val, locals, sink)?;
+                        sink.i64_sub();
+                    } else {
+                        sink.i32_const(0);
+                        lower_operand(val, locals, sink)?;
+                        sink.i32_sub();
+                    }
                 }
                 UnOp::Not => {
                     lower_operand(val, locals, sink)?;

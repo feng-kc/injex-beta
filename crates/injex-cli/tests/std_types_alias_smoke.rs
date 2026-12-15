@@ -4,7 +4,7 @@
 //! - 可用类型（int/unsigned_int/char）：别名声明与原生声明的变量双向赋值，无转换。
 //! - float/double：f64 在语言里"预留未实现"，别名映射正确性用"使用即报既有 f64 未实现诊断"
 //!   来锁定——若别名没映射到 F64 而落到别的类型，诊断会不同。
-//! - unsigned_int 仅名字语义：别名层不做无符号范围校验；底层 i64 的既有算术/负号限制与别名无关。
+//! - unsigned_int 仅名字语义：别名层不做无符号范围校验，负数赋值也不因 "unsigned" 名字报错。
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -91,13 +91,15 @@ fn float_and_double_aliases_map_to_f64() {
 
 #[test]
 fn unsigned_int_has_no_runtime_unsigned_check() {
-    // 别名边界：名字叫 unsigned 但别名层不做无符号校验——为正/零赋值均应通过。
+    // 别名边界：名字叫 unsigned 但别名层不做无符号校验——负数/零/正数赋值均应通过。
     let src = "fn main() {\n\
                  let a: unsigned_int = 0i64;\n\
                  let b: unsigned_int = 2147483647i64;\n\
+                 let c: unsigned_int = -5i64;\n\
                  print(a);\n\
                  print(b);\n\
+                 print(c);\n\
                }\n";
     let out = ok(&run_source("uint-range", src), "unsigned_int 无符号校验边界");
-    assert_eq!(out.trim(), "0\n2147483647");
+    assert_eq!(out.trim(), "0\n2147483647\n-5");
 }

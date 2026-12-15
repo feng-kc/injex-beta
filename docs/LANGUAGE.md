@@ -6,8 +6,9 @@ Injex 是一门通用编程语言，源码扩展名为 `.ix`。语法风格介�
 
 - 注释：`//` 行注释，直到行尾。
 - 标识符：字母或下划线开头，后接字母、数字、下划线。
-- 关键字（v0.4）：`let` `fn` `return` `if` `else` `while` `use` `struct` `class` `impl` `true` `false`
+- 关键字：`let` `const` `fn` `return` `if` `else` `while` `import` `struct` `class` `permission` `impl` `throw` `try` `catch` `true` `false`（`use` 已废弃，一律用 `import "模块名";`）
 - 类型关键字：`i32` `u8` `i64` `Vec` `f64`（预留） `bool` `string`
+- std_types 别名关键字：`int`（→`i32`） `unsigned_int`（→`i64`，仅名字语义） `float` / `double`（→`f64`） `char`（→`u8`）。见第 2 节与 `LIB_DESIGN.md` 第 10 节。
 - 字面量：整数字面量（如 `42`）、u8 整数字面量（如 `0u8` ～ `255u8`）、i64 整数字面量（如 `0i64`）、字符串字面量（如 `"hello"`）、布尔字面量 `true` / `false`、Vec 字面量（如 `[1, 2, 3]`）。
 
 ## 2. 类型系统（v0.3）
@@ -38,6 +39,18 @@ let b2: u8 = i32_to_u8(100);
 ```
 let x: i32 = 42;
 ```
+
+顶层静态常量用 `const`，声明必须初始化，之后不可赋值（函数体内不支持 `const`，请用 `let`）：
+
+```
+const MAX: i32 = 100;
+const OFFSET: i64 = -5i64;   // 编译期常量，支持负数字面量
+fn main() { print(MAX); }
+```
+
+对 `const` 名字赋值会在静态检查与解释器两处被拒绝；若函数内有同名 `let`，则该名字在作用域内遮蔽全局常量、恢复可变。
+
+**std_types 别名**（名字层面映射到现有类型，零转换）：`int`=`i32`、`unsigned_int`=`i64`、`float`/`double`=`f64`、`char`=`u8`（定宽 8 位）。`unsigned_int` 仅表达"非负意图"，不做无符号范围校验，负数赋值不报错；`float`/`double` 因 `f64` 预留未实现，当前使用会触发"暂不支持 f64"诊断。详见 `LIB_DESIGN.md` 第 10 节。
 
 ## 3. 运算符
 

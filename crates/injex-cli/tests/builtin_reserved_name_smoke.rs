@@ -156,3 +156,49 @@ fn import_symbiosis_remains_ignored_after_shared_constant_change() {
         err
     );
 }
+
+#[test]
+fn std_is_builtin_import_ignored_and_reserved_for_build() {
+    // std 已在 BUILTIN_MODULES 登记：import "std" 语法接受、运行时忽略，不找 .ixlib；
+    // 构建期造同名库须被保留名校验拒绝（与装载侧共用集合）。
+    let home = temp_home("std-builtin");
+    let dir = temp_home("std-builtin-src");
+
+    // 1) import "std" 被忽略。
+    let main = dir.join("main.ix");
+    std::fs::write(&main, "import \"std\";\nfn main() { print(\"ok\"); }\n").unwrap();
+    let run = cli(&[std::ffi::OsStr::new("run"), main.as_os_str()], &home);
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success(),
+        "import std 应被忽略: stdout={}, stderr={}",
+        out,
+        err
+    );
+    assert_eq!(out.trim_end(), "ok", "stdout={}", out);
+    assert!(!err.contains("未找到"), "不应去磁盘找 std.ixlib: stderr={}", err);
+
+    // 2) build --lib 造 std 库被拒。
+    let libsrc = dir.join("std.ix");
+    std::fs::write(&libsrc, "fn foo() -> i32 { return 1; }\n").unwrap();
+    let libout = dir.join("std.ixlib");
+    let build = cli(
+        &[
+            std::ffi::OsStr::new("build"),
+            std::ffi::OsStr::new("--lib"),
+            libsrc.as_os_str(),
+            std::ffi::OsStr::new("-o"),
+            libout.as_os_str(),
+        ],
+        &home,
+    );
+    let berr = String::from_utf8_lossy(&build.stderr).into_owned();
+    assert!(
+        !build.status.success(),
+        "std 作为内置保留名应拒绝构建: stderr={}",
+        berr
+    );
+    assert!(berr.contains("保留名"), "错误须指明保留名: stderr={}", berr);
+    assert!(!libout.exists(), "不应生成 std.ixlib 死库");
+}

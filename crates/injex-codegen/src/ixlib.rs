@@ -599,6 +599,7 @@ mod tests {
             TokenKind::KwFloat,
             TokenKind::KwDouble,
             TokenKind::KwChar,
+            TokenKind::KwConst,
         ];
         for kind in samples {
             let code = kind.code();
@@ -611,8 +612,9 @@ mod tests {
         assert_eq!(TokenKind::Import.code(), 59); // 追加码值，不改变既有语义，不 bump ixlib 版本
         assert_eq!(TokenKind::KwInt.code(), 60);
         assert_eq!(TokenKind::KwChar.code(), 64);
+        assert_eq!(TokenKind::KwConst.code(), 65);
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(65).is_none());
+        assert!(TokenKind::from_code(66).is_none());
     }
 
     #[test]

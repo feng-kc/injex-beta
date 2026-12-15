@@ -331,6 +331,8 @@ pub struct VarDecl {
     pub ty: Type,
     /// 初始化表达式。
     pub init: Expr,
+    /// 是否为 `const` 静态常量（顶层；声明必须初始化且不可再赋值）。
+    pub is_const: bool,
     /// 位置。
     pub pos: Position,
 }
@@ -597,7 +599,7 @@ impl Parser {
             TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
-            TokenKind::Let => {
+            TokenKind::Let | TokenKind::KwConst => {
                 let decl = self.parse_var_decl()?;
                 self.expect(&TokenKind::Semicolon)?;
                 Ok(Item::Var(decl))
@@ -606,7 +608,7 @@ impl Parser {
             other => Err(ParseError {
                 pos,
                 message: format!(
-                    "顶层只支持 use / permission / struct / class / impl / let / fn，发现 {}",
+                    "顶层只支持 import / permission / struct / class / impl / let / const / fn，发现 {}",
                     other
                 ),
             }),
@@ -775,13 +777,15 @@ impl Parser {
 
     fn parse_var_decl(&mut self) -> Result<VarDecl, ParseError> {
         let pos = self.peek_pos();
-        self.bump(); // let
+        let is_const = self.check(&TokenKind::KwConst);
+        self.bump(); // let / const
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
+        // const 声明必须初始化；let 沿用既有规则（同样要求初值）。
         self.expect(&TokenKind::Assign)?;
         let init = self.parse_expr()?;
-        Ok(VarDecl { name, ty, init, pos })
+        Ok(VarDecl { name, ty, init, is_const, pos })
     }
 
     fn parse_type(&mut self) -> Result<Type, ParseError> {
@@ -896,6 +900,10 @@ impl Parser {
                 self.expect(&TokenKind::Semicolon)?;
                 Ok(Stmt::Let(decl))
             }
+            TokenKind::KwConst => Err(ParseError {
+                pos,
+                message: "const 仅支持顶层静态常量，函数内请用 let".to_owned(),
+            }),
             TokenKind::Return => {
                 self.bump();
                 let value = if self.check(&TokenKind::Semicolon) {
@@ -1742,9 +1750,9 @@ fn infer_type(
             | BinOp::And | BinOp::Or => Some(Type::Bool),
             _ => infer_type(lhs, env, methods, fields),
         },
-        ExprKind::Unary { op, .. } => match op {
+        ExprKind::Unary { op, operand } => match op {
             UnOp::Not => Some(Type::Bool),
-            UnOp::Neg => Some(Type::I32),
+            UnOp::Neg => infer_type(operand, env, methods, fields),
         },
     }
 }
