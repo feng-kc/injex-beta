@@ -801,6 +801,12 @@ impl Parser {
             TokenKind::KwF64 => Type::F64,
             TokenKind::KwBool => Type::Bool,
             TokenKind::KwString => Type::Str,
+            // std_types 别名（A 方案：直接落到现有 Type，IR 零改动）。
+            TokenKind::KwInt => Type::I32,
+            TokenKind::KwUnsignedInt => Type::I64,
+            TokenKind::KwFloat => Type::F64,
+            TokenKind::KwDouble => Type::F64,
+            TokenKind::KwChar => Type::U8,
             TokenKind::Ident(name) => Type::Named(name),
             other => {
                 return Err(ParseError {

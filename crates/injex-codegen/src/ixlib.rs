@@ -594,6 +594,11 @@ mod tests {
             TokenKind::Dot,
             TokenKind::Use,    // 僵尸槽位：编码对称仍须保持
             TokenKind::Import,
+            TokenKind::KwInt,
+            TokenKind::KwUnsignedInt,
+            TokenKind::KwFloat,
+            TokenKind::KwDouble,
+            TokenKind::KwChar,
         ];
         for kind in samples {
             let code = kind.code();
@@ -604,8 +609,10 @@ mod tests {
         assert_eq!(TokenKind::Use.code(), 13); // 僵尸槽位：保留编码兼容
         assert_eq!(TokenKind::Dot.code(), 58);
         assert_eq!(TokenKind::Import.code(), 59); // 追加码值，不改变既有语义，不 bump ixlib 版本
+        assert_eq!(TokenKind::KwInt.code(), 60);
+        assert_eq!(TokenKind::KwChar.code(), 64);
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(60).is_none());
+        assert!(TokenKind::from_code(65).is_none());
     }
 
     #[test]

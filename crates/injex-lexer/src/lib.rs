@@ -92,6 +92,18 @@ pub enum TokenKind {
     /// `string`
     KwString,
 
+    // --- std_types 别名关键字（A 方案：映射到现有类型，IR 零改动）---
+    /// `int`（别名 → i32）
+    KwInt,
+    /// `unsigned_int`（别名 → i64；仅名字语义，无运行时无符号行为）
+    KwUnsignedInt,
+    /// `float`（别名 → f64；与 double 同义）
+    KwFloat,
+    /// `double`（别名 → f64）
+    KwDouble,
+    /// `char`（别名 → u8；定宽 8 位）
+    KwChar,
+
     /// `+`
     Plus,
     /// `-`
@@ -186,6 +198,11 @@ impl fmt::Display for TokenKind {
             TokenKind::KwF64 => write!(f, "类型 `f64`"),
             TokenKind::KwBool => write!(f, "类型 `bool`"),
             TokenKind::KwString => write!(f, "类型 `string`"),
+            TokenKind::KwInt => write!(f, "类型 `int`（i32 别名）"),
+            TokenKind::KwUnsignedInt => write!(f, "类型 `unsigned_int`（i64 别名）"),
+            TokenKind::KwFloat => write!(f, "类型 `float`（f64 别名）"),
+            TokenKind::KwDouble => write!(f, "类型 `double`（f64 别名）"),
+            TokenKind::KwChar => write!(f, "类型 `char`（u8 别名）"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -286,6 +303,11 @@ impl TokenKind {
             TokenKind::ColonColon => 57,
             TokenKind::Dot => 58,
             TokenKind::Import => 59,
+            TokenKind::KwInt => 60,
+            TokenKind::KwUnsignedInt => 61,
+            TokenKind::KwFloat => 62,
+            TokenKind::KwDouble => 63,
+            TokenKind::KwChar => 64,
         }
     }
 
@@ -355,6 +377,11 @@ impl TokenKind {
             57 => TokenKind::ColonColon,
             58 => TokenKind::Dot,
             59 => TokenKind::Import,
+            60 => TokenKind::KwInt,
+            61 => TokenKind::KwUnsignedInt,
+            62 => TokenKind::KwFloat,
+            63 => TokenKind::KwDouble,
+            64 => TokenKind::KwChar,
             _ => return None,
         })
     }
@@ -696,6 +723,11 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "f64" => TokenKind::KwF64,
         "bool" => TokenKind::KwBool,
         "string" => TokenKind::KwString,
+        "int" => TokenKind::KwInt,
+        "unsigned_int" => TokenKind::KwUnsignedInt,
+        "float" => TokenKind::KwFloat,
+        "double" => TokenKind::KwDouble,
+        "char" => TokenKind::KwChar,
         _ => return None,
     })
 }
