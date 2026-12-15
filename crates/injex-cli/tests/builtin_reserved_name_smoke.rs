@@ -1,0 +1,120 @@
+//! 内置模块保留名加固（模块系统前置）：
+//! 1. `build --lib` 不得造出名为 `symbiosis` 的 .ixlib——该库永远不会被 `use` 装载，
+//!    构建期必须直接报错并指明“内置保留名”。
+//! 2. `use symbiosis;` 行为不变（语法接受、运行时忽略），共享常量改造不得破坏既有语义。
+//!
+//! 名单由 injex_ir::BUILTIN_MODULES 单一维护；保留名校验与装载侧豁免共用同一集合。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn temp_home(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("injex-builtin-rsv-{}-{}", tag, std::process::id()));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn cli(args: &[&std::ffi::OsStr], home: &PathBuf) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_injex"))
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .args(args)
+        .output()
+        .expect("运行 injex 二进制应成功")
+}
+
+#[test]
+fn build_lib_rejects_builtin_reserved_name() {
+    let home = temp_home("reject");
+    let dir = temp_home("reject-src");
+    // 库名取自 file_stem，故源文件必须叫 symbiosis.ix。
+    let src = dir.join("symbiosis.ix");
+    std::fs::write(&src, "fn foo() -> i32 { return 1; }\n").unwrap();
+    let out = dir.join("symbiosis.ixlib");
+
+    let result = cli(
+        &[
+            std::ffi::OsStr::new("build"),
+            std::ffi::OsStr::new("--lib"),
+            src.as_os_str(),
+            std::ffi::OsStr::new("-o"),
+            out.as_os_str(),
+        ],
+        &home,
+    );
+    let err = String::from_utf8_lossy(&result.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
+    assert!(
+        !result.status.success(),
+        "内置保留名应被拒绝: stdout={}, stderr={}",
+        stdout,
+        err
+    );
+    assert!(
+        err.contains("内置") && err.contains("保留名"),
+        "错误文案须指明“内置保留名”: stdout={}, stderr={}",
+        stdout,
+        err
+    );
+    assert!(
+        !out.exists(),
+        "被拒绝时不应生成 .ixlib 死库: {}",
+        out.display()
+    );
+}
+
+#[test]
+fn non_reserved_library_name_still_builds() {
+    // 反例：非保留名照常构建，确认校验没有误伤普通库。
+    let home = temp_home("allow");
+    let dir = temp_home("allow-src");
+    let src = dir.join("mylib.ix");
+    std::fs::write(&src, "fn foo() -> i32 { return 1; }\n").unwrap();
+    let out = dir.join("mylib.ixlib");
+
+    let result = cli(
+        &[
+            std::ffi::OsStr::new("build"),
+            std::ffi::OsStr::new("--lib"),
+            src.as_os_str(),
+            std::ffi::OsStr::new("-o"),
+            out.as_os_str(),
+        ],
+        &home,
+    );
+    assert!(
+        result.status.success(),
+        "普通库名应可构建: stderr={}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(out.is_file(), "未生成 {}", out.display());
+}
+
+#[test]
+fn use_symbiosis_remains_ignored_after_shared_constant_change() {
+    // 共享常量改造后，`use symbiosis;` 仍须“语法接受、运行时忽略”，不找 .ixlib。
+    let home = temp_home("use");
+    let dir = temp_home("use-src");
+    let src = dir.join("main.ix");
+    std::fs::write(
+        &src,
+        "use symbiosis;\nfn main() { print(\"ok\"); }\n",
+    )
+    .unwrap();
+
+    let result = cli(&[std::ffi::OsStr::new("run"), src.as_os_str()], &home);
+    let out = String::from_utf8_lossy(&result.stdout).into_owned();
+    let err = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert!(
+        result.status.success(),
+        "use symbiosis 应被忽略: stdout={}, stderr={}",
+        out,
+        err
+    );
+    assert_eq!(out.trim_end(), "ok", "stdout={}", out);
+    assert!(
+        !err.contains("未找到"),
+        "不应去磁盘找 symbiosis.ixlib: stderr={}",
+        err
+    );
+}

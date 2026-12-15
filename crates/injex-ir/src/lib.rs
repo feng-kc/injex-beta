@@ -1625,6 +1625,19 @@ impl<'a> FnLowerer<'a> {
     }
 }
 
+/// 内置模块名集合（共享单一真相来源）。
+///
+/// 内置模块的 API 由编译器 / 运行时直接提供，不对应磁盘上的 `.ixlib`：
+/// `symbiosis` 的宿主 API 由 [`symbiosis_signature`] 与 `injex_std` 提供；
+/// 将来新增内置模块（如 `std`）时，**只在此集合登记**，不要在装载侧或构建侧新增分支。
+/// 装载侧（`is_builtin_module`）与库构建侧（保留名校验）共用此集合，防止硬编码漂移。
+pub const BUILTIN_MODULES: &[&str] = &["symbiosis"];
+
+/// 名字是否为内置模块保留名。
+pub fn is_builtin_module(name: &str) -> bool {
+    BUILTIN_MODULES.contains(&name)
+}
+
 /// symbiosis 宿主 API 的签名表（与 injex-std 的 API_PERMISSIONS 对应）。
 ///
 /// 返回 `(参数类型列表, 返回类型)`。v0.1 用 i32/string 标量承载宿主数据：
@@ -1747,5 +1760,15 @@ mod tests {
         let err = lower_program(&program).unwrap_err();
         assert!(err.message.contains("无法推断"), "{}", err.message);
         assert!(err.message.contains("宏展开"), "{}", err.message);
+    }
+
+    #[test]
+    fn builtin_modules_is_single_source_of_truth() {
+        // 装载侧（is_builtin_module）与构建侧保留名校验共用此集合。
+        assert!(BUILTIN_MODULES.contains(&"symbiosis"));
+        assert!(is_builtin_module("symbiosis"));
+        assert!(!is_builtin_module("mylib"));
+        assert!(!is_builtin_module(""));
+        assert!(!is_builtin_module("SYMBIOSIS")); // 大小写敏感
     }
 }

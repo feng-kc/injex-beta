@@ -434,8 +434,11 @@ fn check_library_symbols(
 /// 签名在 `injex_ir::symbiosis_signature`、权限在 `injex_std`），从 v0.1 起 `use symbiosis;`
 /// 的语义就是“语法接受、运行时忽略”。节 3 把 `use` 改为真实库装载后必须豁免内置模块，
 /// 否则会把 `use symbiosis;` 误当外部库去磁盘找 `symbiosis.ixlib` 并报错。
+///
+/// 名单由 `injex_ir::BUILTIN_MODULES` 单一维护，本函数与库构建侧保留名校验共用，
+/// 新增内置模块只在 `injex-ir` 的集合登记，不在此处新增分支。
 fn is_builtin_module(name: &str) -> bool {
-    matches!(name, "symbiosis")
+    ir::is_builtin_module(name)
 }
 
 /// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
@@ -752,6 +755,14 @@ fn build_library_bytes(file: &Path) -> Result<(String, Vec<u8>, Vec<u8>), AppErr
     {
         return Err(AppError::Plain(format!(
             "库名（源文件名）'{}' 非法：须为 ASCII 字母数字或下划线",
+            name
+        )));
+    }
+    // 内置模块为保留名：造出的 .ixlib 永远不会被 `use` 装载（装载侧无条件豁免），
+    // 在构建期直接拒绝，杜绝“造出死库”。名单与装载侧共用 injex_ir::BUILTIN_MODULES。
+    if is_builtin_module(&name) {
+        return Err(AppError::Plain(format!(
+            "库名 '{}' 是内置模块保留名，不能构建为 .ixlib（该模块的 API 由编译器/运行时直接提供）",
             name
         )));
     }
