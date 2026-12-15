@@ -4,7 +4,7 @@
 // 权限：需要 process_read；host::list() 在 Linux 读取 /proc，其它平台返回空列表。
 // 注意：本示例仅用于合法的调试、自动化测试与系统学习场景。
 
-use symbiosis;
+import "symbiosis";
 
 fn main() {
     let procs: string = host::list();

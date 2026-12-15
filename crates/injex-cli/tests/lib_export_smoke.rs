@@ -114,7 +114,7 @@ fn lib_ir_error_carries_call_site_and_library_rule_location() {
     build_library_via_cli(&lib_dir);
     let consumer = write_consumer(
         "double_loc",
-        "use mylib;\nfn main() {\n    mylib::empty_vec!();\n}\n",
+        "import \"mylib\";\nfn main() {\n    mylib::empty_vec!();\n}\n",
     );
     let pkg = lib_dir.join("out.injx");
     let out = run_cli(&[
@@ -143,7 +143,7 @@ fn lib_local_wins_shadow_log_goes_to_stderr_only() {
     build_library_via_cli(&lib_dir);
     let consumer = write_consumer(
         "shadow",
-        "use mylib;\nfn helper() -> i32 { return 7; }\nfn main() { print(helper()); }\n",
+        "import \"mylib\";\nfn helper() -> i32 { return 7; }\nfn main() { print(helper()); }\n",
     );
     let out = run_cli(&[
         "run",
@@ -169,7 +169,7 @@ fn lib_rejects_undefined_qualified_symbol() {
     build_library_via_cli(&lib_dir);
     let consumer = write_consumer(
         "undef",
-        "use mylib;\nfn main() { mylib::nope(); }\n",
+        "import \"mylib\";\nfn main() { mylib::nope(); }\n",
     );
     let out = run_cli(&[
         "run",
@@ -193,7 +193,7 @@ fn lib_rejects_call_to_library_function_body() {
     build_library_via_cli(&lib_dir);
     let consumer = write_consumer(
         "nocode",
-        "use mylib;\nfn main() { print(mylib::helper()); }\n",
+        "import \"mylib\";\nfn main() { print(mylib::helper()); }\n",
     );
     let out = run_cli(&[
         "run",

@@ -54,8 +54,10 @@ pub enum TokenKind {
     Else,
     /// `while`
     While,
-    /// `use`
+    /// `use`（僵尸槽位：语法已禁用，仅为历史 token 编码兼容保留）
     Use,
+    /// `import`（模块导入语句，后于 use 引入；码值 59）
+    Import,
     /// `struct`
     Struct,
     /// `class`（与 `struct` 等价）
@@ -167,6 +169,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Else => write!(f, "`else`"),
             TokenKind::While => write!(f, "`while`"),
             TokenKind::Use => write!(f, "`use`"),
+            TokenKind::Import => write!(f, "`import`"),
             TokenKind::Struct => write!(f, "`struct`"),
             TokenKind::Class => write!(f, "`class`"),
             TokenKind::Permission => write!(f, "`permission`"),
@@ -282,6 +285,7 @@ impl TokenKind {
             TokenKind::Colon => 56,
             TokenKind::ColonColon => 57,
             TokenKind::Dot => 58,
+            TokenKind::Import => 59,
         }
     }
 
@@ -350,6 +354,7 @@ impl TokenKind {
             56 => TokenKind::Colon,
             57 => TokenKind::ColonColon,
             58 => TokenKind::Dot,
+            59 => TokenKind::Import,
             _ => return None,
         })
     }
@@ -674,6 +679,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "else" => TokenKind::Else,
         "while" => TokenKind::While,
         "use" => TokenKind::Use,
+        "import" => TokenKind::Import,
         "struct" => TokenKind::Struct,
         "class" => TokenKind::Class,
         "permission" => TokenKind::Permission,

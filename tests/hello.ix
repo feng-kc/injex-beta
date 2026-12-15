@@ -3,7 +3,7 @@
 //   big
 //   45
 
-use symbiosis;
+import "symbiosis";
 
 let x: i32 = 42;
 

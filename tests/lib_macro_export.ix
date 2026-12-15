@@ -14,7 +14,7 @@
 // 库侧 mylib 由 .ixlib 导出：`macro_rules! empty_vec { () => { [] } }`
 
 // 消费者侧：
-use mylib;
+import "mylib";
 
 fn main() {
     // 限定名调用库导出的宏；展开产物为空 Vec，元素类型由声明的期望类型推断。

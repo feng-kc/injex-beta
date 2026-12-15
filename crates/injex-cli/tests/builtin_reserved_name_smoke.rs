@@ -136,7 +136,7 @@ fn use_symbiosis_remains_ignored_after_shared_constant_change() {
     let src = dir.join("main.ix");
     std::fs::write(
         &src,
-        "use symbiosis;\nfn main() { print(\"ok\"); }\n",
+        "import \"symbiosis\";\nfn main() { print(\"ok\"); }\n",
     )
     .unwrap();
 

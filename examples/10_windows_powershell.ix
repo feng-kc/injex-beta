@@ -15,7 +15,7 @@
 //   injex build examples/10_windows_powershell.ix -m pkg --allow inject --target-os windows -o power.injx
 //   injex-runtime power.injx        # 在 Linux 上会因 OS 限制被拒绝运行
 
-use symbiosis;
+import "symbiosis";
 
 fn main() {
     // 步骤 1：启动目标进程，取得句柄（真实创建进程）

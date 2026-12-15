@@ -3,7 +3,7 @@
 // 权限：需要 process_read；mem::read(handle, 0, len) 读取目标 /proc/<pid>/stat。
 // 注意：本示例仅用于合法的调试、自动化测试与系统学习场景，禁止用于未授权访问。
 
-use symbiosis;
+import "symbiosis";
 
 fn main() {
     let procs: string = host::list();

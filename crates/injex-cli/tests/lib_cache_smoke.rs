@@ -81,7 +81,7 @@ impl Fixture {
         let file = self.work.join("consumer.ix");
         fs::write(
             &file,
-            "use mylib;\nfn main() { print(mylib::pick!()); }\n",
+            "import \"mylib\";\nfn main() { print(mylib::pick!()); }\n",
         )
         .unwrap();
         file

@@ -592,6 +592,8 @@ mod tests {
             TokenKind::Dollar,
             TokenKind::FatArrow,
             TokenKind::Dot,
+            TokenKind::Use,    // 僵尸槽位：编码对称仍须保持
+            TokenKind::Import,
         ];
         for kind in samples {
             let code = kind.code();
@@ -599,9 +601,11 @@ mod tests {
             assert_eq!(back.code(), code, "编码 {} 往返不一致", code);
         }
         assert_eq!(TokenKind::Eof.code(), 1);
+        assert_eq!(TokenKind::Use.code(), 13); // 僵尸槽位：保留编码兼容
         assert_eq!(TokenKind::Dot.code(), 58);
+        assert_eq!(TokenKind::Import.code(), 59); // 追加码值，不改变既有语义，不 bump ixlib 版本
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(59).is_none());
+        assert!(TokenKind::from_code(60).is_none());
     }
 
     #[test]

@@ -409,6 +409,15 @@ pub struct UseDecl {
     pub pos: Position,
 }
 
+/// `import "模块名";` 声明（模块系统第一版，替代 `use`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportDecl {
+    /// 模块名（字符串字面量，为将来路径/版本化模块留出口）。
+    pub module: String,
+    /// 位置。
+    pub pos: Position,
+}
+
 /// 库自定义权限类定义：`permission Name { }`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionDef {
@@ -423,6 +432,8 @@ pub struct PermissionDef {
 pub enum Item {
     /// `use` 声明。
     Use(UseDecl),
+    /// `import` 声明。
+    Import(ImportDecl),
     /// 库自定义权限类定义。
     Permission(PermissionDef),
     /// 结构体定义。
@@ -589,6 +600,7 @@ impl Parser {
         }
         match self.peek() {
             TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
+            TokenKind::Import => Ok(Item::Import(self.parse_import()?)),
             TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
@@ -746,6 +758,34 @@ impl Parser {
         let (module, _) = self.expect_ident()?;
         self.expect(&TokenKind::Semicolon)?;
         Ok(UseDecl { module, pos })
+    }
+
+    /// `import "模块名";`：模块名是字符串字面量，为将来路径/版本化留出口。
+    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+        let pos = self.peek_pos();
+        self.bump();
+        let module_pos = self.peek_pos();
+        let module = match self.peek() {
+            TokenKind::Str(s) => s.clone(),
+            other => {
+                return Err(ParseError {
+                    pos: module_pos,
+                    message: format!(
+                        "import 的模块名必须是字符串字面量（如 import \"std\";），发现 {}",
+                        other
+                    ),
+                })
+            }
+        };
+        self.bump();
+        self.expect(&TokenKind::Semicolon)?;
+        if module.is_empty() {
+            return Err(ParseError {
+                pos,
+                message: "import 的模块名不能为空字符串".to_owned(),
+            });
+        }
+        Ok(ImportDecl { module, pos })
     }
 
     fn parse_var_decl(&mut self) -> Result<VarDecl, ParseError> {
@@ -1584,10 +1624,11 @@ struct MethodInfo {
     pos: Position,
 }
 
-/// 从 token 流扫描顶层 `use <ident>;` 声明的模块名（库系统节 3）。
+/// 从 token 流扫描顶层模块声明的模块名：兼容 `use <ident>;`（过渡期）与
+/// `import "<name>";`（模块系统第一版）。
 ///
 /// 与 [`Parser::parse_program`] 分离：库装载必须在 parse（含宏展开）之前完成，
-/// 否则库宏还未注册就会被当成未定义宏。只识别顶层（`{}` 深度为 0）的 use，
+/// 否则库宏还未注册就会被当成未定义宏。只识别顶层（`{}` 深度为 0）的声明，
 /// 顺序保持源码出现顺序，重复模块名去重。
 pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
@@ -1599,6 +1640,13 @@ pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
             TokenKind::RBrace => depth = depth.saturating_sub(1),
             TokenKind::Use if depth == 0 => {
                 if let Some(TokenKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
+                    if !out.contains(name) {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            TokenKind::Import if depth == 0 => {
+                if let Some(TokenKind::Str(name)) = tokens.get(i + 1).map(|t| &t.kind) {
                     if !out.contains(name) {
                         out.push(name.clone());
                     }
@@ -2251,6 +2299,44 @@ fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
 mod tests {
     use super::*;
     use injex_lexer::Lexer;
+
+    #[test]
+    fn import_statement_parses_string_module() {
+        let src = "import \"std\"; fn main() {}";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let import = program
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Import(d) => Some(d),
+                _ => None,
+            })
+            .expect("应解析出 import 声明");
+        assert_eq!(import.module, "std");
+    }
+
+    #[test]
+    fn import_rejects_non_string_module() {
+        // 拍板：import 用字符串形态；裸标识符（import std;）须在解析期报错。
+        let src = "import std;";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(
+            err.message.contains("字符串"),
+            "错误信息应提示字符串形态: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn scan_uses_both_use_and_import_top_level() {
+        // 双语法并存阶段：use 与 import 都能被扫描到，供装载循环消费。
+        let src = "import \"a\"; fn f() { import \"skip\"; } use b; import \"a\";";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let mods = scan_use_modules(&tokens);
+        assert_eq!(mods, vec!["a".to_owned(), "b".to_owned()]);
+    }
 
     #[test]
     fn parses_variable_and_function() {
