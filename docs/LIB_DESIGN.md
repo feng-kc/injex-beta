@@ -306,3 +306,57 @@ c（仅导出无捕获模板宏）是 a 的低成本缩水版。用户已确认�
 - `crates/injex-cli/tests/custom_types_smoke.rs`：9 个白名单运算符正例（三后端）、
   9 条“请写 …”错误文案、白名单外不映射、嵌套 struct 槽位顺序与字段写回。
 - `size_of` 三路一致性、`struct`/`class` 既有回归全部通过。
+
+## 9. `.ixlib` 完善前置核对报告（只核对，不实施）
+
+> 本节是下一阶段“模块系统与标准库”的设计输入，依据当前代码逐项核对，不含任何实现改动。
+> 前置加固（内置模块保留名 + 共享常量 + 符号校验豁免）已随 commit `53820f7` / `53ceb05` 落地，
+> 两集合定义见 `injex-ir/src/lib.rs` 的 `BUILTIN_MODULES` / `BUILTIN_API_NAMESPACES`。
+
+### 9.1 `.ixlib` 格式现状盘点
+
+| 项 | 现状 | 证据 |
+| --- | --- | --- |
+| 物理容器 | ZIP：`manifest.toml` + `macros.bin` + `sources.toml` | `ixlib.rs:1-8` |
+| 格式版本 | `IXLIB_FORMAT_VERSION = "0.1"`，独立于 `.injx` 的 `FORMAT_VERSION` | `ixlib.rs:26` |
+| 符号表结构 | `[exports]` 下 `modules = []`（当前恒空）/ `macros = [...]` / `symbols = [...]`（限定名 `库名::符号`）/ `permissions = [...]` | `ixlib.rs:151-159`、`LibraryPackage.exports` `ixlib.rs:122` |
+| 宏表 | `macros.bin` 原始 token 流，`MACRO_CODEC_VERSION = 1`、magic `IXMACRO1`；hash = FNV-1a 64 覆盖 macros.bin + exports | `ixlib.rs:28-30,347` |
+| symbiosis 痕迹 | **无**：`ixlib.rs` / `library.rs` / `cache.rs` 均无 `symbiosis` / `BUILTIN` 字样 | grep 全空 |
+| 结论 | 当前 `.ixlib` 不携带模块/内置模块语义。import 节若让 `modules` 非空或引入模块级解析，**须 bump `IXLIB_FORMAT_VERSION`（0.1→0.2）** 并在 `read_library` 加版本兼容分支；否则旧读者会静默忽略新字段。 | — |
+
+### 9.2 `use` → `import` 迁移面预估
+
+| 文件 | 触及点 | 改动性质 |
+| --- | --- | --- |
+| `injex-lexer/src/lib.rs` | `TokenKind::Use` 编码固定为 `13`（`lib.rs:239`），`from_code(13)` 对称（`lib.rs:307`） | 新增 `Import` 须分配新码值（如 59 之后扩展上界），**不得改 13**；`Display`/关键字映射（`lib.rs:169,676`）同步 |
+| `injex-codegen/src/ixlib.rs` | `token_kind_codes_are_stable_and_roundtrip` 钉住 `Eof=1` / `Dot=58` / `from_code(0)=None` / `from_code(59)=None`（`ixlib.rs:582-604`） | 扩码值须同步改上界断言；`macros.bin` 里已往 token 流的码值解释不变，故历史 `.ixlib` 仍可读 |
+| `injex-parser/src/lib.rs` | `UseDecl`（`lib.rs:405`）、`Item::Use`（`425`）、`parse_use`（`743`）、`scan_use_modules`（`1592`） | import 语法可复用 `UseDecl` 结构或新增 `ImportDecl`；`scan_use_modules` 是最靠近装载的扫描面，须决定扫 use / import / 两者 |
+| `injex-cli/src/main.rs` | 装载循环 `for name in scan_use_modules(...)`（`main.rs:460`） | 迁移时此处是单一分支点，须统一处理 use（过渡期保留）与 import |
+| 测试 | `builtin_use_smoke.rs`、`builtin_reserved_name_smoke.rs`、`lib_export_smoke.rs`、`lib_cache_smoke.rs` 均以 `use X;` 写夹具 | import 落地后须决定：夹具迁 import / 保留 use 兼容测试；`use symbiosis;` 废弃路径由 import 节定，前置加固不删除它 |
+
+### 9.3 内置模块集合与 `.ixlib` 装载的交互点
+
+当前内置判定已收敛为 `injex-ir` 两集合（前置加固引入）：
+- `BUILTIN_MODULES`（`symbiosis`）：装载循环 `main.rs:465` `continue` 豁免，构建侧保留名拒绝。
+- `BUILTIN_API_NAMESPACES`（`host`/`inject`/`net`/`mem`）：符号校验 `main.rs:398` 豁免，构建侧保留名拒绝。
+
+import 节落地时，需统一/审视的分支点：
+
+1. **装载循环单一入口**（`main.rs:460-480`）：目前内置模块在最前面 `continue`，用户库走 `load_library`。import 若引入“内置模块也进 registry 共享装载管道”，须在此决定是否仍豁免、还是让内置模块以特殊 package 进表。
+2. **符号校验**（`main.rs:398`）：现靠 `is_builtin_api_namespace` 豁免前缀。若内置模块进 `lib_names`，这条豁免是必须保留的第二层保险（已有单测 `real_library_symbols_are_still_checked` 防误伤）。
+3. **保留名校验**（`main.rs:763,771`）：构建侧已堵住内置名 / API 前缀，import 节新增内置模块时只需往两集合登记，不新增分支。
+4. **parser 路径调用归一化**（`injex-parser/src/lib.rs:1136,2075`）：`host::list` 等拼成字符串名交给 `symbiosis_signature`。import 若改变路径解析，须确认内置 API 名不被改写。
+
+### 9.4 缓存路径与内置模块
+
+- `cache.rs` 全文无 `symbiosis` / `BUILTIN` 引用；`valid_name()`（`cache.rs:72`）只校验标识符字符，不区分内置名。
+- `maybe_rebuild_stale_cache`（`main.rs:861`）只在装载循环中被调用，而内置模块在 `main.rs:465` 已被 `continue` 跳过 → 内置名**永不触达**缓存重建路径。
+- `build_library_bytes` 的保留名拒绝（`main.rs:763,771`）同时堵住“用内置名构建后写入缓存”的源头。
+- 结论：缓存层对内置模块无残留引用，import 节无需改缓存路径；若届时让内置模块可缓存，属新设计决策，须单独评估。
+
+### 9.5 交给模块系统设计节的待决项
+
+1. `.ixlib` `IXLIB_FORMAT_VERSION` 是否随 import 节 bump（建议：只要 `modules` 语义变化就 bump 到 0.2）。
+2. `use` 的废弃路径：过渡期保留（当前已定），import 节决定何时弃用、是否给迁移诊断。
+3. 内置模块是否进 `LibraryRegistry`：当前豁免不进表；若要统一管道，须定义内置 package 的 `source_files` / `macro_model`（建议 `None`）/ 符号来源。
+4. `TokenKind::Import` 码值分配与历史 `.ixlib` 宏 token 流兼容验证。
