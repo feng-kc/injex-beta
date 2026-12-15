@@ -360,3 +360,6 @@ import 节落地时，需统一/审视的分支点：
 2. `use` 的废弃路径：过渡期保留（当前已定），import 节决定何时弃用、是否给迁移诊断。
 3. 内置模块是否进 `LibraryRegistry`：当前豁免不进表；若要统一管道，须定义内置 package 的 `source_files` / `macro_model`（建议 `None`）/ 符号来源。
 4. `TokenKind::Import` 码值分配与历史 `.ixlib` 宏 token 流兼容验证。
+
+> 本节核对报告已作为输入并入 `docs/MODULE_SYSTEM_DESIGN.md`（模块系统设计，待拍板）。
+> 该文档据此固化四个拍板点：import 语法形态、命名空间规则、use→import 迁移路径、`.ixlib` 版本策略。
