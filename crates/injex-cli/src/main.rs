@@ -433,10 +433,10 @@ fn check_library_symbols(
 
 /// 内置模块：其 API 由编译器/运行时直接提供，不对应磁盘上的 `.ixlib`。
 ///
-/// `symbiosis` 是 Injex 标准库的一等内置模块（`host::` / `inject::` / `net::` 宿主 API，
-/// 签名在 `injex_ir::symbiosis_signature`、权限在 `injex_std`），从 v0.1 起 `use symbiosis;`
-/// 的语义就是“语法接受、运行时忽略”。节 3 把 `use` 改为真实库装载后必须豁免内置模块，
-/// 否则会把 `use symbiosis;` 误当外部库去磁盘找 `symbiosis.ixlib` 并报错。
+/// `symbiosis` 是 Injex 标准库的一等内置模块（`host::` / `inject::` / `net::` / `mem::` 宿主 API，
+/// 签名在 `injex_ir::symbiosis_signature`、权限在 `injex_std`），从 v0.1 起其语义就是
+/// “语法接受、运行时忽略”。节 3 把模块声明改为真实库装载后必须豁免内置模块，
+/// 否则会把 `import "symbiosis";` 误当外部库去磁盘找 `symbiosis.ixlib` 并报错。
 ///
 /// 名单由 `injex_ir::BUILTIN_MODULES` 单一维护，本函数与库构建侧保留名校验共用，
 /// 新增内置模块只在 `injex-ir` 的集合登记，不在此处新增分支。

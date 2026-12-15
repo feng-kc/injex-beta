@@ -1,7 +1,8 @@
-//! 内置模块 `use` 回归：节 3 把 `use` 改为真实 `.ixlib` 装载后，必须继续豁免内置模块
-//! `symbiosis`（其宿主 API 由 IR/运行时直接提供，没有 `symbiosis.ixlib`）。
+//! 内置模块 import 回归：模块系统第一版把 `use` 换成 `import "<名>"` 后，必须继续豁免
+//! 内置模块 `symbiosis`（其宿主 API 由 IR/运行时直接提供，没有 `symbiosis.ixlib`）。
+//! 同时锁定 `use` 已废弃（当轮即报错、零过渡）。
 //!
-//! `tests/hello.ix` 含 `use symbiosis;`，正是 CI 的 native-backends / wasm-backend /
+//! `tests/hello.ix` 含 `import "symbiosis";`，正是 CI 的 native-backends / wasm-backend /
 //! macos job 第一步就跑的夹具；本测试用真实 CLI 锁住它不再报“库 symbiosis 未找到”。
 
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn use_symbiosis_is_ignored_and_hello_runs() {
+fn import_symbiosis_is_ignored_and_hello_runs() {
     let fixture = repo_root().join("tests").join("hello.ix");
     assert!(fixture.exists(), "缺少夹具 {}", fixture.display());
 
@@ -48,5 +49,35 @@ fn use_symbiosis_is_ignored_and_hello_runs() {
         "injex check 失败: out={}, err={}",
         String::from_utf8_lossy(&check.stdout),
         cerr
+    );
+}
+
+#[test]
+fn use_statement_is_rejected_end_to_end() {
+    // 拍板：use 当轮即报错、零过渡；真实 CLI 须拒绝并给出 import 迁移提示。
+    let dir = std::env::temp_dir().join(format!("injex-use-rejected-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("legacy.ix");
+    std::fs::write(&src, "use symbiosis;\nfn main() { print(\"x\"); }\n").unwrap();
+
+    let run = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .arg("run")
+        .arg(&src)
+        .output()
+        .expect("运行 injex 二进制应成功");
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert!(
+        !run.status.success(),
+        "use 应被拒绝: stdout={}, stderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stderr.contains("use 已废弃") && stderr.contains("import"),
+        "错误须提示 use 废弃并指向 import: stdout={}, stderr={}",
+        stdout,
+        stderr
     );
 }

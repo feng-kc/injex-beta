@@ -1,7 +1,7 @@
 //! 内置模块保留名加固（模块系统前置）：
 //! 1. `build --lib` 不得造出名为 `symbiosis` 的 .ixlib——该库永远不会被 `use` 装载，
 //!    构建期必须直接报错并指明“内置保留名”。
-//! 2. `use symbiosis;` 行为不变（语法接受、运行时忽略），共享常量改造不得破坏既有语义。
+//! 2. `import "symbiosis";` 行为不变（语法接受、运行时忽略），共享常量改造不得破坏既有语义。
 //!
 //! 名单由 injex_ir::BUILTIN_MODULES 单一维护；保留名校验与装载侧豁免共用同一集合。
 
@@ -129,10 +129,10 @@ fn non_reserved_library_name_still_builds() {
 }
 
 #[test]
-fn use_symbiosis_remains_ignored_after_shared_constant_change() {
-    // 共享常量改造后，`use symbiosis;` 仍须“语法接受、运行时忽略”，不找 .ixlib。
-    let home = temp_home("use");
-    let dir = temp_home("use-src");
+fn import_symbiosis_remains_ignored_after_shared_constant_change() {
+    // 共享常量改造后，`import "symbiosis";` 仍须“语法接受、运行时忽略”，不找 .ixlib。
+    let home = temp_home("import");
+    let dir = temp_home("import-src");
     let src = dir.join("main.ix");
     std::fs::write(
         &src,
@@ -145,7 +145,7 @@ fn use_symbiosis_remains_ignored_after_shared_constant_change() {
     let err = String::from_utf8_lossy(&result.stderr).into_owned();
     assert!(
         result.status.success(),
-        "use symbiosis 应被忽略: stdout={}, stderr={}",
+        "import symbiosis 应被忽略: stdout={}, stderr={}",
         out,
         err
     );

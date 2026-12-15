@@ -400,16 +400,7 @@ pub struct ImplBlock {
     pub pos: Position,
 }
 
-/// `use` 声明。
-#[derive(Debug, Clone, PartialEq)]
-pub struct UseDecl {
-    /// 模块名。
-    pub module: String,
-    /// 位置。
-    pub pos: Position,
-}
-
-/// `import "模块名";` 声明（模块系统第一版，替代 `use`）。
+/// `import "模块名";` 声明（模块系统第一版，替代已废弃的 `use`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportDecl {
     /// 模块名（字符串字面量，为将来路径/版本化模块留出口）。
@@ -430,8 +421,6 @@ pub struct PermissionDef {
 /// 顶层项。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// `use` 声明。
-    Use(UseDecl),
     /// `import` 声明。
     Import(ImportDecl),
     /// 库自定义权限类定义。
@@ -599,7 +588,11 @@ impl Parser {
             return Ok(Item::Macro(self.parse_macro_def()?));
         }
         match self.peek() {
-            TokenKind::Use => Ok(Item::Use(self.parse_use()?)),
+            // `use` 已废弃（模块系统第一版，零过渡）：直接报确定性错误并提示 import 形态。
+            TokenKind::Use => Err(ParseError {
+                pos: self.peek_pos(),
+                message: "use 已废弃，请改用 import \"模块名\";（如 import \"std\";）".to_owned(),
+            }),
             TokenKind::Import => Ok(Item::Import(self.parse_import()?)),
             TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
@@ -750,14 +743,6 @@ impl Parser {
         self.expect(&TokenKind::RBrace)?;
         self.eat(&TokenKind::Semicolon);
         Ok(ImplBlock { type_name, methods, pos })
-    }
-
-    fn parse_use(&mut self) -> Result<UseDecl, ParseError> {
-        let pos = self.peek_pos();
-        self.bump();
-        let (module, _) = self.expect_ident()?;
-        self.expect(&TokenKind::Semicolon)?;
-        Ok(UseDecl { module, pos })
     }
 
     /// `import "模块名";`：模块名是字符串字面量，为将来路径/版本化留出口。
@@ -1624,12 +1609,11 @@ struct MethodInfo {
     pos: Position,
 }
 
-/// 从 token 流扫描顶层模块声明的模块名：兼容 `use <ident>;`（过渡期）与
-/// `import "<name>";`（模块系统第一版）。
+/// 从 token 流扫描顶层 `import "<name>";` 声明的模块名（模块系统第一版）。
 ///
 /// 与 [`Parser::parse_program`] 分离：库装载必须在 parse（含宏展开）之前完成，
 /// 否则库宏还未注册就会被当成未定义宏。只识别顶层（`{}` 深度为 0）的声明，
-/// 顺序保持源码出现顺序，重复模块名去重。
+/// 顺序保持源码出现顺序，重复模块名去重。`use` 已废弃，不在扫描范围（由 parser 报错）。
 pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -1638,13 +1622,6 @@ pub fn scan_use_modules(tokens: &[Token]) -> Vec<String> {
         match &tokens[i].kind {
             TokenKind::LBrace => depth += 1,
             TokenKind::RBrace => depth = depth.saturating_sub(1),
-            TokenKind::Use if depth == 0 => {
-                if let Some(TokenKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
-                    if !out.contains(name) {
-                        out.push(name.clone());
-                    }
-                }
-            }
             TokenKind::Import if depth == 0 => {
                 if let Some(TokenKind::Str(name)) = tokens.get(i + 1).map(|t| &t.kind) {
                     if !out.contains(name) {
@@ -2330,12 +2307,25 @@ mod tests {
     }
 
     #[test]
-    fn scan_uses_both_use_and_import_top_level() {
-        // 双语法并存阶段：use 与 import 都能被扫描到，供装载循环消费。
-        let src = "import \"a\"; fn f() { import \"skip\"; } use b; import \"a\";";
+    fn scan_imports_top_level_only() {
+        // use 已废弃：扫描只识别顶层 import，函数体内的 import 不参与库装载。
+        let src = "import \"a\"; fn f() { import \"skip\"; } import \"a\";";
         let tokens = Lexer::new(src).tokenize().unwrap();
         let mods = scan_use_modules(&tokens);
-        assert_eq!(mods, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(mods, vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn use_statement_is_rejected_with_import_hint() {
+        // 拍板：use 当轮即报错、零过渡；诊断须指向 import 字符串形态。
+        let src = "use symbiosis; fn main() {}";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(
+            err.message.contains("use 已废弃") && err.message.contains("import"),
+            "错误信息应提示 use 废弃并指向 import: {}",
+            err.message
+        );
     }
 
     #[test]
