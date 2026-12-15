@@ -1638,6 +1638,21 @@ pub fn is_builtin_module(name: &str) -> bool {
     BUILTIN_MODULES.contains(&name)
 }
 
+/// symbiosis 宿主 API 的命名空间前缀（`host::` / `inject::` / `net::` / `mem::` 的首段）。
+///
+/// 这些前缀是语言级保留命名空间，不是模块，故与 [`BUILTIN_MODULES`] 分开登记：
+/// - 构建期：不能作为库名造出冲突的 `.ixlib`（与内置模块同为保留名）；
+/// - 符号校验期：`host::list()` 等路径调用固定解析为内置 API，绝不能被当作
+///   “库未导出符号”误报——即使 `lib_names` 因手工放置的冲突 `.ixlib` 含同名前缀。
+///
+/// 将来 import 语句落地、内置模块共享装载管道时，此集合是符号校验豁免的单一来源。
+pub const BUILTIN_API_NAMESPACES: &[&str] = &["host", "inject", "net", "mem"];
+
+/// 名字是否为内置 API 命名空间前缀。
+pub fn is_builtin_api_namespace(name: &str) -> bool {
+    BUILTIN_API_NAMESPACES.contains(&name)
+}
+
 /// symbiosis 宿主 API 的签名表（与 injex-std 的 API_PERMISSIONS 对应）。
 ///
 /// 返回 `(参数类型列表, 返回类型)`。v0.1 用 i32/string 标量承载宿主数据：
@@ -1770,5 +1785,15 @@ mod tests {
         assert!(!is_builtin_module("mylib"));
         assert!(!is_builtin_module(""));
         assert!(!is_builtin_module("SYMBIOSIS")); // 大小写敏感
+    }
+
+    #[test]
+    fn builtin_api_namespaces_cover_all_host_paths() {
+        for prefix in ["host", "inject", "net", "mem"] {
+            assert!(is_builtin_api_namespace(prefix), "{}", prefix);
+        }
+        assert!(!is_builtin_api_namespace("hostlib"));
+        assert!(!is_builtin_api_namespace("symbiosis")); // 模块名与 API 前缀分开登记
+        assert!(!is_builtin_api_namespace(""));
     }
 }

@@ -395,7 +395,10 @@ fn check_library_symbols(
         if let TokenKind::Ident(first) = &tokens[i].kind {
             if tokens[i + 1].kind == TokenKind::ColonColon {
                 if let TokenKind::Ident(second) = &tokens[i + 2].kind {
-                    if lib_names.contains(first) {
+                    // 内置 API 前缀（host::/inject::/net::/mem::）固定解析为 symbiosis 宿主 API，
+                    // 不参与跨库符号校验。即使 lib_names 因手工放置的冲突 .ixlib 含同名前缀，
+                    // 也不能把 host::list() 误报为“库未导出符号”。名单由 injex-ir 单一维护。
+                    if lib_names.contains(first) && !ir::is_builtin_api_namespace(first) {
                         let qualified = format!("{}::{}", first, second);
                         // 已登记为本地符号（local-wins 的另一种入口）则整体跳过。
                         if registry.is_local(&qualified) {
@@ -766,6 +769,14 @@ fn build_library_bytes(file: &Path) -> Result<(String, Vec<u8>, Vec<u8>), AppErr
             name
         )));
     }
+    // 内置 API 命名空间前缀（host/inject/net/mem）同为保留名：造出的库会与
+    // host::list() 等宿主 API 路径调用冲突，符号校验豁免它们，构建侧也要堵住源头。
+    if ir::is_builtin_api_namespace(&name) {
+        return Err(AppError::Plain(format!(
+            "库名 '{}' 是内置 API 命名空间保留名，不能构建为 .ixlib（host::/inject::/net::/mem:: 由运行时提供）",
+            name
+        )));
+    }
 
     // 宏表：停在展开前，保留原始 token 流与库内位置。
     let defs = collect_macro_defs(&tokens).map_err(|e| AppError::from(e).with_file(file))?;
@@ -974,5 +985,37 @@ mod macro_def_tests {
         assert!(is_builtin_module("symbiosis"));
         assert!(!is_builtin_module("mylib"));
         assert!(!is_builtin_module(""));
+    }
+
+    /// 内置 API 前缀（host::/inject::/net::/mem::）即使出现在 lib_names 里，
+    /// 也不能被 check_library_symbols 误报为“库未导出符号”。
+    /// 构造 lib_names 含 host 的场景，模拟将来 import 共享装载管道或手工放置冲突库。
+    #[test]
+    fn builtin_api_namespaces_are_exempt_from_symbol_check() {
+        let src = "host::list(); inject::library(h); net::request(\"x\"); mem::read(h, 0, 1);";
+        let tokens = Lexer::new(src).tokenize().expect("词法分析应成功");
+        let registry = LibraryRegistry::new(std::iter::empty::<String>());
+        let mut lib_names = std::collections::HashSet::new();
+        for prefix in ir::BUILTIN_API_NAMESPACES {
+            lib_names.insert((*prefix).to_owned());
+        }
+        let result = check_library_symbols(&tokens, &registry, &lib_names);
+        assert!(result.is_ok(), "内置 API 前缀不应触发符号校验误报: {:?}", result);
+    }
+
+    /// 反例：非内置前缀的库符号仍照常校验，豁免没有误伤普通库。
+    #[test]
+    fn real_library_symbols_are_still_checked() {
+        let src = "hostlib::missing();";
+        let tokens = Lexer::new(src).tokenize().expect("词法分析应成功");
+        let registry = LibraryRegistry::new(std::iter::empty::<String>());
+        let lib_names: std::collections::HashSet<String> =
+            ["hostlib".to_owned()].into_iter().collect();
+        let err = check_library_symbols(&tokens, &registry, &lib_names).unwrap_err();
+        assert!(
+            format!("{:?}", err).contains("未导出符号"),
+            "普通库缺失符号应报错: {:?}",
+            err
+        );
     }
 }

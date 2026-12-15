@@ -64,6 +64,44 @@ fn build_lib_rejects_builtin_reserved_name() {
 }
 
 #[test]
+fn build_lib_rejects_builtin_api_namespace_names() {
+    // host/inject/net/mem 是内置 API 命名空间前缀，造出的库会与宿主 API 路径冲突，
+    // 构建期必须一并拒绝（与内置模块同为保留名）。
+    let home = temp_home("reject-api");
+    for name in ["host", "inject", "net", "mem"] {
+        let dir = temp_home(&format!("reject-api-{}", name));
+        let src = dir.join(format!("{}.ix", name));
+        std::fs::write(&src, "fn foo() -> i32 { return 1; }\n").unwrap();
+        let out = dir.join(format!("{}.ixlib", name));
+
+        let result = cli(
+            &[
+                std::ffi::OsStr::new("build"),
+                std::ffi::OsStr::new("--lib"),
+                src.as_os_str(),
+                std::ffi::OsStr::new("-o"),
+                out.as_os_str(),
+            ],
+            &home,
+        );
+        let err = String::from_utf8_lossy(&result.stderr).into_owned();
+        assert!(
+            !result.status.success(),
+            "内置 API 前缀 '{}' 应被拒绝: stderr={}",
+            name,
+            err
+        );
+        assert!(
+            err.contains("保留名"),
+            "错误文案须指明保留名（{}）: stderr={}",
+            name,
+            err
+        );
+        assert!(!out.exists(), "被拒绝时不应生成 {} 死库", name);
+    }
+}
+
+#[test]
 fn non_reserved_library_name_still_builds() {
     // 反例：非保留名照常构建，确认校验没有误伤普通库。
     let home = temp_home("allow");
