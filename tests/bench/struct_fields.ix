@@ -1,0 +1,37 @@
+// struct 密集 workload 基准：字段读写热点，用于测量解释器 struct 值表示
+// 从 HashMap（字符串哈希）改为槽位向量（数组下标）的性能收益。
+//
+// 兼容性：只用 v0.3 就有的 struct / 字段读写 / while / print 语法，
+// 故可在改造前（HashMap 版，commit 9805b01）与改造后（槽位版）两版上跑同一份源码做 A/B。
+//
+// 每次迭代 = 8 次字段读 + 1 次字段写 + 循环控制；用 print 输出校验结果防止被优化掉。
+// 用法：injex run tests/bench/struct_fields.ix
+
+struct Wide {
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+    e: i32,
+    f: i32,
+    g: i32,
+    h: i32,
+}
+
+fn work() -> i32 {
+    let s: Wide = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 };
+    let acc: i32 = 0;
+    let i: i32 = 0;
+    while i < 1000000 {
+        // 8 次字段读（哈希/下标差异集中在此）+ 1 次字段写
+        acc = acc + s.a + s.b + s.c + s.d + s.e + s.f + s.g + s.h;
+        s.h = s.h + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let total: i32 = work();
+    print(total);
+}
