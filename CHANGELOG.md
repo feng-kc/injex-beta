@@ -5,6 +5,24 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed（自创标量类型：设计变更）
+
+- **设计变更：引入自创标量类型（推翻 v0.4「不引入 type 关键字」决策）**。原 `LIB_DESIGN.md:280-281`
+  决定自定义类型只复用 struct、不引入 type；本轮为支持"指定 bit 宽 + 自定义运算/转换/输出"改为新类型类别，
+  引入 `type ... = scalar(bits, signed)` 声明。旧 struct 程序不受影响（纯增量语法）；`std_types` 别名仍保留。
+  `type` 右侧语法保留两种形态（别名 vs `scalar`），并预留将来聚合视图（aggregate view）扩展位；
+  完整拍板结论见 `docs/CUSTOM_SCALAR_DECISIONS.md`。
+
+### Added（自创标量类型 ①：type 声明 + 自定义后缀字面量）
+
+- **`type` 声明与后缀字面量（语法层）**：`type U12 = scalar(bits: 12, signed: false);` 可作为顶层声明解析；
+  `100u12` / `-5i7` 等 `uN`/`iN` 后缀词法化为 `IntCustom`、语法化为 `CustomLit`；`u8`/`i64` 既有后缀行为不变，
+  非法后缀（如 `100u8x`）回滚为"数字后紧跟标识符"的既有报错。新增 token 码值 `KwType=66`、`IntCustom=67`；
+  `scalar`/`bits`/`signed` 按普通标识符解析，不额外占用码值；`.ixlib` token 往返测试覆盖新码值（不 bump 格式）。
+- **第①步语义边界**：bit 宽/符号性暂只保存在 AST 类型声明中，`CustomLit` 在 IR / 解释器按 i32 物理承载；
+  掩码布局、`size_of` 语义与类型身份留待后续步骤。新增 `custom_scalar_step1_smoke.rs`：类型声明/后缀字面量、
+  全局常量初值、内建后缀不变、非法后缀拒绝，以及解释器 / 原生 / WASM 三后端输出对拍。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

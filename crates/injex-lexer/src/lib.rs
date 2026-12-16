@@ -39,6 +39,8 @@ pub enum TokenKind {
     IntU8(u8),
     /// i64 整数字面量（`0i64` 后缀）。
     IntI64(i64),
+    /// 自创标量整数字面量（如 `100u12` / `-5i7`）；保存值与原始后缀串。
+    IntCustom(i64, String),
     /// 字符串字面量（已解码转义）。
     Str(String),
 
@@ -106,6 +108,8 @@ pub enum TokenKind {
 
     /// `const`（顶层静态常量声明）
     KwConst,
+    /// `type`（自创标量类型声明；码值 66）
+    KwType,
 
     /// `+`
     Plus,
@@ -176,6 +180,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Int(v) => write!(f, "整数 '{}'", v),
             TokenKind::IntU8(v) => write!(f, "u8 整数 '{}u8'", v),
             TokenKind::IntI64(v) => write!(f, "i64 整数 '{}i64'", v),
+            TokenKind::IntCustom(v, s) => write!(f, "自定义整数 '{}{}'", v, s),
             TokenKind::Str(s) => write!(f, "字符串 \"{}\"", s),
             TokenKind::Let => write!(f, "`let`"),
             TokenKind::Fn => write!(f, "`fn`"),
@@ -207,6 +212,7 @@ impl fmt::Display for TokenKind {
             TokenKind::KwDouble => write!(f, "类型 `double`（f64 别名）"),
             TokenKind::KwChar => write!(f, "类型 `char`（u8 别名）"),
             TokenKind::KwConst => write!(f, "`const`"),
+            TokenKind::KwType => write!(f, "`type`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -313,6 +319,8 @@ impl TokenKind {
             TokenKind::KwDouble => 63,
             TokenKind::KwChar => 64,
             TokenKind::KwConst => 65,
+            TokenKind::KwType => 66,
+            TokenKind::IntCustom(_, _) => 67,
         }
     }
 
@@ -388,6 +396,8 @@ impl TokenKind {
             63 => TokenKind::KwDouble,
             64 => TokenKind::KwChar,
             65 => TokenKind::KwConst,
+            66 => TokenKind::KwType,
+            67 => TokenKind::IntCustom(0, String::new()),
             _ => return None,
         })
     }
@@ -452,24 +462,46 @@ impl Lexer {
 
             if c.is_ascii_digit() {
                 let value = self.lex_int(pos)?;
-                // `0u8` 后缀：u8 字面量，范围 0..=255。
-                if self.peek() == Some('u') && self.peek2() == Some('8') {
-                    self.bump();
-                    self.bump();
-                    let byte = u8::try_from(value).map_err(|_| LexError {
+                // 后缀探测：`uN` / `iN`，其中 N 为十进制位宽。
+                // 先保存游标，若不构成合法后缀则整体回滚，保持"数字后紧跟标识符"的旧行为。
+                let save_idx = self.idx;
+                let save_col = self.col;
+                let suffix = match (self.peek(), self.peek2()) {
+                    (Some(u @ ('u' | 'i')), Some(first)) if first.is_ascii_digit() => {
+                        self.bump(); // u / i
+                        let mut digits = String::new();
+                        while matches!(self.peek(), Some(d) if d.is_ascii_digit()) {
+                            digits.push(self.bump().unwrap());
+                        }
+                        // 后缀后若仍紧跟字母/下划线则不合法（如 100u12x），整体回滚。
+                        if matches!(self.peek(), Some(ch) if ch.is_alphabetic() || ch == '_') {
+                            self.idx = save_idx;
+                            self.col = save_col;
+                            None
+                        } else {
+                            Some(format!("{}{}", u, digits))
+                        }
+                    }
+                    _ => None,
+                };
+                match suffix.as_deref() {
+                    Some("u8") => {
+                        let byte = u8::try_from(value).map_err(|_| LexError {
+                            pos,
+                            message: format!("u8 字面量 '{}' 超出范围 0..=255", value),
+                        })?;
+                        out.push(Token { kind: TokenKind::IntU8(byte), pos });
+                    }
+                    Some("i64") => out.push(Token { kind: TokenKind::IntI64(value), pos }),
+                    Some(s) => out.push(Token {
+                        kind: TokenKind::IntCustom(value, s.to_owned()),
                         pos,
-                        message: format!("u8 字面量 '{}' 超出范围 0..=255", value),
-                    })?;
-                    out.push(Token { kind: TokenKind::IntU8(byte), pos });
-                } else if self.peek() == Some('i') && self.peek2() == Some('6')
-                    && self.chars.get(self.idx + 2) == Some(&'4')
-                {
-                    self.bump();
-                    self.bump();
-                    self.bump();
-                    out.push(Token { kind: TokenKind::IntI64(value), pos });
-                } else {
-                    out.push(Token { kind: TokenKind::Int(value), pos });
+                    }),
+                    None => {
+                        self.idx = save_idx;
+                        self.col = save_col;
+                        out.push(Token { kind: TokenKind::Int(value), pos });
+                    }
                 }
                 continue;
             }
@@ -735,6 +767,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "double" => TokenKind::KwDouble,
         "char" => TokenKind::KwChar,
         "const" => TokenKind::KwConst,
+        "type" => TokenKind::KwType,
         _ => return None,
     })
 }

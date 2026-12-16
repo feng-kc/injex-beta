@@ -784,6 +784,8 @@ fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, Lowe
         ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
         ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
         ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
+        // 自创标量字面量第①步按 i32 承载（bit 宽/符号语义后续步骤兑现）。
+        ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(*value)),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::StrLit(s) => {
             let idx = intern(s, strings);
@@ -796,6 +798,7 @@ fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, Lowe
         } => match &operand.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(-v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(-v)),
+            ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(-value)),
             _ => Err(LowerError {
                 pos: expr.pos,
                 message: "全局变量初值必须是常量".to_owned(),
@@ -1185,6 +1188,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
+            ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(*value)),
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();

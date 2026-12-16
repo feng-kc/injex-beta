@@ -197,6 +197,10 @@ fn write_token(out: &mut Vec<u8>, token: &Token) {
         TokenKind::Int(v) => out.extend_from_slice(&v.to_le_bytes()),
         TokenKind::IntU8(v) => out.push(*v),
         TokenKind::IntI64(v) => out.extend_from_slice(&v.to_le_bytes()),
+        TokenKind::IntCustom(v, s) => {
+            out.extend_from_slice(&v.to_le_bytes());
+            write_str(out, s);
+        }
         _ => {}
     }
     write_usize(out, token.pos.line);
@@ -289,6 +293,7 @@ impl<'a> BinReader<'a> {
             TokenKind::Int(_) => TokenKind::Int(self.i64()?),
             TokenKind::IntU8(_) => TokenKind::IntU8(self.u8()?),
             TokenKind::IntI64(_) => TokenKind::IntI64(self.i64()?),
+            TokenKind::IntCustom(_, _) => TokenKind::IntCustom(self.i64()?, self.str_val()?),
             other => other,
         };
         let line = self.usize_val()?;
@@ -600,6 +605,8 @@ mod tests {
             TokenKind::KwDouble,
             TokenKind::KwChar,
             TokenKind::KwConst,
+            TokenKind::KwType,
+            TokenKind::IntCustom(42, "u12".to_owned()),
         ];
         for kind in samples {
             let code = kind.code();
@@ -613,8 +620,10 @@ mod tests {
         assert_eq!(TokenKind::KwInt.code(), 60);
         assert_eq!(TokenKind::KwChar.code(), 64);
         assert_eq!(TokenKind::KwConst.code(), 65);
+        assert_eq!(TokenKind::KwType.code(), 66);
+        assert_eq!(TokenKind::IntCustom(0, String::new()).code(), 67);
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(66).is_none());
+        assert!(TokenKind::from_code(68).is_none());
     }
 
     #[test]

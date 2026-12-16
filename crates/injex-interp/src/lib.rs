@@ -586,6 +586,8 @@ impl Interpreter {
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
+            // 自创标量字面量第①步按 i32 承载。
+            ExprKind::CustomLit { value, .. } => Ok(Value::Int(*value)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();

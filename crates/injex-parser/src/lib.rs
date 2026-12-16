@@ -187,6 +187,9 @@ pub enum ExprKind {
     U8Lit(u8),
     /// i64 字面量。
     I64Lit(i64),
+    /// 自创标量字面量（如 `100u12`）：值 + 原始后缀串（`u12`/`i7`）。
+    /// 第①步物理上按 i32 承载，类型身份由后缀携带，bit 宽/符号语义在后续步骤兑现。
+    CustomLit { value: i64, suffix: String },
     /// 字符串字面量。
     StrLit(String),
     /// 布尔字面量。
@@ -420,6 +423,19 @@ pub struct PermissionDef {
     pub pos: Position,
 }
 
+/// 自创标量类型声明：`type U12 = scalar(bits: 12, signed: false);`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDecl {
+    /// 类型名（如 `U12`）。
+    pub name: String,
+    /// 逻辑 bit 宽。
+    pub bits: u32,
+    /// 是否有符号。
+    pub signed: bool,
+    /// 位置。
+    pub pos: Position,
+}
+
 /// 顶层项。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -427,6 +443,8 @@ pub enum Item {
     Import(ImportDecl),
     /// 库自定义权限类定义。
     Permission(PermissionDef),
+    /// 自创标量类型声明。
+    TypeDecl(TypeDecl),
     /// 结构体定义。
     Struct(StructDef),
     /// impl 方法块。
@@ -597,6 +615,7 @@ impl Parser {
             }),
             TokenKind::Import => Ok(Item::Import(self.parse_import()?)),
             TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
+            TokenKind::KwType => Ok(Item::TypeDecl(self.parse_type_decl()?)),
             TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
             TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
             TokenKind::Let | TokenKind::KwConst => {
@@ -608,7 +627,7 @@ impl Parser {
             other => Err(ParseError {
                 pos,
                 message: format!(
-                    "顶层只支持 import / permission / struct / class / impl / let / const / fn，发现 {}",
+                    "顶层只支持 import / permission / type / struct / class / impl / let / const / fn，发现 {}",
                     other
                 ),
             }),
@@ -624,6 +643,68 @@ impl Parser {
         self.expect(&TokenKind::RBrace)?;
         self.eat(&TokenKind::Semicolon);
         Ok(PermissionDef { name, pos })
+    }
+
+    /// 解析 `type U12 = scalar(bits: 12, signed: false);`。
+    /// `scalar` / `bits` / `signed` 均为普通标识符，按字符串校验，不额外占用 token 码值。
+    fn parse_type_decl(&mut self) -> Result<TypeDecl, ParseError> {
+        let pos = self.peek_pos();
+        self.expect(&TokenKind::KwType)?;
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::Assign)?;
+        match self.bump() {
+            TokenKind::Ident(s) if s == "scalar" => {}
+            other => {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("type 声明右侧须为 scalar(...)，发现 {}", other),
+                })
+            }
+        }
+        self.expect(&TokenKind::LParen)?;
+        match self.bump() {
+            TokenKind::Ident(s) if s == "bits" => {}
+            other => {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("scalar 首个参数须为 bits，发现 {}", other),
+                })
+            }
+        }
+        self.expect(&TokenKind::Colon)?;
+        let bits = match self.bump() {
+            TokenKind::Int(n) if n > 0 && n <= u32::MAX as i64 => n as u32,
+            other => {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("bits 须为正整数字面量，发现 {}", other),
+                })
+            }
+        };
+        self.expect(&TokenKind::Comma)?;
+        match self.bump() {
+            TokenKind::Ident(s) if s == "signed" => {}
+            other => {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("scalar 第二个参数须为 signed，发现 {}", other),
+                })
+            }
+        }
+        self.expect(&TokenKind::Colon)?;
+        let signed = match self.bump() {
+            TokenKind::True => true,
+            TokenKind::False => false,
+            other => {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("signed 须为 true 或 false，发现 {}", other),
+                })
+            }
+        };
+        self.expect(&TokenKind::RParen)?;
+        self.eat(&TokenKind::Semicolon);
+        Ok(TypeDecl { name, bits, signed, pos })
     }
 
     fn parse_macro_def(&mut self) -> Result<MacroDef, ParseError> {
@@ -1116,6 +1197,14 @@ impl Parser {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::I64Lit(v),
+                    pos,
+                })
+            }
+            TokenKind::IntCustom(v, ref suffix) => {
+                let suffix = suffix.clone();
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::CustomLit { value: v, suffix },
                     pos,
                 })
             }
@@ -1716,6 +1805,8 @@ fn infer_type(
         ExprKind::IntLit(_) => Some(Type::I32),
         ExprKind::U8Lit(_) => Some(Type::U8),
         ExprKind::I64Lit(_) => Some(Type::I64),
+        // 自创标量字面量第①步物理按 i32 承载；后缀类型身份留待后续步骤兑现。
+        ExprKind::CustomLit { .. } => Some(Type::I32),
         ExprKind::StrLit(_) => Some(Type::Str),
         ExprKind::VecLiteral { items } => {
             let first = items.first().and_then(|e| infer_type(e, env, methods, fields))?;
