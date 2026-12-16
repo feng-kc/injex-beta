@@ -45,6 +45,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 - **回归**：新增 `custom_scalar_ops_smoke.rs`，覆盖 13 个运算符在自创标量上的 dispatch 与三后端对拍，
   以及新白名单运算符的诊断文案。
 
+### Added（自创标量类型 ④：位运算 token 全链路）
+
+- **语法层**：lexer 新增 `& | ^ << >>` 五个 token（码值 68–72，追加不 bump `.ixlib`）；`&& ||` 保持原码值 41/42
+  与短路语义；parser 新增五个 `BinOp` variant 与优先级（按位或 < 异或 < 按位与 < 比较 < 移位 < 加减 < 乘除）。
+- **三后端**：IR 新增对应 `BinOp`，native LLVM 用 `and/or/xor/shl/算术 shr`，WASM 用 `i32.and/or/xor/shl/shr_s`，
+  解释器按 i32 物理宽度求值（移位计数按 mod 32），输出逐位一致。
+- **自创标量**：五个运算符同批进白名单，映射 `and/or/xor/shl/shr` 方法，`impl U12` 可被脱糖调用；
+  缺方法时错误给出 `p & 1` 等用户写法。新增 `bitwise_smoke.rs`：内建与自创标量各 5 个运算符的三后端对拍、
+  优先级、短路运算符不回归及诊断文案。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

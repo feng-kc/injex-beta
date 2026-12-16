@@ -96,6 +96,16 @@ pub enum BinOp {
     And,
     /// `||`
     Or,
+    /// `&`（按位与）
+    BitAnd,
+    /// `|`（按位或）
+    BitOr,
+    /// `^`（按位异或）
+    BitXor,
+    /// `<<`（左移）
+    Shl,
+    /// `>>`（算术右移）
+    Shr,
     /// `=`（赋值，v0.1 作为表达式支持，使 while 循环可用）
     Assign,
 }
@@ -114,6 +124,16 @@ pub enum Operator {
     Gt,
     Ge,
     Mod,
+    /// `&` → `and`
+    And,
+    /// `|` → `or`
+    Or,
+    /// `^` → `xor`
+    Xor,
+    /// `<<` → `shl`
+    Shl,
+    /// `>>` → `shr`
+    Shr,
     Neg,
     Index,
 }
@@ -133,6 +153,11 @@ impl Operator {
             Operator::Gt => "gt",
             Operator::Ge => "ge",
             Operator::Mod => "mod",
+            Operator::And => "and",
+            Operator::Or => "or",
+            Operator::Xor => "xor",
+            Operator::Shl => "shl",
+            Operator::Shr => "shr",
             Operator::Neg => "neg",
             Operator::Index => "index",
         }
@@ -152,6 +177,11 @@ impl Operator {
             Operator::Gt => "p > 1",
             Operator::Ge => "p >= 1",
             Operator::Mod => "p % 1",
+            Operator::And => "p & 1",
+            Operator::Or => "p | 1",
+            Operator::Xor => "p ^ 1",
+            Operator::Shl => "p << 1",
+            Operator::Shr => "p >> 1",
             Operator::Neg => "-p",
             Operator::Index => "p[0]",
         }
@@ -170,6 +200,11 @@ impl Operator {
             Operator::Gt => ">",
             Operator::Ge => ">=",
             Operator::Mod => "%",
+            Operator::And => "&",
+            Operator::Or => "|",
+            Operator::Xor => "^",
+            Operator::Shl => "<<",
+            Operator::Shr => ">>",
             Operator::Neg => "-",
             Operator::Index => "[]",
         }
@@ -2028,6 +2063,11 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             BinOp::Gt => Operator::Gt,
             BinOp::Ge => Operator::Ge,
             BinOp::Mod => Operator::Mod,
+            BinOp::BitAnd => Operator::And,
+            BinOp::BitOr => Operator::Or,
+            BinOp::BitXor => Operator::Xor,
+            BinOp::Shl => Operator::Shl,
+            BinOp::Shr => Operator::Shr,
             // 白名单外（&&/||/=）一律不映射；&&/|| 因短路=控制流而挂账。
             _ => return None,
         })
@@ -2414,17 +2454,22 @@ fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
         TokenKind::Assign => (1, BinOp::Assign),
         TokenKind::OrOr => (2, BinOp::Or),
         TokenKind::AndAnd => (3, BinOp::And),
-        TokenKind::EqEq => (4, BinOp::Eq),
-        TokenKind::NotEq => (4, BinOp::Ne),
-        TokenKind::Lt => (5, BinOp::Lt),
-        TokenKind::Gt => (5, BinOp::Gt),
-        TokenKind::Le => (5, BinOp::Le),
-        TokenKind::Ge => (5, BinOp::Ge),
-        TokenKind::Plus => (6, BinOp::Add),
-        TokenKind::Minus => (6, BinOp::Sub),
-        TokenKind::Star => (7, BinOp::Mul),
-        TokenKind::Slash => (7, BinOp::Div),
-        TokenKind::Percent => (7, BinOp::Mod),
+        TokenKind::BitOr => (4, BinOp::BitOr),
+        TokenKind::BitXor => (5, BinOp::BitXor),
+        TokenKind::BitAnd => (6, BinOp::BitAnd),
+        TokenKind::EqEq => (7, BinOp::Eq),
+        TokenKind::NotEq => (7, BinOp::Ne),
+        TokenKind::Lt => (8, BinOp::Lt),
+        TokenKind::Gt => (8, BinOp::Gt),
+        TokenKind::Le => (8, BinOp::Le),
+        TokenKind::Ge => (8, BinOp::Ge),
+        TokenKind::Shl => (9, BinOp::Shl),
+        TokenKind::Shr => (9, BinOp::Shr),
+        TokenKind::Plus => (10, BinOp::Add),
+        TokenKind::Minus => (10, BinOp::Sub),
+        TokenKind::Star => (11, BinOp::Mul),
+        TokenKind::Slash => (11, BinOp::Div),
+        TokenKind::Percent => (11, BinOp::Mod),
         _ => return None,
     })
 }

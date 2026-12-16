@@ -137,6 +137,16 @@ pub enum TokenKind {
     AndAnd,
     /// `||`
     OrOr,
+    /// `&`（按位与；码值 68）
+    BitAnd,
+    /// `|`（按位或；码值 69）
+    BitOr,
+    /// `^`（按位异或；码值 70）
+    BitXor,
+    /// `<<`（左移；码值 71）
+    Shl,
+    /// `>>`（算术右移；码值 72）
+    Shr,
     /// `!`
     Bang,
     /// `$`（声明宏片段引用）
@@ -226,6 +236,11 @@ impl fmt::Display for TokenKind {
             TokenKind::Ge => write!(f, "`>=`"),
             TokenKind::AndAnd => write!(f, "`&&`"),
             TokenKind::OrOr => write!(f, "`||`"),
+            TokenKind::BitAnd => write!(f, "`&`"),
+            TokenKind::BitOr => write!(f, "`|`"),
+            TokenKind::BitXor => write!(f, "`^`"),
+            TokenKind::Shl => write!(f, "`<<`"),
+            TokenKind::Shr => write!(f, "`>>`"),
             TokenKind::Bang => write!(f, "`!`"),
             TokenKind::Dollar => write!(f, "`$`"),
             TokenKind::FatArrow => write!(f, "`=>`"),
@@ -321,6 +336,11 @@ impl TokenKind {
             TokenKind::KwConst => 65,
             TokenKind::KwType => 66,
             TokenKind::IntCustom(_, _) => 67,
+            TokenKind::BitAnd => 68,
+            TokenKind::BitOr => 69,
+            TokenKind::BitXor => 70,
+            TokenKind::Shl => 71,
+            TokenKind::Shr => 72,
         }
     }
 
@@ -398,6 +418,11 @@ impl TokenKind {
             65 => TokenKind::KwConst,
             66 => TokenKind::KwType,
             67 => TokenKind::IntCustom(0, String::new()),
+            68 => TokenKind::BitAnd,
+            69 => TokenKind::BitOr,
+            70 => TokenKind::BitXor,
+            71 => TokenKind::Shl,
+            72 => TokenKind::Shr,
             _ => return None,
         })
     }
@@ -672,6 +697,9 @@ impl Lexer {
                 if self.peek() == Some('=') {
                     self.bump();
                     TokenKind::Le
+                } else if self.peek() == Some('<') {
+                    self.bump();
+                    TokenKind::Shl
                 } else {
                     TokenKind::Lt
                 }
@@ -680,6 +708,9 @@ impl Lexer {
                 if self.peek() == Some('=') {
                     self.bump();
                     TokenKind::Ge
+                } else if self.peek() == Some('>') {
+                    self.bump();
+                    TokenKind::Shr
                 } else {
                     TokenKind::Gt
                 }
@@ -689,10 +720,7 @@ impl Lexer {
                     self.bump();
                     TokenKind::AndAnd
                 } else {
-                    return Err(LexError {
-                        pos,
-                        message: "单独一个 '&' 无效，逻辑与请使用 '&&'".to_owned(),
-                    });
+                    TokenKind::BitAnd
                 }
             }
             '|' => {
@@ -700,12 +728,10 @@ impl Lexer {
                     self.bump();
                     TokenKind::OrOr
                 } else {
-                    return Err(LexError {
-                        pos,
-                        message: "单独一个 '|' 无效，逻辑或请使用 '||'".to_owned(),
-                    });
+                    TokenKind::BitOr
                 }
             }
+            '^' => TokenKind::BitXor,
             '(' => TokenKind::LParen,
             ')' => TokenKind::RParen,
             '[' => TokenKind::LBracket,

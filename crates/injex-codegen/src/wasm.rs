@@ -763,6 +763,21 @@ fn encode_instr(
                 BinOp::Or => {
                     sink.i32_or();
                 }
+                BinOp::BitAnd => {
+                    sink.i32_and();
+                }
+                BinOp::BitOr => {
+                    sink.i32_or();
+                }
+                BinOp::BitXor => {
+                    sink.i32_xor();
+                }
+                BinOp::Shl => {
+                    sink.i32_shl();
+                }
+                BinOp::Shr => {
+                    sink.i32_shr_s();
+                }
             }
             sink.local_set(locals.get(*id)?);
         }

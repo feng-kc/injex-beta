@@ -1000,6 +1000,28 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
                 b.type_name()
             ))),
         },
+        // 位运算按 i32 物理宽度求值；移位计数按 wasm/LLVM 的 mod 32 语义。
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+            let (a, b) = match (l, r) {
+                (Value::Int(a), Value::Int(b)) => (a as i32, b as i32),
+                (a, b) => {
+                    return Err(err(format!(
+                        "位运算符不支持 {} 与 {}",
+                        a.type_name(),
+                        b.type_name()
+                    )))
+                }
+            };
+            let result = match op {
+                BinOp::BitAnd => a & b,
+                BinOp::BitOr => a | b,
+                BinOp::BitXor => a ^ b,
+                BinOp::Shl => a.wrapping_shl(b as u32),
+                BinOp::Shr => a.wrapping_shr(b as u32),
+                _ => unreachable!(),
+            };
+            Ok(Value::Int(result as i64))
+        }
         BinOp::And | BinOp::Or | BinOp::Assign => {
             Err(err("内部错误：该运算符不应在此处求值".to_owned()))
         }
@@ -1047,6 +1069,11 @@ fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::And => "&&",
         BinOp::Or => "||",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
         BinOp::Assign => "=",
     }
 }

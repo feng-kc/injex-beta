@@ -212,6 +212,16 @@ pub enum BinOp {
     And,
     /// `||`
     Or,
+    /// `&`
+    BitAnd,
+    /// `|`
+    BitOr,
+    /// `^`
+    BitXor,
+    /// `<<`
+    Shl,
+    /// `>>`（算术右移）
+    Shr,
 }
 
 /// 一元运算符。
@@ -1891,6 +1901,11 @@ fn lower_binop(op: AstBinOp, pos: Position) -> Result<(BinOp, IrType), LowerErro
         AstBinOp::Ge => (BinOp::Ge, IrType::Bool),
         AstBinOp::And => (BinOp::And, IrType::Bool),
         AstBinOp::Or => (BinOp::Or, IrType::Bool),
+        AstBinOp::BitAnd => (BinOp::BitAnd, IrType::I32),
+        AstBinOp::BitOr => (BinOp::BitOr, IrType::I32),
+        AstBinOp::BitXor => (BinOp::BitXor, IrType::I32),
+        AstBinOp::Shl => (BinOp::Shl, IrType::I32),
+        AstBinOp::Shr => (BinOp::Shr, IrType::I32),
         AstBinOp::Assign => {
             return Err(LowerError {
                 pos,

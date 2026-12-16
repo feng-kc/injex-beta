@@ -1194,6 +1194,11 @@ fn lower_bin<'ctx>(
         BinOp::Mul => builder.build_int_mul(l, r, "mul").map_err(builder_err)?,
         BinOp::Div => builder.build_int_signed_div(l, r, "div").map_err(builder_err)?,
         BinOp::Mod => builder.build_int_signed_rem(l, r, "mod").map_err(builder_err)?,
+        BinOp::BitAnd => builder.build_and(l, r, "bitand").map_err(builder_err)?,
+        BinOp::BitOr => builder.build_or(l, r, "bitor").map_err(builder_err)?,
+        BinOp::BitXor => builder.build_xor(l, r, "bitxor").map_err(builder_err)?,
+        BinOp::Shl => builder.build_left_shift(l, r, "shl").map_err(builder_err)?,
+        BinOp::Shr => builder.build_right_shift(l, r, true, "shr").map_err(builder_err)?,
         _ => return Err(CodegenError { message: "i32 类型不支持该运算符".to_owned() }),
     };
     Ok(result.into())

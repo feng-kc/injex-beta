@@ -3,7 +3,8 @@
 > 状态：**方案已逐项拍板，按 7 个 commit 顺序实施**。第一步语法选 A（候选 C 不再讨论）；
 > 第二步 1a / 1b / 1c / 白名单 / `__fmt__` / 符号性均按用户拍板结论定稿。
 > 第①步（type 语法 + 声明/字面量）、第②步（升位+掩码 + `size_of` 逻辑值）、
-> 第③步（类型类别 dispatch + `!= <= >= %`）已落地；后续步骤见文末「实施顺序」。
+> 第③步（类型类别 dispatch + `!= <= >= %`）、第④步（位运算 token 全链路）已落地；
+> 后续步骤见文末「实施顺序」。
 > 依据：`docs/CUSTOM_SCALAR_RECONCILIATION.md`（对账）、`docs/CUSTOM_SCALAR_TYPE_DESIGN.md`（能力+难点）。
 > 前置事实：`std_types`/`const`/`std` 轮次已完成推送（`3edc0de`/`8c9198b`/`fcf0c2b`），本方案不触碰。
 
@@ -156,7 +157,9 @@ B 的"醒目区分"价值有限且多一个关键字；**C 用户已明确不再
 3. ③ 运算 dispatch 破谓词门槛 + 白名单扩 `!= <= >= %`——**已落地**
    （`custom_scalar_ops_smoke.rs`，2 项含三后端对拍与诊断文案）：谓词改为 struct ∪ 自创标量；
    三张表同批加 `ne/le/ge/mod`；`&& ||` 按拍板挂账。
-4. ④ 位运算 token 全链路（5 个运算符，独立 commit）。
+4. ④ 位运算 token 全链路（5 个运算符，独立 commit）——**已落地**
+   （`bitwise_smoke.rs`，2 项含三后端对拍）：token 68–72、IR/三后端映射、白名单 `and/or/xor/shl/shr`；
+   `&& ||` 短路语义不变。
 5. ⑤ `__fmt__` 钩子 + struct 默认格式。
 6. ⑥ 隐式转换声明表 + 规则（最重，放最后）。
 7. ⑦ wasm fuel。

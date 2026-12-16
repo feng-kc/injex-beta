@@ -607,6 +607,11 @@ mod tests {
             TokenKind::KwConst,
             TokenKind::KwType,
             TokenKind::IntCustom(42, "u12".to_owned()),
+            TokenKind::BitAnd,
+            TokenKind::BitOr,
+            TokenKind::BitXor,
+            TokenKind::Shl,
+            TokenKind::Shr,
         ];
         for kind in samples {
             let code = kind.code();
@@ -622,8 +627,10 @@ mod tests {
         assert_eq!(TokenKind::KwConst.code(), 65);
         assert_eq!(TokenKind::KwType.code(), 66);
         assert_eq!(TokenKind::IntCustom(0, String::new()).code(), 67);
+        assert_eq!(TokenKind::BitAnd.code(), 68);
+        assert_eq!(TokenKind::Shr.code(), 72);
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(68).is_none());
+        assert!(TokenKind::from_code(73).is_none());
     }
 
     #[test]
