@@ -44,6 +44,15 @@ fn runtime_bin() -> PathBuf {
         .join(format!("injex-runtime{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// 原生后端构建模式按宿主平台选择（`-m exe` 只适用于 Windows）。
+fn native_build_mode() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "exe",
+        "macos" => "macho",
+        _ => "elf",
+    }
+}
+
 #[test]
 fn size_of_is_identical_across_interpreter_native_and_package() {
     let dir = temp_dir("three_way");
@@ -52,10 +61,10 @@ fn size_of_is_identical_across_interpreter_native_and_package() {
     let interpreted = assert_ok(&cli(&["run", src.to_str().unwrap()]), "injex run");
     assert_eq!(interpreted.trim(), "8", "解释器 size_of 错误: {}", interpreted);
 
-    let exe = dir.join("case.exe");
+    let exe = dir.join(format!("case{}", std::env::consts::EXE_SUFFIX));
     assert_ok(
-        &cli(&["build", src.to_str().unwrap(), "-m", "exe", "-o", exe.to_str().unwrap()]),
-        "injex build -m exe",
+        &cli(&["build", src.to_str().unwrap(), "-m", native_build_mode(), "-o", exe.to_str().unwrap()]),
+        "原生后端 build",
     );
     let native = Command::new(&exe).output().expect("运行原生产物应成功");
     let native_out = assert_ok(&native, "原生产物");

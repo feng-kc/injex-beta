@@ -30,6 +30,20 @@ fn runtime_bin() -> std::path::PathBuf {
         .join(format!("injex-runtime{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// 原生后端构建模式与文件扩展名按宿主平台选择：
+/// `-m exe` 产出 MSVC COFF 对象，只能在 Windows 链接；Linux 用 `-m elf`、macOS 用 `-m macho`。
+fn native_build_mode() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "exe",
+        "macos" => "macho",
+        _ => "elf",
+    }
+}
+
+fn native_exe_name(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join(format!("case{}", std::env::consts::EXE_SUFFIX))
+}
+
 fn ok(out: &Output, ctx: &str) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -87,12 +101,12 @@ fn overloads_work_in_native_and_package_backends() {
     let src = dir.join("case.ix");
     fs::write(&src, OVERLOAD_SOURCE).unwrap();
 
-    let exe = dir.join("case.exe");
+    let exe = native_exe_name(&dir);
     let build_exe = Command::new(env!("CARGO_BIN_EXE_injex"))
-        .args(["build", src.to_str().unwrap(), "-m", "exe", "-o", exe.to_str().unwrap()])
+        .args(["build", src.to_str().unwrap(), "-m", native_build_mode(), "-o", exe.to_str().unwrap()])
         .output()
-        .expect("build -m exe 应成功");
-    ok(&build_exe, "build -m exe");
+        .expect("原生后端 build 应成功");
+    ok(&build_exe, "原生后端 build");
     let native_out = ok(&Command::new(&exe).output().expect("原生产物应运行"), "原生产物");
 
     let pkg = dir.join("case.injx");
