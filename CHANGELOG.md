@@ -35,6 +35,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   未声明的后缀在求值/降级时报错。新增 `custom_scalar_step2_smoke.rs`：掩码、`size_of`、
   i64 物理承载、struct 字段与三后端对拍。
 
+### Added（自创标量类型 ③：运算 dispatch + 白名单扩展）
+
+- **类型类别谓词**：运算符脱糖的"自定义类型"集合从 struct 扩为 struct ∪ 自创标量；`impl U12 { ... }`
+  可被 `+ - * / == != < <= > >= % -x x[i]` 白名单运算符脱糖调用，`is_struct` 谓词改为 `is_custom_type`。
+- **白名单扩 `!= <= >= %`**：`Operator` / `method_name` / `operator_for_binop` 三张表同批加入
+  `ne` / `le` / `ge` / `mod`；缺方法时错误给出 `p != 1` 等用户写法。`&& ||` 保持挂账
+  （短路=控制流，与纯函数运算体前提冲突）；`=` 不属于可重载运算。
+- **回归**：新增 `custom_scalar_ops_smoke.rs`，覆盖 13 个运算符在自创标量上的 dispatch 与三后端对拍，
+  以及新白名单运算符的诊断文案。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

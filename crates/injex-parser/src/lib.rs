@@ -108,8 +108,12 @@ pub enum Operator {
     Mul,
     Div,
     Eq,
+    Ne,
     Lt,
+    Le,
     Gt,
+    Ge,
+    Mod,
     Neg,
     Index,
 }
@@ -123,8 +127,12 @@ impl Operator {
             Operator::Mul => "mul",
             Operator::Div => "div",
             Operator::Eq => "eq",
+            Operator::Ne => "ne",
             Operator::Lt => "lt",
+            Operator::Le => "le",
             Operator::Gt => "gt",
+            Operator::Ge => "ge",
+            Operator::Mod => "mod",
             Operator::Neg => "neg",
             Operator::Index => "index",
         }
@@ -138,8 +146,12 @@ impl Operator {
             Operator::Mul => "p * 1",
             Operator::Div => "p / 1",
             Operator::Eq => "p == 1",
+            Operator::Ne => "p != 1",
             Operator::Lt => "p < 1",
+            Operator::Le => "p <= 1",
             Operator::Gt => "p > 1",
+            Operator::Ge => "p >= 1",
+            Operator::Mod => "p % 1",
             Operator::Neg => "-p",
             Operator::Index => "p[0]",
         }
@@ -152,8 +164,12 @@ impl Operator {
             Operator::Mul => "*",
             Operator::Div => "/",
             Operator::Eq => "==",
+            Operator::Ne => "!=",
             Operator::Lt => "<",
+            Operator::Le => "<=",
             Operator::Gt => ">",
+            Operator::Ge => ">=",
+            Operator::Mod => "%",
             Operator::Neg => "-",
             Operator::Index => "[]",
         }
@@ -1502,10 +1518,10 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                 }
             }
             Item::Impl(block) => {
-                if !defs.contains_key(&block.type_name) {
+                if !defs.contains_key(&block.type_name) && !customs.contains(&block.type_name) {
                     return Err(ParseError {
                         pos: block.pos,
-                        message: format!("impl '{}' 但 struct '{}' 未定义", block.type_name, block.type_name),
+                        message: format!("impl '{}' 但 struct / 自创标量 '{}' 未定义", block.type_name, block.type_name),
                     });
                 }
                 let mut seen = HashSet::new();
@@ -1976,8 +1992,14 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
 
     let methods = collect_methods(program);
     let struct_fields = collect_struct_fields(program);
-    let struct_names: std::collections::HashSet<String> =
+    // 运算符 dispatch 覆盖自定义类型类别：struct ∪ 自创标量（candidate A 的类型类别谓词）。
+    let mut custom_type_names: std::collections::HashSet<String> =
         struct_fields.keys().cloned().collect();
+    for item in &program.items {
+        if let Item::TypeDecl(decl) = item {
+            custom_type_names.insert(decl.name.clone());
+        }
+    }
     // 修饰名不得与顶层函数重名。
     let fn_names: std::collections::HashSet<String> = program
         .items
@@ -2000,9 +2022,13 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             BinOp::Mul => Operator::Mul,
             BinOp::Div => Operator::Div,
             BinOp::Eq => Operator::Eq,
+            BinOp::Ne => Operator::Ne,
             BinOp::Lt => Operator::Lt,
+            BinOp::Le => Operator::Le,
             BinOp::Gt => Operator::Gt,
-            // 白名单外（%/!=/<=/>=/&&/||/=）一律不映射。
+            BinOp::Ge => Operator::Ge,
+            BinOp::Mod => Operator::Mod,
+            // 白名单外（&&/||/=）一律不映射；&&/|| 因短路=控制流而挂账。
             _ => return None,
         })
     }
@@ -2021,7 +2047,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         fields: &HashMap<String, HashMap<String, Type>>,
         structs: &std::collections::HashSet<String>,
     ) -> Result<(), ParseError> {
-        // 白名单运算符脱糖：仅左侧为自定义 struct 时映射为同名方法调用（a1）。
+        // 白名单运算符脱糖：左侧为自定义类型（struct ∪ 自创标量）时映射为同名方法调用（a1）。
         // 脱糖发生在 parser 归一化阶段，IR / 解释器看到的仍是普通 Call（修饰名自由函数）。
         if let ExprKind::Binary { op, lhs, rhs } = &expr.kind {
             if let Some(operator) = operator_for_binop(*op) {
@@ -2031,10 +2057,10 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 norm_expr(&mut arg, env, methods, fields, structs)?;
                 let lhs_ty = infer_type(&object, env, methods, fields);
                 let rhs_ty = infer_type(&arg, env, methods, fields);
-                let is_struct = |ty: &Option<Type>| {
+                let is_custom_type = |ty: &Option<Type>| {
                     matches!(ty, Some(Type::Named(n)) if structs.contains(n))
                 };
-                if is_struct(&lhs_ty) {
+                if is_custom_type(&lhs_ty) {
                     let Type::Named(type_name) = lhs_ty.clone().unwrap() else {
                         unreachable!()
                     };
@@ -2055,7 +2081,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                     };
                     return norm_expr(expr, env, methods, fields, structs);
                 }
-                if is_struct(&rhs_ty) {
+                if is_custom_type(&rhs_ty) {
                     return Err(ParseError {
                         pos: expr.pos,
                         message: format!(
@@ -2304,7 +2330,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 for p in &f.params {
                     env.insert(p.name.clone(), p.ty.clone());
                 }
-                norm_block(&mut f.body, &env, &methods, &struct_fields, &struct_names)?;
+                norm_block(&mut f.body, &env, &methods, &struct_fields, &custom_type_names)?;
             }
             Item::Impl(block) => {
                 for m in &mut block.methods {
@@ -2317,10 +2343,10 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         };
                         env.insert(p.name.clone(), ty);
                     }
-                    norm_block(&mut m.body, &env, &methods, &struct_fields, &struct_names)?;
+                    norm_block(&mut m.body, &env, &methods, &struct_fields, &custom_type_names)?;
                 }
             }
-            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &struct_names)?,
+            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &custom_type_names)?,
             _ => {}
         }
     }

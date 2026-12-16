@@ -191,13 +191,12 @@ fn each_operator_error_teaches_user_facing_syntax() {
 }
 
 #[test]
-fn non_whitelisted_operators_are_not_mapped() {
-    // `!=` 不在白名单：即便定义了 `ne` 方法也不得被运算符调用。
-    // 默认相等语义下 struct(P) 与 i32 不相等，故输出 true；若误映射则为 false。
+fn newly_whitelisted_ne_maps_to_method() {
+    // 第③步起 `!=` 进入白名单：定义了 `ne` 方法后运算符必须脱糖调用它（输出 false）。
     let src = "struct P { x: i32 }\n\
                impl P { fn ne(self, o: i32) -> bool { return false; } }\n\
                fn main() { let p: P = P { x: 1 }; print(p != 1); }\n";
-    let out = run_source("not_whitelisted", src, &[]);
-    let stdout = ok(&out, "白名单外运算符");
-    assert_eq!(stdout.trim(), "true", "白名单外运算符被错误映射: {}", stdout);
+    let out = run_source("ne_whitelisted", src, &[]);
+    let stdout = ok(&out, "白名单内运算符 !=");
+    assert_eq!(stdout.trim(), "false", "`!=` 未脱糖为 ne 方法: {}", stdout);
 }
