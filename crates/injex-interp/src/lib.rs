@@ -582,6 +582,29 @@ impl Interpreter {
         }
     }
 
+    /// struct 无显式 `__fmt__` 时的默认格式：`{field: value, ...}`（与 IR 内联输出一致）。
+    fn default_fmt_value(&self, value: &Value) -> String {
+        match value {
+            Value::Struct(name, slots) => {
+                let names: Vec<String> = self
+                    .structs
+                    .get(name)
+                    .map(|def| def.fields.iter().map(|f| f.name.clone()).collect())
+                    .unwrap_or_default();
+                let parts: Vec<String> = slots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let key = names.get(i).cloned().unwrap_or_else(|| i.to_string());
+                        format!("{}: {}", key, self.default_fmt_value(v))
+                    })
+                    .collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+            other => other.to_string(),
+        }
+    }
+
     /// 自定义后缀字面量按逻辑位宽裁剪；>32 位物理承载为 i64。
     fn custom_value(&self, value: i64, suffix: &str, pos: Position) -> Result<Value, RuntimeError> {
         let Some(custom) = injex_ir::custom_by_suffix(&self.custom_scalars, suffix) else {
@@ -872,7 +895,7 @@ impl Interpreter {
                 if name == "print" {
                     let line = values
                         .iter()
-                        .map(ToString::to_string)
+                        .map(|v| self.default_fmt_value(v))
                         .collect::<Vec<_>>()
                         .join(" ");
                     self.output.push(line);

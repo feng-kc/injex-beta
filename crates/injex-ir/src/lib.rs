@@ -1663,6 +1663,75 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    /// 复用现有字符串打印 helper 输出一段字面量（native/wasm 零新增 helper）。
+    fn emit_print_str(&mut self, text: &str) {
+        let idx = intern(text, &mut *self.strings);
+        self.emit(Instr::Call {
+            id: None,
+            callee: "ix_print_str".to_owned(),
+            args: vec![Operand::Str(idx)],
+            ty: IrType::Void,
+        });
+    }
+
+    /// struct 无显式 `__fmt__` 时的编译器默认格式：`{field: value, ...}`。
+    fn default_fmt_struct(
+        &mut self,
+        base: Operand,
+        struct_id: usize,
+        depth: usize,
+    ) -> Result<(), LowerError> {
+        if depth > 8 {
+            return Err(LowerError {
+                pos: Position::default(),
+                message: "默认 __fmt__ 的嵌套 struct 层数超过 8".to_owned(),
+            });
+        }
+        self.emit_print_str("{");
+        let info = self.structs[struct_id].clone();
+        for (i, field) in info.fields.iter().enumerate() {
+            if i > 0 {
+                self.emit_print_str(", ");
+            }
+            self.emit_print_str(&format!("{}: ", field.name));
+            let id = self.next_id();
+            self.types.insert(id, field.ty.clone());
+            self.emit(Instr::FieldLoad {
+                id,
+                base: base.clone(),
+                offset: field.offset,
+                ty: field.ty.clone(),
+            });
+            let value = Operand::Var(id);
+            match &field.ty {
+                IrType::Struct(nested) => self.default_fmt_struct(value, *nested, depth + 1)?,
+                IrType::I32 | IrType::I64 | IrType::Bool | IrType::Str => {
+                    let callee = match field.ty {
+                        IrType::I32 => "ix_print_i32",
+                        IrType::I64 => "ix_print_i64",
+                        IrType::Bool => "ix_print_bool",
+                        IrType::Str => "ix_print_str",
+                        _ => unreachable!(),
+                    };
+                    self.emit(Instr::Call {
+                        id: None,
+                        callee: callee.to_owned(),
+                        args: vec![value],
+                        ty: IrType::Void,
+                    });
+                }
+                other => {
+                    return Err(LowerError {
+                        pos: Position::default(),
+                        message: format!("默认 __fmt__ 不支持字段类型 {}", other),
+                    })
+                }
+            }
+        }
+        self.emit_print_str("}");
+        Ok(())
+    }
+
     fn lower_print(&mut self, args: &[Expr], pos: Position) -> Result<Operand, LowerError> {
         for (i, arg) in args.iter().enumerate() {
             if i > 0 {
@@ -1674,6 +1743,11 @@ impl<'a> FnLowerer<'a> {
                 });
             }
             let val = self.lower_expr(arg)?;
+            // struct 无显式 __fmt__ 时内联默认格式，复用既有 print helper。
+            if let IrType::Struct(struct_id) = self.operand_type(&val) {
+                self.default_fmt_struct(val, struct_id, 0)?;
+                continue;
+            }
             let val = if self.operand_type(&val) == IrType::U8 {
                 let id = self.next_id();
                 self.types.insert(id, IrType::I32);

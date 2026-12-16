@@ -55,6 +55,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   缺方法时错误给出 `p & 1` 等用户写法。新增 `bitwise_smoke.rs`：内建与自创标量各 5 个运算符的三后端对拍、
   优先级、短路运算符不回归及诊断文案。
 
+### Added（自创标量类型 ⑤：`__fmt__` 钩子 + struct 默认格式）
+
+- **`__fmt__` 钩子**：`impl T { fn __fmt__(self) -> string { ... } }` 为保留方法（签名不符直接报错）；
+  `print` 参数在 parser 脱糖为字符串调用，落到既有 `ix_print_str`，native / WASM 零新增打印 helper。
+- **struct 默认格式**：struct 无显式 `__fmt__` 时，IR 内联输出 `{field: value, ...}`（字段值复用既有
+  `ix_print_*` helper，支持嵌套 struct），解释器同步格式化，抹平此前 interp 能打印而 exe/pkg 不能的差异。
+- **自创标量强制声明**：自创标量必须显式声明 `__fmt__` 才能 `print`，否则解析期报错；输出形式属用户语义。
+  新增 `fmt_smoke.rs`：默认格式 / 显式 `__fmt__` / 自创标量的三后端对拍与两类拒绝用例。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

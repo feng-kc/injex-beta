@@ -1587,6 +1587,16 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                     if let Some(ret) = &m.ret {
                         check_ty(ret, m.pos)?;
                     }
+                    if m.name == "__fmt__"
+                        && (m.params.len() != 1
+                            || m.params[0].ty != Type::SelfType
+                            || m.ret.as_ref() != Some(&Type::Str))
+                    {
+                        return Err(ParseError {
+                            pos: m.pos,
+                            message: "__fmt__ 必须是 `fn __fmt__(self) -> string`".to_owned(),
+                        });
+                    }
                 }
             }
             _ => {}
@@ -2030,11 +2040,18 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     // 运算符 dispatch 覆盖自定义类型类别：struct ∪ 自创标量（candidate A 的类型类别谓词）。
     let mut custom_type_names: std::collections::HashSet<String> =
         struct_fields.keys().cloned().collect();
+    let mut custom_scalar_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in &program.items {
         if let Item::TypeDecl(decl) = item {
             custom_type_names.insert(decl.name.clone());
+            custom_scalar_names.insert(decl.name.clone());
         }
     }
+    let fmt_methods: std::collections::HashSet<String> = methods
+        .iter()
+        .filter(|((_ty, method), _)| method == "__fmt__")
+        .map(|((ty, _), _)| ty.clone())
+        .collect();
     // 修饰名不得与顶层函数重名。
     let fn_names: std::collections::HashSet<String> = program
         .items
@@ -2086,6 +2103,8 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         methods: &HashMap<(String, String), MethodInfo>,
         fields: &HashMap<String, HashMap<String, Type>>,
         structs: &std::collections::HashSet<String>,
+        fmt_methods: &std::collections::HashSet<String>,
+        custom_scalar_names: &std::collections::HashSet<String>,
     ) -> Result<(), ParseError> {
         // 白名单运算符脱糖：左侧为自定义类型（struct ∪ 自创标量）时映射为同名方法调用（a1）。
         // 脱糖发生在 parser 归一化阶段，IR / 解释器看到的仍是普通 Call（修饰名自由函数）。
@@ -2093,8 +2112,8 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             if let Some(operator) = operator_for_binop(*op) {
                 let mut object = (**lhs).clone();
                 let mut arg = (**rhs).clone();
-                norm_expr(&mut object, env, methods, fields, structs)?;
-                norm_expr(&mut arg, env, methods, fields, structs)?;
+                norm_expr(&mut object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(&mut arg, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 let lhs_ty = infer_type(&object, env, methods, fields);
                 let rhs_ty = infer_type(&arg, env, methods, fields);
                 let is_custom_type = |ty: &Option<Type>| {
@@ -2119,7 +2138,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         args: vec![arg],
                         op: Some(operator),
                     };
-                    return norm_expr(expr, env, methods, fields, structs);
+                    return norm_expr(expr, env, methods, fields, structs, fmt_methods, custom_scalar_names);
                 }
                 if is_custom_type(&rhs_ty) {
                     return Err(ParseError {
@@ -2145,7 +2164,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         if let ExprKind::Unary { op, operand } = &expr.kind {
             if let Some(operator) = operator_for_unop(*op) {
                 let mut object = (**operand).clone();
-                norm_expr(&mut object, env, methods, fields, structs)?;
+                norm_expr(&mut object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 let ty = infer_type(&object, env, methods, fields);
                 if !matches!(&ty, Some(Type::Named(n)) if structs.contains(n)) {
                     expr.kind = ExprKind::Unary {
@@ -2171,16 +2190,16 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         args: Vec::new(),
                         op: Some(operator),
                     };
-                    return norm_expr(expr, env, methods, fields, structs);
+                    return norm_expr(expr, env, methods, fields, structs, fmt_methods, custom_scalar_names);
                 }
             }
         }
         match &mut expr.kind {
             ExprKind::MethodCall { object, name, args, op } => {
                 let origin = *op;
-                norm_expr(object, env, methods, fields, structs)?;
+                norm_expr(object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 for a in args.iter_mut() {
-                    norm_expr(a, env, methods, fields, structs)?;
+                    norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 }
                 let receiver = infer_type(object, env, methods, fields).ok_or_else(|| ParseError {
                     pos: expr.pos,
@@ -2276,7 +2295,37 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             }
             ExprKind::Call { name, args } => {
                 for a in args.iter_mut() {
-                    norm_expr(a, env, methods, fields, structs)?;
+                    norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                }
+                if name == "print" {
+                    // `__fmt__`：有显式方法则脱糖为字符串调用；struct 无方法走 IR/解释器默认格式；
+                    // 自创标量无方法则直接拒绝（输出形式由用户定义）。
+                    let print_pos = expr.pos;
+                    for a in args.iter_mut() {
+                        if let Some(Type::Named(ty)) = infer_type(a, env, methods, fields) {
+                            if fmt_methods.contains(&ty) {
+                                let object = Box::new(a.clone());
+                                *a = Expr {
+                                    kind: ExprKind::MethodCall {
+                                        object,
+                                        name: "__fmt__".to_owned(),
+                                        args: Vec::new(),
+                                        op: None,
+                                    },
+                                    pos: print_pos,
+                                };
+                                norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                            } else if custom_scalar_names.contains(&ty) {
+                                return Err(ParseError {
+                                    pos: print_pos,
+                                    message: format!(
+                                        "自创标量 '{}' 必须显式声明 `__fmt__` 才能 print",
+                                        ty
+                                    ),
+                                });
+                            }
+                        }
+                    }
                 }
                 if let Some((ty_name, method)) = name.split_once("::") {
                     if structs.contains(ty_name) {
@@ -2299,20 +2348,20 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             }
             ExprKind::FieldAccess { object, .. }
             | ExprKind::Unary { operand: object, .. } => {
-                norm_expr(object, env, methods, fields, structs)?;
+                norm_expr(object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                norm_expr(lhs, env, methods, fields, structs)?;
-                norm_expr(rhs, env, methods, fields, structs)?;
+                norm_expr(lhs, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(rhs, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
             }
             ExprKind::StructLiteral { fields: inits, .. } => {
                 for (_, v) in inits.iter_mut() {
-                    norm_expr(v, env, methods, fields, structs)?;
+                    norm_expr(v, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 }
             }
             ExprKind::VecLiteral { items } => {
                 for v in items.iter_mut() {
-                    norm_expr(v, env, methods, fields, structs)?;
+                    norm_expr(v, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 }
             }
             _ => {}
@@ -2326,36 +2375,38 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         methods: &HashMap<(String, String), MethodInfo>,
         fields: &HashMap<String, HashMap<String, Type>>,
         structs: &std::collections::HashSet<String>,
+        fmt_methods: &std::collections::HashSet<String>,
+        custom_scalar_names: &std::collections::HashSet<String>,
     ) -> Result<(), ParseError> {
         let mut local = env.clone();
         for stmt in &mut block.stmts {
             match stmt {
                 Stmt::Let(decl) => {
-                    norm_expr(&mut decl.init, &local, methods, fields, structs)?;
+                    norm_expr(&mut decl.init, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                     local.insert(decl.name.clone(), decl.ty.clone());
                 }
-                Stmt::Return { value: Some(e), .. } => norm_expr(e, &local, methods, fields, structs)?,
+                Stmt::Return { value: Some(e), .. } => norm_expr(e, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
                 Stmt::If { cond, then, otherwise, .. } => {
-                    norm_expr(cond, &local, methods, fields, structs)?;
-                    norm_block(then, &local, methods, fields, structs)?;
+                    norm_expr(cond, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_block(then, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                     if let Some(o) = otherwise {
-                        norm_block(o, &local, methods, fields, structs)?;
+                        norm_block(o, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                     }
                 }
                 Stmt::While { cond, body, .. } => {
-                    norm_expr(cond, &local, methods, fields, structs)?;
-                    norm_block(body, &local, methods, fields, structs)?;
+                    norm_expr(cond, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_block(body, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                 }
-                Stmt::Throw { value, .. } => norm_expr(value, &local, methods, fields, structs)?,
+                Stmt::Throw { value, .. } => norm_expr(value, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
                 Stmt::Try { body, catches, .. } => {
-                    norm_block(body, &local, methods, fields, structs)?;
+                    norm_block(body, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                     for c in catches {
                         let mut cenv = local.clone();
                         cenv.insert(c.var.clone(), c.ty.clone());
-                        norm_block(&mut c.body, &cenv, methods, fields, structs)?;
+                        norm_block(&mut c.body, &cenv, methods, fields, structs, fmt_methods, custom_scalar_names)?;
                     }
                 }
-                Stmt::Expr(e) => norm_expr(e, &local, methods, fields, structs)?,
+                Stmt::Expr(e) => norm_expr(e, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
                 _ => {}
             }
         }
@@ -2370,7 +2421,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 for p in &f.params {
                     env.insert(p.name.clone(), p.ty.clone());
                 }
-                norm_block(&mut f.body, &env, &methods, &struct_fields, &custom_type_names)?;
+                norm_block(&mut f.body, &env, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?;
             }
             Item::Impl(block) => {
                 for m in &mut block.methods {
@@ -2383,10 +2434,10 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         };
                         env.insert(p.name.clone(), ty);
                     }
-                    norm_block(&mut m.body, &env, &methods, &struct_fields, &custom_type_names)?;
+                    norm_block(&mut m.body, &env, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?;
                 }
             }
-            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &custom_type_names)?,
+            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?,
             _ => {}
         }
     }

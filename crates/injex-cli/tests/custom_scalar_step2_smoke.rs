@@ -11,6 +11,7 @@ const SOURCE: &str = "type U12 = scalar(bits: 12, signed: false);\n\
 type I7 = scalar(bits: 7, signed: true);\n\
 type U7 = scalar(bits: 7, signed: false);\n\
 type U40 = scalar(bits: 40, signed: false);\n\
+impl U12 { fn __fmt__(self) -> string { return \"1\"; } }\n\
 struct S { v: U12 }\n\
 fn main() {\n\
   print(size_of(U12));\n\
