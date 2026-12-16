@@ -60,7 +60,10 @@ fn type_decl_and_custom_suffix_literals_parse_and_run() {
 #[test]
 fn custom_literal_as_global_const_initializer() {
     // 全局常量初值走 const_operand，须支持 CustomLit 及其一元负号。
-    let src = "const N: i32 = 42u12;\n\
+    // 第②步起后缀须有对应类型声明，否则报"未定义的自创标量后缀"。
+    let src = "type U12 = scalar(bits: 12, signed: false);\n\
+               type I7 = scalar(bits: 7, signed: true);\n\
+               const N: i32 = 42u12;\n\
                const M: i32 = -9i7;\n\
                fn main() { print(N); print(M); }\n";
     let out = ok(&run_src("global", src), "全局 const 用自定义字面量");

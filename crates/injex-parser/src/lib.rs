@@ -2,7 +2,7 @@
 //!
 //! 将 token 流解析为 AST，使用手写递归下降算法，错误携带行列号。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub use injex_lexer::Position;
@@ -1336,12 +1336,13 @@ impl Parser {
 fn check_vec_elem(
     ty: &Type,
     defs: &HashMap<String, &StructDef>,
+    customs: &HashSet<String>,
     pos: Position,
 ) -> Result<(), ParseError> {
     match ty {
         Type::I32 | Type::U8 | Type::I64 | Type::Bool | Type::Str => Ok(()),
-        Type::Named(name) if defs.contains_key(name) => Ok(()),
-        Type::Vec(inner) => check_vec_elem(inner, defs, pos),
+        Type::Named(name) if defs.contains_key(name) || customs.contains(name) => Ok(()),
+        Type::Vec(inner) => check_vec_elem(inner, defs, customs, pos),
         Type::Named(name) => Err(ParseError {
             pos,
             message: format!("Vec 元素类型 '{}' 未定义", name),
@@ -1398,8 +1399,6 @@ fn prepare_inheritance(items: &mut [Item]) -> Result<(), ParseError> {
 /// - 未知类型（含未定义的 struct）
 /// - 递归定义（含间接递归）
 fn validate_program(program: &Program) -> Result<(), ParseError> {
-    use std::collections::{HashMap, HashSet};
-
     // 1. 收集 struct 定义，检查重名与字段重复。
     let mut defs: HashMap<String, &StructDef> = HashMap::new();
     for item in &program.items {
@@ -1421,6 +1420,33 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                         ),
                     });
                 }
+            }
+        }
+    }
+
+    // 1a. 自创标量声明：bit 宽 1..=64，重名/同后缀及与 struct 同名一并拒绝。
+    let mut customs: HashSet<String> = HashSet::new();
+    let mut suffixes: HashSet<String> = HashSet::new();
+    for item in &program.items {
+        if let Item::TypeDecl(decl) = item {
+            if !(1..=64).contains(&decl.bits) {
+                return Err(ParseError {
+                    pos: decl.pos,
+                    message: format!("自创标量 '{}' 的 bit 宽须在 1..=64，发现 {}", decl.name, decl.bits),
+                });
+            }
+            if defs.contains_key(&decl.name) || !customs.insert(decl.name.clone()) {
+                return Err(ParseError {
+                    pos: decl.pos,
+                    message: format!("类型 '{}' 重复定义（struct 与自创标量不可同名）", decl.name),
+                });
+            }
+            let suffix = format!("{}{}", if decl.signed { 'i' } else { 'u' }, decl.bits);
+            if !suffixes.insert(suffix.clone()) {
+                return Err(ParseError {
+                    pos: decl.pos,
+                    message: format!("自创标量后缀 '{}' 与已有声明冲突", suffix),
+                });
             }
         }
     }
@@ -1447,11 +1473,11 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
     // 2. 校验所有类型标注（struct 字段、变量、函数参数与返回值）中的命名类型。
     let check_ty = |ty: &Type, pos: Position| -> Result<(), ParseError> {
         match ty {
-            Type::Named(name) if !defs.contains_key(name) => Err(ParseError {
+            Type::Named(name) if !defs.contains_key(name) && !customs.contains(name) => Err(ParseError {
                 pos,
-                message: format!("未知类型 '{}'（未定义的 struct）", name),
+                message: format!("未知类型 '{}'（未定义的 struct 或自创标量）", name),
             }),
-            Type::Vec(inner) => check_vec_elem(inner, &defs, pos),
+            Type::Vec(inner) => check_vec_elem(inner, &defs, &customs, pos),
             Type::F64 => Err(ParseError {
                 pos,
                 message: format!("类型 '{}' 尚未实现", ty),

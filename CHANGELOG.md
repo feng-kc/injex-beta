@@ -23,6 +23,18 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   掩码布局、`size_of` 语义与类型身份留待后续步骤。新增 `custom_scalar_step1_smoke.rs`：类型声明/后缀字面量、
   全局常量初值、内建后缀不变、非法后缀拒绝，以及解释器 / 原生 / WASM 三后端输出对拍。
 
+### Added（自创标量类型 ②：升位存储 + 掩码 + `size_of` 逻辑值）
+
+- **逻辑 bit 宽语义**：`type U12 = scalar(bits: 12, signed: false);` 的 bit 宽定义值域——无符号字面量按低 N 位
+  掩码裁剪，有符号再按第 N 位符号扩展；物理统一以 i32（≤32 位）/ i64（>32 位）承载，三后端共用同一口径，
+  不引入物理 iN 或 ABI 分裂。负号字面量（如 `-5u12`）同样按位宽裁剪，避免后端间 `4091` / `-5` 分歧。
+- **`size_of` 逻辑值**：自创标量返回 `ceil(bits/8)` 逻辑字节（`U12`→2、`I7`→1、`U40`→5），
+  物理槽 4/8 字节不暴露；struct 含自创标量字段仍按原规范槽位布局（该 struct 的 `size_of` 不变）。
+  `sizeof_smoke.rs` 的既有一致性回归保持通过。
+- **校验与回归**：声明要求 bit 宽 1..=64，拒绝重名、与 struct 同名、同 bit 宽+符号性的重复后缀声明；
+  未声明的后缀在求值/降级时报错。新增 `custom_scalar_step2_smoke.rs`：掩码、`size_of`、
+  i64 物理承载、struct 字段与三后端对拍。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

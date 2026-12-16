@@ -2,7 +2,8 @@
 
 > 状态：**方案已逐项拍板，按 7 个 commit 顺序实施**。第一步语法选 A（候选 C 不再讨论）；
 > 第二步 1a / 1b / 1c / 白名单 / `__fmt__` / 符号性均按用户拍板结论定稿。
-> 第①步（type 语法 + 声明/字面量）已落地；后续步骤见文末「实施顺序」。
+> 第①步（type 语法 + 声明/字面量）与第②步（升位+掩码 + `size_of` 逻辑值）已落地；
+> 后续步骤见文末「实施顺序」。
 > 依据：`docs/CUSTOM_SCALAR_RECONCILIATION.md`（对账）、`docs/CUSTOM_SCALAR_TYPE_DESIGN.md`（能力+难点）。
 > 前置事实：`std_types`/`const`/`std` 轮次已完成推送（`3edc0de`/`8c9198b`/`fcf0c2b`），本方案不触碰。
 
@@ -150,7 +151,8 @@ B 的"醒目区分"价值有限且多一个关键字；**C 用户已明确不再
 ## 实施顺序（每个 commit 均带回归锁 + 三后端对拍测试）
 
 1. ① type 语法 + 声明/字面量（lexer 码值 66/67）——**已落地**（`custom_scalar_step1_smoke.rs`，5 项含三后端对拍）。
-2. ② 升位 + 掩码布局 + `size_of` 一致性。
+2. ② 升位 + 掩码布局 + `size_of` 一致性——**已落地**（`custom_scalar_step2_smoke.rs`，3 项含三后端对拍）：
+   bit 宽 1..=64，≤32 位物理 i32 / >32 位 i64；`size_of` 返回 `ceil(bits/8)` 逻辑字节；未声明后缀与重复声明拒绝。
 3. ③ 运算 dispatch 破谓词门槛 + 白名单扩 `!= <= >= %`。
 4. ④ 位运算 token 全链路（5 个运算符，独立 commit）。
 5. ⑤ `__fmt__` 钩子 + struct 默认格式。

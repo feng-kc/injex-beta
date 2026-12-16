@@ -115,6 +115,8 @@ pub struct Interpreter {
     structs: HashMap<String, StructDef>,
     /// 规范布局注册表；`size_of()` 与字段槽位索引的唯一来源。
     struct_infos: Vec<injex_ir::StructInfo>,
+    /// 自创标量注册表：逻辑 bit 宽 → `size_of` 与字面量掩码。
+    custom_scalars: Vec<injex_ir::CustomScalarInfo>,
     globals: Scope,
     /// `const` 声明的全局名集合；赋值时拒绝。
     const_globals: HashSet<String>,
@@ -176,11 +178,14 @@ impl Interpreter {
         }
 
         // 规范布局失败不阻断解释执行（--no-typecheck 兼容）；只有真正求值 size_of 时才报错。
-        let struct_infos = injex_ir::collect_struct_infos(program).unwrap_or_default();
+        let custom_scalars = injex_ir::collect_custom_scalar_infos(program).unwrap_or_default();
+        let struct_infos =
+            injex_ir::collect_struct_infos_with_customs(program, &custom_scalars).unwrap_or_default();
         let mut interp = Self {
             funcs,
             structs,
             struct_infos,
+            custom_scalars,
             globals: HashMap::new(),
             const_globals: HashSet::new(),
             output: Vec::new(),
@@ -376,7 +381,7 @@ impl Interpreter {
         match flow {
             Flow::Normal => Ok(Value::Void),
             Flow::Return(v) => Ok(match &f.ret {
-                Some(ty) => coerce_to_type(v, ty, f.pos)?,
+                Some(ty) => coerce_to_type(v, ty, f.pos, &self.custom_scalars)?,
                 None => v,
             }),
             Flow::Throw(v) => Err(self.raise(v, f.pos)),
@@ -471,7 +476,7 @@ impl Interpreter {
                     Ok(v) => v,
                     Err(flow) => return flow,
                 };
-                let value = match coerce_to_type(value, &decl.ty, decl.pos) {
+                let value = match coerce_to_type(value, &decl.ty, decl.pos, &self.custom_scalars) {
                     Ok(v) => v,
                     Err(e) => return Flow::Error(e),
                 };
@@ -577,6 +582,18 @@ impl Interpreter {
         }
     }
 
+    /// 自定义后缀字面量按逻辑位宽裁剪；>32 位物理承载为 i64。
+    fn custom_value(&self, value: i64, suffix: &str, pos: Position) -> Result<Value, RuntimeError> {
+        let Some(custom) = injex_ir::custom_by_suffix(&self.custom_scalars, suffix) else {
+            return Err(RuntimeError {
+                pos,
+                message: format!("未定义的自创标量后缀 '{}'", suffix),
+            });
+        };
+        let masked = custom.mask(value);
+        Ok(if custom.bits > 32 { Value::I64(masked) } else { Value::Int(masked) })
+    }
+
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
         match &expr.kind {
             ExprKind::MethodCall { .. } => Err(RuntimeError {
@@ -587,7 +604,7 @@ impl Interpreter {
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
             // 自创标量字面量第①步按 i32 承载。
-            ExprKind::CustomLit { value, .. } => Ok(Value::Int(*value)),
+            ExprKind::CustomLit { value, suffix } => self.custom_value(*value, suffix, expr.pos),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();
@@ -600,7 +617,17 @@ impl Interpreter {
                 message: format!("未定义的变量 '{}'", name),
             }),
             ExprKind::SizeOf(ty) => {
-                let size = injex_ir::ast_logical_size(ty, &self.struct_infos).ok_or_else(|| RuntimeError {
+                if let AstType::Named(name) = &**ty {
+                    if let Some(custom) = self.custom_scalars.iter().find(|c| c.name == *name) {
+                        return Ok(Value::Int(custom.logical_bytes() as i64));
+                    }
+                }
+                let size = injex_ir::ast_logical_size_with_customs(
+                    ty,
+                    &self.struct_infos,
+                    &self.custom_scalars,
+                )
+                .ok_or_else(|| RuntimeError {
                     pos: expr.pos,
                     message: format!("size_of 不支持类型 '{}'", ty),
                 })?;
@@ -631,7 +658,7 @@ impl Interpreter {
                         }
                     })?;
                     let v = self.eval(fexpr)?;
-                    let v = coerce_to_type(v, &def.fields[idx].ty, fexpr.pos)?;
+                    let v = coerce_to_type(v, &def.fields[idx].ty, fexpr.pos, &self.custom_scalars)?;
                     values[idx] = v;
                 }
                 Ok(Value::Struct(name.clone(), values))
@@ -653,6 +680,12 @@ impl Interpreter {
                 }
             }
             ExprKind::Unary { op, operand } => {
+                // 自创标量的负号按逻辑位宽裁剪（与 IR 常量路径一致）。
+                if *op == UnOp::Neg {
+                    if let ExprKind::CustomLit { value, suffix } = &operand.kind {
+                        return self.custom_value(-value, suffix, expr.pos);
+                    }
+                }
                 let v = self.eval(operand)?;
                 match op {
                     UnOp::Neg => match v {
@@ -855,7 +888,7 @@ impl Interpreter {
                 // 按形参类型做校验 / 上下文推断；struct clone 保证值拷贝语义。
                 let mut checked = Vec::new();
                 for (v, p) in values.iter().zip(f.params.iter()) {
-                    let cv = coerce_to_type(v.clone(), &p.ty, expr.pos)?;
+                    let cv = coerce_to_type(v.clone(), &p.ty, expr.pos, &self.custom_scalars)?;
                     checked.push(match cv {
                         Value::Struct(_, _) => cv.clone(),
                         other => other,
@@ -1084,16 +1117,30 @@ fn as_vec_bytes(v: Option<&Value>, pos: Position) -> Result<Vec<u8>, RuntimeErro
 ///
 /// 与 `coerce_to_type` 的区别：这里只做形状匹配、不做字面量上下文推断，
 /// 且支持 Named（struct，含 Process/Handle 等预置类型）与嵌套 Vec。
-fn value_matches_type(value: &Value, ty: &AstType) -> bool {
+fn value_matches_type(
+    value: &Value,
+    ty: &AstType,
+    customs: &[injex_ir::CustomScalarInfo],
+) -> bool {
     match ty {
         AstType::I32 => matches!(value, Value::Int(_)),
         AstType::I64 => matches!(value, Value::I64(_) | Value::Int(_)),
         AstType::U8 => matches!(value, Value::U8(_)),
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
-        AstType::Named(name) => matches!(value, Value::Struct(n, _) if n == name),
+        AstType::Named(name) => {
+            if let Some(custom) = customs.iter().find(|c| c.name == *name) {
+                match custom.physical_type() {
+                    injex_ir::IrType::I32 => matches!(value, Value::Int(_)),
+                    injex_ir::IrType::I64 => matches!(value, Value::I64(_) | Value::Int(_)),
+                    _ => false,
+                }
+            } else {
+                matches!(value, Value::Struct(n, _) if n == name)
+            }
+        }
         AstType::Vec(inner) => match value {
-            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner)),
+            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner, customs)),
             _ => false,
         },
         // self 在方法注册时已替换为具体类型；f64 尚未实现。
@@ -1102,7 +1149,12 @@ fn value_matches_type(value: &Value, ty: &AstType) -> bool {
 }
 
 /// 将运行时值按声明类型做一致性校验 / 上下文推断（不做跨语义隐式转换）。
-fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, RuntimeError> {
+fn coerce_to_type(
+    value: Value,
+    ty: &AstType,
+    pos: Position,
+    customs: &[injex_ir::CustomScalarInfo],
+) -> Result<Value, RuntimeError> {
     // 上下文推断：整数字面量按 u8 声明推断（仅 0..=255）。
     if let (AstType::U8, Value::Int(v)) = (ty, &value) {
         if (0..=255).contains(v) {
@@ -1123,9 +1175,21 @@ fn coerce_to_type(value: Value, ty: &AstType, pos: Position) -> Result<Value, Ru
         AstType::U8 => matches!(value, Value::U8(_)),
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
-        AstType::Named(name) => matches!(&value, Value::Struct(n, _) if n == name),
+        AstType::Named(name) => {
+            if let Some(custom) = customs.iter().find(|c| c.name == *name) {
+                // 自创标量按物理槽校验；不做跨语义隐式转换，仅沿用既有的 int→i64 上下文推断。
+                match (&value, custom.physical_type()) {
+                    (Value::Int(_), injex_ir::IrType::I32)
+                    | (Value::I64(_), injex_ir::IrType::I64) => true,
+                    (Value::Int(v), injex_ir::IrType::I64) => return Ok(Value::I64(*v)),
+                    _ => false,
+                }
+            } else {
+                matches!(&value, Value::Struct(n, _) if n == name)
+            }
+        }
         AstType::Vec(inner) => match &value {
-            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner)),
+            Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner, customs)),
             _ => false,
         },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型

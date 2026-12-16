@@ -91,6 +91,79 @@ impl StructInfo {
     }
 }
 
+/// 自创标量类型的语义描述：逻辑 bit 宽 + 符号性进类型身份，物理统一 i32/i64。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomScalarInfo {
+    pub name: String,
+    pub bits: u32,
+    pub signed: bool,
+}
+
+impl CustomScalarInfo {
+    /// 字面量后缀：`u12` / `i7`。
+    pub fn suffix(&self) -> String {
+        format!("{}{}", if self.signed { 'i' } else { 'u' }, self.bits)
+    }
+
+    /// `size_of` 返回的逻辑字节数（bit 宽向上取整到字节）。
+    pub fn logical_bytes(&self) -> u32 {
+        self.bits.div_ceil(8)
+    }
+
+    /// 物理承载类型：不超过 32 位用 i32，其余用 i64；三后端共用此口径。
+    pub fn physical_type(&self) -> IrType {
+        if self.bits <= 32 { IrType::I32 } else { IrType::I64 }
+    }
+
+    /// 按逻辑位宽裁剪：无符号取低 N 位；有符号在低 N 位基础上按符号扩展。
+    pub fn mask(&self, value: i64) -> i64 {
+        if self.bits >= 64 {
+            return value;
+        }
+        let width = self.bits;
+        let modulus = 1i128 << width;
+        let mut masked = (value as i128) & (modulus - 1);
+        if self.signed && masked >= (1i128 << (width - 1)) {
+            masked -= modulus;
+        }
+        masked as i64
+    }
+}
+
+/// 按字面量后缀查自创标量类型。
+pub fn custom_by_suffix<'a>(customs: &'a [CustomScalarInfo], suffix: &str) -> Option<&'a CustomScalarInfo> {
+    customs.iter().find(|c| c.suffix() == suffix)
+}
+
+/// 收集自创标量声明；bit 宽限于 1..=64，重名与同后缀声明一并拒绝。
+pub fn collect_custom_scalar_infos(program: &Program) -> Result<Vec<CustomScalarInfo>, LowerError> {
+    let mut out: Vec<CustomScalarInfo> = Vec::new();
+    for item in &program.items {
+        let Item::TypeDecl(decl) = item else { continue };
+        if !(1..=64).contains(&decl.bits) {
+            return Err(LowerError {
+                pos: decl.pos,
+                message: format!("自创标量 '{}' 的 bit 宽须在 1..=64，发现 {}", decl.name, decl.bits),
+            });
+        }
+        if out.iter().any(|c| c.name == decl.name) {
+            return Err(LowerError {
+                pos: decl.pos,
+                message: format!("自创标量 '{}' 重复定义", decl.name),
+            });
+        }
+        let info = CustomScalarInfo { name: decl.name.clone(), bits: decl.bits, signed: decl.signed };
+        if out.iter().any(|c| c.suffix() == info.suffix()) {
+            return Err(LowerError {
+                pos: decl.pos,
+                message: format!("自创标量后缀 '{}' 与已有声明冲突", info.suffix()),
+            });
+        }
+        out.push(info);
+    }
+    Ok(out)
+}
+
 /// 操作数：常量或虚拟寄存器引用。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operand {
@@ -454,22 +527,31 @@ impl fmt::Display for LowerError {
     }
 }
 
-fn to_ir_type(ty: &AstType, structs: &[StructInfo]) -> Result<IrType, LowerError> {
+fn to_ir_type(
+    ty: &AstType,
+    structs: &[StructInfo],
+    customs: &[CustomScalarInfo],
+) -> Result<IrType, LowerError> {
     match ty {
         AstType::I32 => Ok(IrType::I32),
         AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
-        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(to_ir_type(inner, structs)?))),
-        AstType::Named(name) => structs
-            .iter()
-            .position(|s| s.name == *name)
-            .map(IrType::Struct)
-            .ok_or_else(|| LowerError {
-                pos: Position::default(),
-                message: format!("未定义的 struct 类型 '{}'", name),
-            }),
+        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(to_ir_type(inner, structs, customs)?))),
+        AstType::Named(name) => {
+            if let Some(custom) = customs.iter().find(|c| c.name == *name) {
+                return Ok(custom.physical_type());
+            }
+            structs
+                .iter()
+                .position(|s| s.name == *name)
+                .map(IrType::Struct)
+                .ok_or_else(|| LowerError {
+                    pos: Position::default(),
+                    message: format!("未定义的 struct 或自创标量类型 '{}'", name),
+                })
+        }
         // SelfType 在 impl 方法降级时会被替换为所属 struct 的实际类型。
         AstType::SelfType => Err(LowerError {
             pos: Position::default(),
@@ -558,8 +640,23 @@ pub fn logical_type_size(ty: &IrType, structs: &[StructInfo]) -> Option<u32> {
 }
 
 /// 源码类型在规范布局下的逻辑字节数；供解释器求值时复用同一份布局规则。
+/// 兼容调用方不感知自创标量时使用；有声明时用 [`ast_logical_size_with_customs`]。
 pub fn ast_logical_size(ty: &AstType, structs: &[StructInfo]) -> Option<u32> {
-    to_ir_type(ty, structs)
+    ast_logical_size_with_customs(ty, structs, &[])
+}
+
+/// 自创标量感知版本：`size_of(U12)` 返回逻辑字节数（物理槽 4/8 字节不暴露）。
+pub fn ast_logical_size_with_customs(
+    ty: &AstType,
+    structs: &[StructInfo],
+    customs: &[CustomScalarInfo],
+) -> Option<u32> {
+    if let AstType::Named(name) = ty {
+        if let Some(custom) = customs.iter().find(|c| c.name == *name) {
+            return Some(custom.logical_bytes());
+        }
+    }
+    to_ir_type(ty, structs, customs)
         .ok()
         .and_then(|ir_ty| logical_type_size(&ir_ty, structs))
 }
@@ -567,6 +664,14 @@ pub fn ast_logical_size(ty: &AstType, structs: &[StructInfo]) -> Option<u32> {
 /// 收集 struct 注册表（含字段偏移与规范大小）。`lower_program` 与解释器共用，
 /// 保证 `size_of()` 与字段索引在三后端取自同一份布局。
 pub fn collect_struct_infos(program: &Program) -> Result<Vec<StructInfo>, LowerError> {
+    collect_struct_infos_with_customs(program, &collect_custom_scalar_infos(program).unwrap_or_default())
+}
+
+/// 自创标量感知版本：struct 字段可用自创标量类型，按物理槽（4/8）布局。
+pub fn collect_struct_infos_with_customs(
+    program: &Program,
+    customs: &[CustomScalarInfo],
+) -> Result<Vec<StructInfo>, LowerError> {
     let mut structs: Vec<StructInfo> = Vec::new();
     let mut struct_ids: HashMap<String, usize> = HashMap::new();
     let mut parent_names: Vec<Option<String>> = Vec::new();
@@ -574,7 +679,7 @@ pub fn collect_struct_infos(program: &Program) -> Result<Vec<StructInfo>, LowerE
         if let Item::Struct(def) = item {
             let mut fields = Vec::new();
             for f in def.fields.iter() {
-                let ty = simple_field_type(&f.ty, &structs, f.pos)?;
+                let ty = simple_field_type(&f.ty, &structs, customs, f.pos)?;
                 fields.push(StructFieldInfo {
                     name: f.name.clone(),
                     ty,
@@ -603,8 +708,18 @@ pub fn collect_struct_infos(program: &Program) -> Result<Vec<StructInfo>, LowerE
 }
 
 pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
-    // 1. 构建 struct 注册表（规范布局，wasm32 口径）。
-    let structs = collect_struct_infos(program)?;
+    // 1a. 自创标量注册表（逻辑 bit 宽 + 物理 i32/i64 口径）。
+    let customs = collect_custom_scalar_infos(program)?;
+    // 1b. 构建 struct 注册表（规范布局，wasm32 口径）。
+    let structs = collect_struct_infos_with_customs(program, &customs)?;
+    for custom in &customs {
+        if structs.iter().any(|s| s.name == custom.name) {
+            return Err(LowerError {
+                pos: Position::default(),
+                message: format!("自创标量 '{}' 与 struct 重名", custom.name),
+            });
+        }
+    }
     let exception_names: Vec<String> = structs
         .iter()
         .map(|s| if s.is_error { s.name.clone() } else { String::new() })
@@ -617,10 +732,10 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         let params = f
             .params
             .iter()
-            .map(|p| to_ir_type(&p.ty, &structs))
+            .map(|p| to_ir_type(&p.ty, &structs, &customs))
             .collect::<Result<Vec<_>, _>>()?;
         let ret = match &f.ret {
-            Some(t) => to_ir_type(t, &structs)?,
+            Some(t) => to_ir_type(t, &structs, &customs)?,
             None => IrType::Void,
         };
         sigs.insert(f.name.clone(), (params, ret));
@@ -666,8 +781,8 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
 
     for item in &program.items {
         if let Item::Var(v) = item {
-            let ty = to_ir_type(&v.ty, &structs)?;
-            let init = const_operand(&v.init, &mut strings)?;
+            let ty = to_ir_type(&v.ty, &structs, &customs)?;
+            let init = const_operand(&v.init, &mut strings, &customs)?;
             let id = next_var;
             next_var += 1;
             globals.push(Global {
@@ -696,6 +811,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             globals: &global_map,
             const_globals: &const_globals,
             structs: &structs,
+            customs: &customs,
             struct_names: structs.iter().map(|s| s.name.clone()).collect(),
             types: initial_types,
             locals: HashMap::new(),
@@ -751,6 +867,7 @@ fn effective_functions(program: &Program) -> Vec<FnDecl> {
 fn simple_field_type(
     ty: &AstType,
     structs: &[StructInfo],
+    customs: &[CustomScalarInfo],
     pos: Position,
 ) -> Result<IrType, LowerError> {
     match ty {
@@ -759,15 +876,20 @@ fn simple_field_type(
         AstType::U8 => Ok(IrType::U8),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
-        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(simple_field_type(inner, structs, pos)?))),
-        AstType::Named(name) => structs
-            .iter()
-            .position(|s| s.name == *name)
-            .map(IrType::Struct)
-            .ok_or_else(|| LowerError {
-                pos,
-                message: format!("struct 字段使用了未定义类型 '{}'", name),
-            }),
+        AstType::Vec(inner) => Ok(IrType::Vec(Box::new(simple_field_type(inner, structs, customs, pos)?))),
+        AstType::Named(name) => {
+            if let Some(custom) = customs.iter().find(|c| c.name == *name) {
+                return Ok(custom.physical_type());
+            }
+            structs
+                .iter()
+                .position(|s| s.name == *name)
+                .map(IrType::Struct)
+                .ok_or_else(|| LowerError {
+                    pos,
+                    message: format!("struct 字段使用了未定义类型 '{}'", name),
+                })
+        }
         AstType::SelfType => Err(LowerError {
             pos,
             message: "struct 字段不能使用 self 类型".to_owned(),
@@ -779,13 +901,36 @@ fn simple_field_type(
     }
 }
 
-fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, LowerError> {
+fn custom_const_operand(
+    value: i64,
+    suffix: &str,
+    customs: &[CustomScalarInfo],
+    pos: Position,
+) -> Result<Operand, LowerError> {
+    let Some(custom) = custom_by_suffix(customs, suffix) else {
+        return Err(LowerError {
+            pos,
+            message: format!("未定义的自创标量后缀 '{}'", suffix),
+        });
+    };
+    let masked = custom.mask(value);
+    Ok(if custom.bits > 32 {
+        Operand::ConstI64(masked)
+    } else {
+        Operand::ConstI32(masked)
+    })
+}
+
+fn const_operand(
+    expr: &Expr,
+    strings: &mut Vec<String>,
+    customs: &[CustomScalarInfo],
+) -> Result<Operand, LowerError> {
     match &expr.kind {
         ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
         ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
         ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
-        // 自创标量字面量第①步按 i32 承载（bit 宽/符号语义后续步骤兑现）。
-        ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(*value)),
+        ExprKind::CustomLit { value, suffix } => custom_const_operand(*value, suffix, customs, expr.pos),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::StrLit(s) => {
             let idx = intern(s, strings);
@@ -798,7 +943,9 @@ fn const_operand(expr: &Expr, strings: &mut Vec<String>) -> Result<Operand, Lowe
         } => match &operand.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(-v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(-v)),
-            ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(-value)),
+            ExprKind::CustomLit { value, suffix } => {
+                custom_const_operand(-value, suffix, customs, expr.pos)
+            }
             _ => Err(LowerError {
                 pos: expr.pos,
                 message: "全局变量初值必须是常量".to_owned(),
@@ -827,6 +974,7 @@ struct FnLowerer<'a> {
     /// `const` 声明的全局名集合；对其赋值在 lowering 阶段拒绝。
     const_globals: &'a HashSet<String>,
     structs: &'a [StructInfo],
+    customs: &'a [CustomScalarInfo],
     struct_names: Vec<String>,
     types: HashMap<VarId, IrType>,
     locals: HashMap<String, VarId>,
@@ -927,7 +1075,7 @@ impl<'a> FnLowerer<'a> {
         // 函数入口清空错误槽：正常调用链不应携带未捕获异常进入新函数。
         self.emit(Instr::ClearError);
         let ret = match &f.ret {
-            Some(t) => to_ir_type(t, self.structs)?,
+            Some(t) => to_ir_type(t, self.structs, self.customs)?,
             None => IrType::Void,
         };
         self.current_ret = ret.clone();
@@ -936,7 +1084,7 @@ impl<'a> FnLowerer<'a> {
         let mut param_names = Vec::new();
         let mut param_types = Vec::new();
         for p in &f.params {
-            let ty = to_ir_type(&p.ty, self.structs)?;
+            let ty = to_ir_type(&p.ty, self.structs, self.customs)?;
             param_types.push(ty.clone());
             let value_id = self.next_id();
             self.types.insert(value_id, ty.clone());
@@ -987,7 +1135,7 @@ impl<'a> FnLowerer<'a> {
     fn lower_stmt(&mut self, stmt: &Stmt) -> Result<(), LowerError> {
         match stmt {
             Stmt::Let(decl) => {
-                let ty = to_ir_type(&decl.ty, self.structs)?;
+                let ty = to_ir_type(&decl.ty, self.structs, self.customs)?;
                 let init = self.lower_expr_expected(&decl.init, Some(&ty))?;
                 let init = self.coerce_operand(init, ty.clone(), decl.pos)?;
                 let init = self.copy_if_struct(init);
@@ -1108,7 +1256,7 @@ impl<'a> FnLowerer<'a> {
                     } else {
                         self.new_block()
                     };
-                    let clause_ty = to_ir_type(&clause.ty, self.structs)?;
+                    let clause_ty = to_ir_type(&clause.ty, self.structs, self.customs)?;
                     let struct_id = match clause_ty {
                         IrType::Struct(id) => id,
                         _ => {
@@ -1175,7 +1323,13 @@ impl<'a> FnLowerer<'a> {
                 message: "方法调用未归一化：请检查 parser 校验".to_owned(),
             }),
             ExprKind::SizeOf(ty) => {
-                let ir_ty = to_ir_type(ty, self.structs).map_err(|mut e| {
+                // 自创标量返回逻辑字节数；物理槽大小（4/8）不暴露给 size_of。
+                if let AstType::Named(name) = &**ty {
+                    if let Some(custom) = self.customs.iter().find(|c| c.name == *name) {
+                        return Ok(Operand::ConstI32(custom.logical_bytes() as i64));
+                    }
+                }
+                let ir_ty = to_ir_type(ty, self.structs, self.customs).map_err(|mut e| {
                     e.pos = expr.pos;
                     e
                 })?;
@@ -1188,7 +1342,9 @@ impl<'a> FnLowerer<'a> {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
-            ExprKind::CustomLit { value, .. } => Ok(Operand::ConstI32(*value)),
+            ExprKind::CustomLit { value, suffix } => {
+                custom_const_operand(*value, suffix, self.customs, expr.pos)
+            }
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();
@@ -1323,6 +1479,12 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Var(id))
             }
             ExprKind::Unary { op, operand, .. } => {
+                // 自创标量字面量的负号按逻辑位宽裁剪（与常量/解释器路径一致）。
+                if matches!(op, AstUnOp::Neg) {
+                    if let ExprKind::CustomLit { value, suffix } = &operand.kind {
+                        return custom_const_operand(-value, suffix, self.customs, expr.pos);
+                    }
+                }
                 let val = self.lower_expr(operand)?;
                 let ty = match op {
                     AstUnOp::Neg => self.operand_type(&val),
