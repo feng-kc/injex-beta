@@ -55,6 +55,12 @@ const STR_LEN_OFFSET: i32 = 124;
 const NUM_BUF: i32 = 16384;
 // i64 最多 19 位十进制数字 + 1 个符号位 = 20 字节，留 24 字节余量。
 const NUM_BUF_END: i32 = NUM_BUF + 24;
+// 字符串拼接槽：在静态字符串区之后、NUM_BUF 之前；32 个 128 字节槽轮转，
+// 槽布局与静态字符串一致（前 124 字节内容 + 4 字节长度）。
+const CONCAT_SP_ADDR: i32 = 8192;
+const CONCAT_BASE: i32 = 8196;
+const CONCAT_SLOT: i32 = 128;
+const CONCAT_SLOTS: i32 = 32;
 const IOV_BASE: i32 = 24576;
 const NWRITTEN: i32 = 32768;
 /// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
@@ -108,6 +114,9 @@ fn returns_i32(f: &IxFunction) -> bool {
 
 /// 将 IxIR 模块编码为 wasm32-wasi 二进制。
 pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
+    if (ix.strings.len() as i32) * STR_SLOT > CONCAT_SP_ADDR {
+        return Err(err("字符串常量过多：静态字符串区与拼接槽重叠"));
+    }
     let mut module = WasmModule::new();
 
     // 类型段：
@@ -192,6 +201,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     data.active(0, &ConstExpr::i32_const(STRUCT_SP_ADDR), STRUCT_BASE.to_le_bytes());
     // Vec bump 分配器 SP 初值 = VEC_BASE。
     data.active(0, &ConstExpr::i32_const(VEC_SP_ADDR), VEC_BASE.to_le_bytes());
+    // 字符串拼接槽轮转计数器初值。
+    data.active(0, &ConstExpr::i32_const(CONCAT_SP_ADDR), 0i32.to_le_bytes());
     // 异常匹配位图表：每个 struct 槽 8 字节（u64 小端）。异常类预计算自身+
     // 祖先的 bit；非异常类为 0。SetError/ErrorMatches 按 struct id 查表。
     for (idx, bits) in ix.exception_match_bits.iter().enumerate() {
@@ -247,6 +258,13 @@ struct LocalMap {
     tmp_newcap: u32,
     tmp_newptr: u32,
     tmp_oldptr: u32,
+    /// 字符串拼接临时：lhs 槽 / rhs 槽 / 目标槽 / 两侧长度 / 总长（后复用为拷贝下标）。
+    tmp_cat_lhs: u32,
+    tmp_cat_rhs: u32,
+    tmp_cat_dst: u32,
+    tmp_cat_len: u32,
+    tmp_cat_i: u32,
+    tmp_cat_total: u32,
     /// 状态机 CFG 发射用的程序计数器（当前 IR 块索引）。
     pc: u32,
 }
@@ -283,12 +301,24 @@ impl LocalMap {
         next += 1;
         let tmp_oldptr = next;
         next += 1;
+        let tmp_cat_lhs = next;
+        next += 1;
+        let tmp_cat_rhs = next;
+        next += 1;
+        let tmp_cat_dst = next;
+        next += 1;
+        let tmp_cat_len = next;
+        next += 1;
+        let tmp_cat_i = next;
+        next += 1;
+        let tmp_cat_total = next;
+        next += 1;
         let pc = next;
         next += 1;
-        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32 + pc。
+        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32 + 6 个拼接 I32 + pc。
         decls.push((1, ValType::I32));
         decls.push((1, ValType::I64));
-        decls.push((13, ValType::I32));
+        decls.push((19, ValType::I32));
         Self {
             regs: HashMap::new(),
             decls,
@@ -307,6 +337,12 @@ impl LocalMap {
             tmp_newcap,
             tmp_newptr,
             tmp_oldptr,
+            tmp_cat_lhs,
+            tmp_cat_rhs,
+            tmp_cat_dst,
+            tmp_cat_len,
+            tmp_cat_i,
+            tmp_cat_total,
             pc,
         }
     }
@@ -674,6 +710,91 @@ fn br_target(term: &Option<Terminator>) -> Option<BlockId> {
     }
 }
 
+/// 栈顶为 [lhs 槽, rhs 槽]：弹出后做真正的字符串拼接，压入结果槽 offset。
+/// 结果写入轮转的 128 字节槽；内容超过 124 字节时截断，保证不越界写到 NUM_BUF。
+fn emit_str_concat(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
+    sink.local_set(locals.tmp_cat_rhs);
+    sink.local_set(locals.tmp_cat_lhs);
+
+    // tmp_cat_len = lhs 长度，tmp_cat_i = rhs 长度。
+    sink.local_get(locals.tmp_cat_lhs);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_cat_len);
+    sink.local_get(locals.tmp_cat_rhs);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_cat_i);
+
+    // lhs_len = min(lhs_len, 124)。
+    sink.local_get(locals.tmp_cat_len);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.local_set(locals.tmp_cat_len);
+    sink.end();
+
+    // rhs_len = min(rhs_len, 124 - lhs_len)。
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.local_get(locals.tmp_cat_len);
+    sink.i32_sub();
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.local_get(locals.tmp_cat_len);
+    sink.i32_sub();
+    sink.local_set(locals.tmp_cat_i);
+    sink.end();
+
+    // tmp_cat_total = 实际写入长度。
+    sink.local_get(locals.tmp_cat_len);
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_add();
+    sink.local_set(locals.tmp_cat_total);
+
+    // 轮转计数器：idx = (load(SP) + 1) & (CONCAT_SLOTS - 1)。
+    sink.i32_const(CONCAT_SP_ADDR);
+    sink.i32_load(memarg(2, 0));
+    sink.i32_const(1);
+    sink.i32_add();
+    sink.i32_const(CONCAT_SLOTS - 1);
+    sink.i32_and();
+    sink.local_set(locals.tmp_cat_dst); // 暂存 idx
+    sink.i32_const(CONCAT_SP_ADDR);
+    sink.local_get(locals.tmp_cat_dst);
+    sink.i32_store(memarg(2, 0));
+    sink.local_get(locals.tmp_cat_dst);
+    sink.i32_const(CONCAT_SLOT);
+    sink.i32_mul();
+    sink.i32_const(CONCAT_BASE);
+    sink.i32_add();
+    sink.local_set(locals.tmp_cat_dst);
+
+    // 写槽长度，再分别复制两侧内容。
+    sink.local_get(locals.tmp_cat_dst);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.local_get(locals.tmp_cat_total);
+    sink.i32_store(memarg(2, 0));
+    sink.local_get(locals.tmp_cat_dst); // dst
+    sink.local_get(locals.tmp_cat_lhs); // src
+    sink.local_get(locals.tmp_cat_len); // len
+    sink.memory_copy(0, 0);
+    sink.local_get(locals.tmp_cat_dst); // dst
+    sink.local_get(locals.tmp_cat_len); // + lhs_len
+    sink.i32_add();
+    sink.local_get(locals.tmp_cat_rhs); // src
+    sink.local_get(locals.tmp_cat_i); // len
+    sink.memory_copy(0, 0);
+
+    // 结果槽 offset 留在栈顶。
+    sink.local_get(locals.tmp_cat_dst);
+}
+
 fn lower_operand(
     op: &Operand,
     locals: &LocalMap,
@@ -720,7 +841,17 @@ fn encode_instr(
             sink.local_get(locals.get(*ptr)?);
             sink.local_set(locals.get(*id)?);
         }
-        Instr::Bin { id, op, lhs, rhs, .. } => {
+        Instr::Bin { id, op, lhs, rhs, ty } => {
+            if *ty == IrType::Str {
+                if *op != BinOp::Add {
+                    return Err(err("字符串只支持 '+' 拼接"));
+                }
+                lower_operand(lhs, locals, sink)?;
+                lower_operand(rhs, locals, sink)?;
+                emit_str_concat(locals, sink);
+                sink.local_set(locals.get(*id)?);
+                return Ok(());
+            }
             lower_operand(lhs, locals, sink)?;
             lower_operand(rhs, locals, sink)?;
             match op {

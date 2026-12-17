@@ -250,6 +250,22 @@ fn declare_malloc<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     module.add_function("malloc", malloc_ty, Some(Linkage::External));
 }
 
+/// `ix_str_concat` 内部 helper 使用的 libc 声明（size_t 按目标 64 位处理）。
+fn declare_str_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
+    let i8ptr = ctx.ptr_type(AddressSpace::default());
+    let size_ty = ctx.i64_type();
+    module.add_function(
+        "strlen",
+        size_ty.fn_type(&[i8ptr.into()], false),
+        Some(Linkage::External),
+    );
+    module.add_function(
+        "memcpy",
+        i8ptr.fn_type(&[i8ptr.into(), i8ptr.into(), size_ty.into()], false),
+        Some(Linkage::External),
+    );
+}
+
 /// 原生后端的错误槽：与 WASM 线性内存错误槽语义等价，用 LLVM 全局变量实现。
 /// IR 层已把异常控制流显式化（IsError/CondBr 跳转到 catch 分派块），
 /// 后端只需实现槽的读写，无需 setjmp/longjmp 栈展开。
@@ -703,8 +719,10 @@ fn build_module<'ctx>(
 
     declare_printf(ctx, &module);
     declare_malloc(ctx, &module);
+    declare_str_runtime(ctx, &module);
     let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
+    define_str_concat(ctx, &module, &builder)?;
     define_report_uncaught(ctx, &module, &builder, target)?;
 
     let native_layouts: Vec<NativeStructLayout> =
@@ -839,7 +857,9 @@ fn lower_instr<'ctx>(
             builder.build_store(ptr_val, value).map_err(builder_err)?;
         }
         Instr::Bin { id, op, lhs, rhs, ty } => {
-            let result = lower_bin(ctx, builder, *op, lhs, rhs, ty.clone(), values, string_ptrs)?;
+            let result = lower_bin(
+                ctx, builder, module, *op, lhs, rhs, ty.clone(), values, string_ptrs,
+            )?;
             values.insert(*id, result);
         }
         Instr::Unary { id, op, val, ty } => {
@@ -1161,6 +1181,7 @@ fn lower_instr<'ctx>(
 fn lower_bin<'ctx>(
     ctx: &'ctx Context,
     builder: &Builder<'ctx>,
+    module: &Module<'ctx>,
     op: BinOp,
     lhs: &Operand,
     rhs: &Operand,
@@ -1168,6 +1189,28 @@ fn lower_bin<'ctx>(
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+    // 字符串 ABI 为 i8*，不能走下面的 into_int_value 整数路径。
+    if ty == IrType::Str {
+        if op != BinOp::Add {
+            return Err(CodegenError { message: "字符串只支持 '+' 拼接".to_owned() });
+        }
+        let l = lower_operand(ctx, lhs, values, string_ptrs)?.into_pointer_value();
+        let r = lower_operand(ctx, rhs, values, string_ptrs)?.into_pointer_value();
+        let concat = module
+            .get_function("ix_str_concat")
+            .ok_or_else(|| CodegenError { message: "ix_str_concat 未定义".to_owned() })?;
+        return match builder
+            .build_call(concat, &[l.into(), r.into()], "concat")
+            .map_err(builder_err)?
+            .try_as_basic_value()
+        {
+            ValueKind::Basic(value) => Ok(value),
+            ValueKind::Instruction(_) => {
+                Err(CodegenError { message: "字符串拼接未返回结果".to_owned() })
+            }
+        };
+    }
+
     let is_logic = matches!(op, BinOp::And | BinOp::Or);
     if is_logic || ty == IrType::Bool {
         let l = lower_operand(ctx, lhs, values, string_ptrs)?.into_int_value();
@@ -1394,6 +1437,80 @@ fn declare_printf<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         .i32_type()
         .fn_type(&[ctx.ptr_type(AddressSpace::default()).into()], true);
     module.add_function("printf", printf_ty, Some(Linkage::External));
+}
+
+/// 定义内部字符串拼接 helper：`ix_str_concat(i8*, i8*) -> i8*`。
+/// 结果由 malloc 分配（len1+len2+1 字节），保持字符串 ABI 为以 NUL 结尾的 i8*。
+fn define_str_concat<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+) -> Result<(), CodegenError> {
+    let i8ptr = ctx.ptr_type(AddressSpace::default());
+    let i64ty = ctx.i64_type();
+    let concat_fn = module.add_function(
+        "ix_str_concat",
+        i8ptr.fn_type(&[i8ptr.into(), i8ptr.into()], false),
+        Some(Linkage::External),
+    );
+    let bb = ctx.append_basic_block(concat_fn, "entry");
+    builder.position_at_end(bb);
+    let lhs = concat_fn.get_nth_param(0).unwrap().into_pointer_value();
+    let rhs = concat_fn.get_nth_param(1).unwrap().into_pointer_value();
+    let strlen = module
+        .get_function("strlen")
+        .ok_or_else(|| CodegenError { message: "strlen 未声明".to_owned() })?;
+    let memcpy = module
+        .get_function("memcpy")
+        .ok_or_else(|| CodegenError { message: "memcpy 未声明".to_owned() })?;
+
+    let strlen_len = |ptr: PointerValue<'ctx>, name: &str| -> Result<IntValue<'ctx>, CodegenError> {
+        let value = match builder
+            .build_call(strlen, &[ptr.into()], name)
+            .map_err(builder_err)?
+            .try_as_basic_value()
+        {
+            ValueKind::Basic(v) => v,
+            ValueKind::Instruction(_) => {
+                return Err(CodegenError { message: "strlen 未返回长度".to_owned() });
+            }
+        };
+        match value {
+            BasicValueEnum::IntValue(v) => Ok(v),
+            _ => Err(CodegenError { message: "strlen 返回值类型错误".to_owned() }),
+        }
+    };
+
+    let lhs_len = strlen_len(lhs, "len1")?;
+    let rhs_len = strlen_len(rhs, "len2")?;
+    let total = builder
+        .build_int_add(lhs_len, rhs_len, "concat_len")
+        .map_err(builder_err)?;
+    let size = builder
+        .build_int_add(total, i64ty.const_int(1, false), "concat_size")
+        .map_err(builder_err)?;
+    let dst = call_malloc(ctx, builder, module, size, "concat_buf")?;
+    builder
+        .build_call(memcpy, &[dst.into(), lhs.into(), lhs_len.into()], "copy_lhs")
+        .map_err(builder_err)?;
+    // SAFETY: GEP 仅按字节偏移计算 rhs 拷贝目标地址，写入长度由 strlen 结果保证。
+    let dst_tail = unsafe {
+        builder.build_gep(ctx.i8_type(), dst, &[lhs_len], "concat_tail")
+    }
+    .map_err(builder_err)?;
+    builder
+        .build_call(memcpy, &[dst_tail.into(), rhs.into(), rhs_len.into()], "copy_rhs")
+        .map_err(builder_err)?;
+    // SAFETY: GEP 仅计算 total 处的 NUL 字节地址，缓冲区已由 malloc(total+1) 分配。
+    let nul_ptr = unsafe {
+        builder.build_gep(ctx.i8_type(), dst, &[total], "concat_nul")
+    }
+    .map_err(builder_err)?;
+    builder
+        .build_store(nul_ptr, ctx.i8_type().const_zero())
+        .map_err(builder_err)?;
+    builder.build_return(Some(&dst)).map_err(builder_err)?;
+    Ok(())
 }
 
 fn define_print_helpers<'ctx>(

@@ -1567,7 +1567,9 @@ impl<'a> FnLowerer<'a> {
 
                 let l = self.lower_expr(lhs)?;
                 let r = self.lower_expr(rhs)?;
-                let (op, ty) = lower_binop(*op, expr.pos)?;
+                let lhs_ty = self.operand_type(&l);
+                let rhs_ty = self.operand_type(&r);
+                let (op, ty) = lower_binop(*op, &lhs_ty, &rhs_ty, expr.pos)?;
                 let id = self.next_id();
                 self.types.insert(id, ty.clone());
                 self.emit(Instr::Bin {
@@ -1960,7 +1962,25 @@ pub fn symbiosis_signature(
     Some(sig)
 }
 
-fn lower_binop(op: AstBinOp, pos: Position) -> Result<(BinOp, IrType), LowerError> {
+fn lower_binop(
+    op: AstBinOp,
+    lhs_ty: &IrType,
+    rhs_ty: &IrType,
+    pos: Position,
+) -> Result<(BinOp, IrType), LowerError> {
+    // 字符串只支持 '+' 拼接；混合类型与解释器 apply_binop 的错误语义保持一致。
+    if op == AstBinOp::Add && (*lhs_ty == IrType::Str || *rhs_ty == IrType::Str) {
+        if *lhs_ty == IrType::Str && *rhs_ty == IrType::Str {
+            return Ok((BinOp::Add, IrType::Str));
+        }
+        return Err(LowerError {
+            pos,
+            message: format!(
+                "'+' 不支持 {} 与 {}（字符串拼接要求两侧都是 string）",
+                lhs_ty, rhs_ty
+            ),
+        });
+    }
     let mapped = match op {
         AstBinOp::Add => (BinOp::Add, IrType::I32),
         AstBinOp::Sub => (BinOp::Sub, IrType::I32),
