@@ -1,0 +1,11 @@
+// `.ix` 源码库样板：函数体分发的正式形态。
+// 由 CLI 在 `import "sourcecalc";` 时直接解析本文件为 AST，注入消费者程序：
+// 顶层 fn 保留原名（供库内未限定互相调用），再各生成一个 `sourcecalc::<fn>` 包装函数
+// 供消费者限定调用。struct/class/impl 暂不导出（第一版限制）。
+
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+
+fn mul(a: i32, b: i32) -> i32 { return a * b; }
+
+// 库内未限定调用示例：验证原函数名保留后 `add` 仍可在库内部互相调用。
+fn add_twice(a: i32) -> i32 { return add(a, 2); }

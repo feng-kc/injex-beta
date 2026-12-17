@@ -1,0 +1,44 @@
+// stream.ixlib：第一批 A 类纯宏库之一。
+// 由 `injex build --lib tests/libsrc/stream.ix -o <dir>/stream.ixlib` 打包；
+// 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
+//
+// 当前语言没有函数值/闭包，因此这里不是高阶函数，而是固定模板宏：
+// 调用方先声明输出 Vec / 累加器，宏只展开为语句序列；
+// $x 用 ident 片段绑定当前元素，$body / $cond 用 expr 片段原样嵌入模板。
+// map/filter/reduce 都只处理 i32，展开后就是普通 while + 内建 Vec 操作，
+// 三后端与手写循环完全同构。
+
+macro_rules! map_i32 {
+    ($src:expr, $out:expr, $x:ident, $body:expr) => {
+        let __stream_map_i: i32 = 0;
+        while (__stream_map_i < $src.len()) {
+            let $x: i32 = $src.get(__stream_map_i);
+            $out.push($body);
+            __stream_map_i = __stream_map_i + 1;
+        }
+    }
+}
+
+macro_rules! filter_i32 {
+    ($src:expr, $out:expr, $x:ident, $cond:expr) => {
+        let __stream_filter_i: i32 = 0;
+        while (__stream_filter_i < $src.len()) {
+            let $x: i32 = $src.get(__stream_filter_i);
+            if ($cond) {
+                $out.push($x);
+            }
+            __stream_filter_i = __stream_filter_i + 1;
+        }
+    }
+}
+
+macro_rules! reduce_i32 {
+    ($src:expr, $x:ident, $acc:expr, $body:expr) => {
+        let __stream_reduce_i: i32 = 0;
+        while (__stream_reduce_i < $src.len()) {
+            let $x: i32 = $src.get(__stream_reduce_i);
+            $acc = $body;
+            __stream_reduce_i = __stream_reduce_i + 1;
+        }
+    }
+}

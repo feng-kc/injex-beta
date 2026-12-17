@@ -1,0 +1,26 @@
+// sort.ixlib：第一批 A 类纯宏库之一。
+// 由 `injex build --lib tests/libsrc/sort.ix -o <dir>/sort.ixlib` 打包；
+// 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
+//
+// bubble_i32!($v)：对调用方已声明的 Vec<i32> 原地冒泡排序。
+// 展开为调用点上的语句块；用现有 len/get/set 与控制流完成交换，
+// 不引入任何新的内建或 IR 节点。
+
+macro_rules! bubble_i32 {
+    ($v:expr) => {
+        let __sort_n: i32 = $v.len();
+        let __sort_i: i32 = 0;
+        while (__sort_i < __sort_n) {
+            let __sort_j: i32 = 0;
+            while (__sort_j < __sort_n - __sort_i - 1) {
+                if ($v.get(__sort_j) > $v.get(__sort_j + 1)) {
+                    let __sort_tmp: i32 = $v.get(__sort_j);
+                    $v.set(__sort_j, $v.get(__sort_j + 1));
+                    $v.set(__sort_j + 1, __sort_tmp);
+                }
+                __sort_j = __sort_j + 1;
+            }
+            __sort_i = __sort_i + 1;
+        }
+    }
+}

@@ -14,8 +14,8 @@ use injex_lexer::{LexError, Lexer};
 use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
 use injex_transpile::{Language as TranspileLanguage, TranspileError};
 use injex_parser::{
-    append_macro_trace, collect_macro_defs, register_source_files, scan_use_modules, MacroDef,
-    MacroRule, ParseError, Parser as IxParser,
+    append_macro_trace, collect_macro_defs, register_source_files, scan_use_modules, Block, Expr,
+    ExprKind, FnDecl, Item, MacroDef, MacroRule, ParseError, Parser as IxParser, Stmt,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -444,6 +444,120 @@ fn is_builtin_module(name: &str) -> bool {
     ir::is_builtin_module(name)
 }
 
+/// 按 `--lib-path` 目录、当前源文件目录的顺序查找 `<name>.ix` 源码库。
+///
+/// 搜索顺序与 `.ixlib` 装载一致（见 [`load_options`]）：`options.lib_paths` 已经把
+/// `--lib-path` 与源文件目录按优先级拼好，这里直接复用，避免两套顺序漂移。
+fn find_source_library(name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
+    let filename = format!("{}.ix", name);
+    for dir in search_paths {
+        let candidate = dir.join(&filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// 为源码库的顶层 `fn` 构造限定名包装函数 `name::<原函数名>`。
+///
+/// 包装函数形参、返回类型与原函数完全一致，函数体只做一次普通调用并把返回值透传
+/// （无返回值时只写表达式语句）。IR 侧按普通函数调用解析，无需改 parser/IR 语义。
+fn source_lib_wrapper(lib_name: &str, original: &FnDecl) -> FnDecl {
+    let pos = original.pos;
+    let args: Vec<Expr> = original
+        .params
+        .iter()
+        .map(|p| Expr {
+            kind: ExprKind::Var(p.name.clone()),
+            pos: p.pos,
+        })
+        .collect();
+    let call = Expr {
+        kind: ExprKind::Call {
+            name: original.name.clone(),
+            args,
+        },
+        pos,
+    };
+    let stmts = if original.ret.is_some() {
+        vec![Stmt::Return {
+            value: Some(call),
+            pos,
+        }]
+    } else {
+        vec![Stmt::Expr(call)]
+    };
+    FnDecl {
+        name: format!("{}::{}", lib_name, original.name),
+        params: original.params.clone(),
+        ret: original.ret.clone(),
+        body: Block { stmts },
+        pos,
+    }
+}
+
+/// 查找并解析同名 `.ix` 源码库，返回其路径与待注入消费者 AST 的顶层项。
+///
+/// 只有含**顶层 `fn`** 的 `.ix` 才算源码库（函数体分发的正式形态）。纯 `macro_rules!`
+/// 的 `.ix` 只是 `.ixlib` 的构建源，注入不了任何函数体；此时返回 `Ok(None)`，让调用方
+/// 回退到正常 `.ixlib` 装载路径注册其中的宏，避免“同名 .ix 抢先却不注册宏”。
+///
+/// 第一版只导出顶层 `fn`：原函数保留原名（供库内未限定互相调用），每个原函数再配一个
+/// `name::<原函数名>` 包装函数供消费者限定调用。struct/class/impl/类型/常量等暂不导出。
+///
+/// `taken` 是消费者本地符号 + 之前源码库已占用的顶层 fn 名：命中则跳过该库 fn，
+/// 既不与消费者本地同名函数冲突，也避免多库之间的重名导致重复定义错误。
+fn load_source_library_items(
+    name: &str,
+    search_paths: &[PathBuf],
+    verbose: bool,
+    taken: &std::collections::HashSet<String>,
+) -> Result<Option<(PathBuf, Vec<Item>)>, AppError> {
+    let Some(path) = find_source_library(name, search_paths) else {
+        return Ok(None);
+    };
+    let source = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::Plain(format!("读取源码库 '{}' 失败: {}", path.display(), e)))?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| AppError::from(e).with_file(&path))?;
+    let program = IxParser::new(tokens)
+        .parse_program()
+        .map_err(|e| AppError::from(e).with_file(&path))?;
+
+    // `parse_program` 会剥离 macro_rules 定义并展开调用：纯宏 .ix 不留任何 Item::Fn，
+    // 因而不是源码库。交回调用方装载同名 .ixlib，宏才会被注册。
+    if !program.items.iter().any(|i| matches!(i, Item::Fn(_))) {
+        if verbose {
+            eprintln!(
+                "injex: '{}' 只含宏、无顶层 fn，按 .ixlib 装载（不作为源码库）",
+                path.display()
+            );
+        }
+        return Ok(None);
+    }
+
+    let mut items = Vec::new();
+    for item in program.items {
+        if let Item::Fn(f) = item {
+            if taken.contains(&f.name) {
+                if verbose {
+                    eprintln!(
+                        "injex: 源码库 '{}' 的 fn '{}' 与已有符号重名，已跳过",
+                        name, f.name
+                    );
+                }
+                continue;
+            }
+            // 先注入包装函数，再注入原函数：两者名字不同，顺序只影响可读性。
+            items.push(Item::Fn(source_lib_wrapper(name, &f)));
+            items.push(Item::Fn(f));
+        }
+    }
+    Ok(Some((path, items)))
+}
+
 /// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
 fn parse_source_with_libs(
     file: &Path,
@@ -463,9 +577,38 @@ fn parse_source_with_libs(
     let mut registry = LibraryRegistry::new(locals.keys().cloned());
     let mut global_sources: Vec<String> = Vec::new();
     let mut lib_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // `.ix` 源码库的顶层 fn 包装项，解析消费者 AST 后统一注入。
+    let mut source_lib_items: Vec<Item> = Vec::new();
+    // 消费者本地符号 + 已装载源码库占用的顶层 fn 名，用于避免重名冲突。
+    let mut taken: std::collections::HashSet<String> = locals.keys().cloned().collect();
     for name in scan_use_modules(&tokens) {
-        // 内置模块（symbiosis / std）无 .ixlib，保持“语法接受、运行时忽略”，不参与外部库装载。
+        // 内置模块（symbiosis / std）无磁盘库，保持“语法接受、运行时忽略”，既不查 .ix 也不查 .ixlib。
         if is_builtin_module(&name) {
+            continue;
+        }
+        // 源码库优先：仅当同名 .ix 含顶层 fn（函数体分发形态）时才完全跳过 .ixlib
+        // 装载（含缓存修复），函数体以普通 AST 节点进入消费者程序，不进 lib_names / registry。
+        // 纯宏 .ix 只是 .ixlib 的构建源，load_source_library_items 返回 None，
+        // 回退到下面的 .ixlib 路径注册宏。
+        if let Some((src_path, mut items)) =
+            load_source_library_items(&name, &options.lib_paths, verbose, &taken)?
+        {
+            if verbose {
+                eprintln!(
+                    "injex: 已装载源码库 '{}'（{}），同名 .ixlib 已跳过",
+                    name,
+                    src_path.display()
+                );
+            }
+            // 记录本次实际注入的原函数名（包装函数带 `::` 前缀，不会与普通 fn 名冲突）。
+            for item in &items {
+                if let Item::Fn(f) = item {
+                    if !f.name.contains("::") {
+                        taken.insert(f.name.clone());
+                    }
+                }
+            }
+            source_lib_items.append(&mut items);
             continue;
         }
         // 节 5：无更高优先级候选时，先修复失效/损坏缓存再走原装载顺序。
@@ -516,11 +659,20 @@ fn parse_source_with_libs(
         }
     }
 
-    let program = IxParser::new(tokens.clone())
+    let mut program = IxParser::new(tokens.clone())
         .parse_program_with_macros(&macro_defs)
         .map_err(|e| AppError::from(e).with_file(file))?;
 
+    // 注入源码库顶层 fn（含 `name::fn` 包装）到消费者 AST。
+    // 重名已在装载时跳过（见 taken），这里仅做合并；库项放前面保持消费者项在后。
+    if !source_lib_items.is_empty() {
+        let mut merged = source_lib_items;
+        merged.append(&mut program.items);
+        program.items = merged;
+    }
+
     // 跨库符号“仅解析校验”（方案 A + 消歧语法 lib::name）。
+    // 源码库名不进 lib_names，这里的限定调用不会触发 .ixlib 符号检查。
     check_library_symbols(&tokens, &registry, &lib_names)?;
 
     Ok(program)

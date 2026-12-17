@@ -1,0 +1,27 @@
+// plans.ixlib：第一批 A 类纯宏库之一。
+// 由 `injex build --lib tests/libsrc/plans.ix -o <dir>/plans.ixlib` 打包；
+// 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
+//
+// 计划是 Vec<string>：每个元素一条待执行步骤。
+// new!() 产出空 Vec 字面量（元素类型由调用方声明推断）；
+// add! 追加一条步骤；run! 展开为顺序打印每条步骤的语句块。
+
+macro_rules! new {
+    () => { [] }
+}
+
+macro_rules! add {
+    ($p:expr, $s:expr) => {
+        $p.push($s);
+    }
+}
+
+macro_rules! run {
+    ($p:expr) => {
+        let __plans_i: i32 = 0;
+        while (__plans_i < $p.len()) {
+            print($p.get(__plans_i));
+            __plans_i = __plans_i + 1;
+        }
+    }
+}

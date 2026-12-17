@@ -1,0 +1,25 @@
+// protocol.ixlib：第一批 A 类纯宏库之一。
+// 由 `injex build --lib tests/libsrc/protocol.ix -o <dir>/protocol.ixlib` 打包；
+// 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
+//
+// 分阶段说明：本库当前只做【纯数值序列化阶段】——把 i32 封装为带简单
+// tag/length 头的 Vec<i32>，或从该缓冲读取 payload；不涉及 socket、字节序、
+// 文本/字节级编码或网络 I/O。
+// 网络协议客户端（连接/请求/响应）随 C 类宿主 API 后续补齐；
+// 文本/字节级协议（JSON 等）待语言补齐字符串 API 后再立项。
+//
+// 缓冲布局：pack_i32 -> [1, 1, value]；pack_pair_i32 -> [2, 2, a, b]。
+// 头两个槽固定为 tag（1=单值 / 2=数对）与 payload 长度；
+// unpack_i32($buf, $idx) 返回第 idx 个 payload（0 起），即 $buf.get($idx + 2)。
+
+macro_rules! pack_i32 {
+    ($v:expr) => { [1, 1, $v] }
+}
+
+macro_rules! pack_pair_i32 {
+    ($a:expr, $b:expr) => { [2, 2, $a, $b] }
+}
+
+macro_rules! unpack_i32 {
+    ($buf:expr, $idx:expr) => { $buf.get($idx + 2) }
+}
