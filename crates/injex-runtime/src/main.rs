@@ -102,6 +102,7 @@ fn run() -> Result<ExitCode> {
     add_to_linker_sync(&mut linker, |state: &mut HostState| &mut state.wasi)
         .map_err(|e| anyhow!("注册 WASI 失败: {:#}", e))?;
     register_symbiosis(&mut linker)?;
+    register_math(&mut linker)?;
 
     let mut builder = WasiCtxBuilder::new();
     builder.inherit_stdio().inherit_args();
@@ -672,6 +673,20 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
             Ok(result_slot)
         },
     )?;
+    Ok(())
+}
+
+/// 注册 math_* 内建 import：与 wasm codegen 的 `injex_math` 模块一一对应。
+/// 纯 f64 计算，不需要 HostContext，也不触碰线性内存。
+fn register_math(linker: &mut Linker<HostState>) -> Result<()> {
+    linker.func_wrap("injex_math", "math_sqrt", |x: f64| x.sqrt())?;
+    linker.func_wrap("injex_math", "math_pow", |base: f64, exp: f64| base.powf(exp))?;
+    linker.func_wrap("injex_math", "math_abs", |x: f64| x.abs())?;
+    linker.func_wrap("injex_math", "math_floor", |x: f64| x.floor())?;
+    linker.func_wrap("injex_math", "math_ceil", |x: f64| x.ceil())?;
+    linker.func_wrap("injex_math", "math_sin", |x: f64| x.sin())?;
+    linker.func_wrap("injex_math", "math_cos", |x: f64| x.cos())?;
+    linker.func_wrap("injex_math", "math_tan", |x: f64| x.tan())?;
     Ok(())
 }
 

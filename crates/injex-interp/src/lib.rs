@@ -872,6 +872,54 @@ impl Interpreter {
                         }),
                     };
                 }
+                // math_* 内建：签名与 IR 共享，内建优先于用户同名函数；不做隐式转换。
+                if let Some((params, _)) = injex_ir::math_signature(name) {
+                    if values.len() != params.len() {
+                        return Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!(
+                                "内建函数 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                name,
+                                params.len(),
+                                values.len()
+                            ),
+                        });
+                    }
+                    let mut nums = Vec::with_capacity(values.len());
+                    for (i, v) in values.iter().enumerate() {
+                        match v {
+                            Value::F64(n) => nums.push(*n),
+                            other => {
+                                return Err(RuntimeError {
+                                    pos: expr.pos,
+                                    message: format!(
+                                        "内建函数 '{}' 第 {} 个参数需要 f64，发现 {}",
+                                        name,
+                                        i + 1,
+                                        other.type_name()
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    let result = match name.as_str() {
+                        "math_sqrt" => nums[0].sqrt(),
+                        "math_pow" => nums[0].powf(nums[1]),
+                        "math_abs" => nums[0].abs(),
+                        "math_floor" => nums[0].floor(),
+                        "math_ceil" => nums[0].ceil(),
+                        "math_sin" => nums[0].sin(),
+                        "math_cos" => nums[0].cos(),
+                        "math_tan" => nums[0].tan(),
+                        _ => {
+                            return Err(RuntimeError {
+                                pos: expr.pos,
+                                message: format!("未知的内建函数 '{}'", name),
+                            });
+                        }
+                    };
+                    return Ok(Value::F64(result));
+                }
                 if name == "u8_to_i32" || name == "i32_to_u8" {
                     if values.len() != 1 {
                         return Err(RuntimeError {

@@ -1594,6 +1594,38 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Var(id))
             }
             ExprKind::Call { name, args } => {
+                // math_* 内建：签名在此定型，优先于用户同名函数；纯计算不抛异常。
+                if let Some((param_types, ret)) = math_signature(name) {
+                    if args.len() != param_types.len() {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!(
+                                "内建函数 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                name,
+                                param_types.len(),
+                                args.len()
+                            ),
+                        });
+                    }
+                    let mut vals = Vec::new();
+                    for (arg, expected) in args.iter().zip(param_types.iter()) {
+                        let v = self.lower_expr_expected(arg, Some(expected))?;
+                        let v = self.coerce_operand(v, expected.clone(), arg.pos).map_err(|mut e| {
+                            e.message = format!("内建函数 '{}' 参数类型错误：{}", name, e.message);
+                            e
+                        })?;
+                        vals.push(v);
+                    }
+                    let id = self.next_id();
+                    self.types.insert(id, ret.clone());
+                    self.emit(Instr::Call {
+                        id: Some(id),
+                        callee: name.clone(),
+                        args: vals,
+                        ty: ret,
+                    });
+                    return Ok(Operand::Var(id));
+                }
                 if name == "print" {
                     return self.lower_print(args, expr.pos);
                 }
@@ -1665,7 +1697,8 @@ impl<'a> FnLowerer<'a> {
                 let can_throw = !name.starts_with("ix_print")
                     && !name.starts_with("__vec_")
                     && name != "u8_to_i32"
-                    && name != "i32_to_u8";
+                    && name != "i32_to_u8"
+                    && math_signature(name).is_none();
                 if can_throw {
                     self.check_pending_error();
                 }
@@ -1940,6 +1973,20 @@ pub fn is_builtin_api_namespace(name: &str) -> bool {
     BUILTIN_API_NAMESPACES.contains(&name)
 }
 
+/// math_* 内建函数签名表（与解释器/三个后端共享同一份名字与参数口径）。
+///
+/// 返回 `(参数类型列表, 返回类型)`。8 个名字精确匹配，参数与返回值一律 f64，
+/// 不做隐式转换；纯计算，不产生异常。
+pub fn math_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
+    let params = match name {
+        "math_sqrt" | "math_abs" | "math_floor" | "math_ceil" | "math_sin" | "math_cos"
+        | "math_tan" => vec![IrType::F64],
+        "math_pow" => vec![IrType::F64, IrType::F64],
+        _ => return None,
+    };
+    Some((params, IrType::F64))
+}
+
 /// symbiosis 宿主 API 的签名表（与 injex-std 的 API_PERMISSIONS 对应）。
 ///
 /// 返回 `(参数类型列表, 返回类型)`。v0.1 用 i32/string 标量承载宿主数据：
@@ -2149,5 +2196,43 @@ mod tests {
         assert!(!is_builtin_api_namespace("hostlib"));
         assert!(!is_builtin_api_namespace("symbiosis")); // 模块名与 API 前缀分开登记
         assert!(!is_builtin_api_namespace(""));
+    }
+
+    #[test]
+    fn math_signature_table_is_exact() {
+        for name in [
+            "math_sqrt", "math_abs", "math_floor", "math_ceil", "math_sin", "math_cos",
+            "math_tan",
+        ] {
+            assert_eq!(
+                math_signature(name),
+                Some((vec![IrType::F64], IrType::F64)),
+                "{}",
+                name
+            );
+        }
+        assert_eq!(
+            math_signature("math_pow"),
+            Some((vec![IrType::F64, IrType::F64], IrType::F64))
+        );
+        for name in ["sqrt", "MATH_SQRT", "math_powf", "math_sqrt2", "", "print"] {
+            assert_eq!(math_signature(name), None, "{}", name);
+        }
+
+        // 用户同名函数不得覆盖内建：Call 保留 math_* callee，且不生成异常检查。
+        let src = r#"
+            fn math_sqrt(x: f64) -> f64 { return x; }
+            fn main() { let y: f64 = math_sqrt(9.0); print(y); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+        let instrs: Vec<&Instr> = main.blocks.iter().flat_map(|b| b.instrs.iter()).collect();
+        assert!(instrs.iter().any(|i| matches!(
+            i,
+            Instr::Call { callee, ty: IrType::F64, .. } if callee == "math_sqrt"
+        )));
+        assert!(!instrs.iter().any(|i| matches!(i, Instr::IsError { .. })));
     }
 }

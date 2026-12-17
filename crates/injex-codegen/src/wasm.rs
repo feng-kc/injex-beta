@@ -38,6 +38,19 @@ const HANDLE_STAT_INDEX: u32 = 6;
 const INJECT_LIBRARY_INDEX: u32 = 7;
 const NET_REQUEST_INDEX: u32 = 8;
 
+// math_* 内部 runtime import（纯计算，不需要 HostContext）。
+const MATH_MODULE: &str = "injex_math";
+const MATH_SQRT_INDEX: u32 = 9;
+const MATH_POW_INDEX: u32 = 10;
+const MATH_ABS_INDEX: u32 = 11;
+const MATH_FLOOR_INDEX: u32 = 12;
+const MATH_CEIL_INDEX: u32 = 13;
+const MATH_SIN_INDEX: u32 = 14;
+const MATH_COS_INDEX: u32 = 15;
+const MATH_TAN_INDEX: u32 = 16;
+/// math import 之后才是 Injex 函数；导出/函数索引表依此偏移。
+const MATH_IMPORT_COUNT: u32 = 8;
+
 // host 结构化结果区（固定地址，host 写入 / wasm 读取）。
 /// host_list 结果：Vec 描述符 {ptr,len,cap} + Process 数据 + name 槽。
 const HOST_LIST_VEC: i32 = 180000;
@@ -45,8 +58,8 @@ const HOST_LIST_VEC: i32 = 180000;
 const HOST_HANDLE_SLOT: i32 = 195000;
 /// handle_read 结果：Vec<u8> 描述符（数据区地址由 runtime 写入描述符）。
 const HOST_READ_VEC: i32 = 196000;
-/// Injex 函数的起始索引 = import 数量（1 个 WASI + 8 个 symbiosis）。
-const INJEX_FUNC_BASE: u32 = 9;
+/// Injex 函数的起始索引 = import 数量（1 个 WASI + 8 个 symbiosis + 8 个 math）。
+const INJEX_FUNC_BASE: u32 = 9 + MATH_IMPORT_COUNT;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
 const STR_BASE: i32 = 0;
@@ -111,6 +124,21 @@ fn err(msg: impl Into<String>) -> CodegenError {
     CodegenError { message: msg.into() }
 }
 
+/// math_* 内建的 runtime import 索引（与 emit_wasm 的 import 顺序一致）。
+fn math_import_index(name: &str) -> Option<u32> {
+    match name {
+        "math_sqrt" => Some(MATH_SQRT_INDEX),
+        "math_pow" => Some(MATH_POW_INDEX),
+        "math_abs" => Some(MATH_ABS_INDEX),
+        "math_floor" => Some(MATH_FLOOR_INDEX),
+        "math_ceil" => Some(MATH_CEIL_INDEX),
+        "math_sin" => Some(MATH_SIN_INDEX),
+        "math_cos" => Some(MATH_COS_INDEX),
+        "math_tan" => Some(MATH_TAN_INDEX),
+        _ => None,
+    }
+}
+
 /// main 与非 void 函数在 WASM 层的结果类型：
 /// - `main` 始终 i32（退出码）；
 /// - void 函数无结果；
@@ -154,7 +182,9 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     //   type 3 = host_attach(pid:i64, result_slot:i32)->i32；
     //   type 4 = host_spawn(path:i32, result_slot:i32)->i32；
     //   type 5 = handle_read/write(handle:i32, addr:i64, len:i64, slot:i32)->i32；
-    //   type 6 = handle_stat/inject(handle:i32, slot:i32, _:i32, _:i32)->i32。
+    //   type 6 = handle_stat/inject(handle:i32, slot:i32, _:i32, _:i32)->i32；
+    //   type 7 = math_* 一元 (f64)->f64（ injex_math import ）；
+    //   type 8 = math_pow (f64,f64)->f64。
     let mut types = TypeSection::new();
     types.ty().function([ValType::I32; 4], [ValType::I32]); // 0 fd_write
     types.ty().function([ValType::I32; 4], [ValType::I32]); // 1 统一旧签名
@@ -163,7 +193,9 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // 4 host_spawn
     types.ty().function([ValType::I32, ValType::I64, ValType::I64, ValType::I32], [ValType::I32]); // 5 read/write
     types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]); // 6 stat/inject
-    let injex_type_base = 7;
+    types.ty().function([ValType::F64], [ValType::F64]); // 7 math_* 一元
+    types.ty().function([ValType::F64, ValType::F64], [ValType::F64]); // 8 math_pow
+    let injex_type_base = 9;
     for f in &ix.functions {
         let params: Vec<ValType> = f.param_types.iter().map(ir_val_type).collect();
         let results: Vec<ValType> = result_val_type(f).into_iter().collect();
@@ -181,11 +213,20 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     imports.import(SYMBIOSIS_MODULE, "handle_stat", EntityType::Function(6));
     imports.import(SYMBIOSIS_MODULE, "inject_library", EntityType::Function(6));
     imports.import(SYMBIOSIS_MODULE, "net_request", EntityType::Function(1));
+    // math_* 紧跟 9 个既有 import；顺序与 MATH_*_INDEX 常量一致。
+    imports.import(MATH_MODULE, "math_sqrt", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_pow", EntityType::Function(8));
+    imports.import(MATH_MODULE, "math_abs", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_floor", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_ceil", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_sin", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_cos", EntityType::Function(7));
+    imports.import(MATH_MODULE, "math_tan", EntityType::Function(7));
     module.section(&imports);
 
     let mut func_section = FunctionSection::new();
     for i in 0..ix.functions.len() {
-        // Injex 函数类型索引 = 7 + 函数序号（0..6 为 host 类型）。
+        // Injex 函数类型索引 = 9 + 函数序号（0..8 为 host/math 类型）。
         func_section.function(injex_type_base + i as u32);
     }
     module.section(&func_section);
@@ -990,6 +1031,17 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::Call { id, callee, args, .. } => {
+            // math_* 内建优先于用户同名函数：直接调用 injex_math import。
+            if let Some(idx) = math_import_index(callee) {
+                for a in args {
+                    lower_operand(a, locals, sink)?;
+                }
+                sink.call(idx);
+                if let Some(id) = id {
+                    sink.local_set(locals.get(*id)?);
+                }
+                return Ok(());
+            }
             if callee.starts_with("ix_print") {
                 encode_print(callee, args, locals, sink)?;
                 return Ok(());

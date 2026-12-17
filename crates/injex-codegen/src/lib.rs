@@ -158,7 +158,7 @@ pub fn emit_object_file(
 /// - Elf（Linux）：优先 clang，找不到则用 gcc/cc；产物为非 PIE（IR 使用绝对地址重定位）。
 /// - MachO（macOS）：用 clang（Xcode Command Line Tools），`-Wl,-no_pie` 对齐 IR 的绝对地址重定位。
 pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> Result<(), CodegenError> {
-    let (linker, args): (std::path::PathBuf, Vec<String>) = match target {
+    let (linker, mut args): (std::path::PathBuf, Vec<String>) = match target {
         CodegenTarget::MachO => {
             if cfg!(not(target_os = "macos")) {
                 return Err(CodegenError {
@@ -201,6 +201,10 @@ pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> R
             }
         }
     };
+    // math_* 内建调用 libm；Windows CRT 自带这些函数，不需要也不应加 -lm。
+    if matches!(target, CodegenTarget::Elf | CodegenTarget::MachO) {
+        args.push("-lm".to_owned());
+    }
 
     let mut cmd = ProcessCommand::new(&linker);
     cmd.arg(object);
@@ -248,6 +252,41 @@ fn declare_malloc<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         .ptr_type(AddressSpace::default())
         .fn_type(&[BasicMetadataTypeEnum::from(ctx.i64_type())], false);
     module.add_function("malloc", malloc_ty, Some(Linkage::External));
+}
+
+/// math_* 内建映射到 C/libm 符号；未列出的名字不视为内建，走普通函数解析。
+fn math_libm_symbol(name: &str) -> Option<&'static str> {
+    match name {
+        "math_sqrt" => Some("sqrt"),
+        "math_pow" => Some("pow"),
+        "math_abs" => Some("fabs"),
+        "math_floor" => Some("floor"),
+        "math_ceil" => Some("ceil"),
+        "math_sin" => Some("sin"),
+        "math_cos" => Some("cos"),
+        "math_tan" => Some("tan"),
+        _ => None,
+    }
+}
+
+/// 声明 libm 函数（ELF/Mach-O 链接时补 `-lm`；Windows CRT 自带同名数学函数）。
+fn declare_math_libm<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
+    let f64ty = ctx.f64_type();
+    for symbol in ["sqrt", "fabs", "floor", "ceil", "sin", "cos", "tan"] {
+        module.add_function(
+            symbol,
+            f64ty.fn_type(&[BasicMetadataTypeEnum::from(f64ty)], false),
+            Some(Linkage::External),
+        );
+    }
+    module.add_function(
+        "pow",
+        f64ty.fn_type(
+            &[BasicMetadataTypeEnum::from(f64ty), BasicMetadataTypeEnum::from(f64ty)],
+            false,
+        ),
+        Some(Linkage::External),
+    );
 }
 
 /// `ix_str_concat` 内部 helper 使用的 libc 声明（size_t 按目标 64 位处理）。
@@ -721,6 +760,7 @@ fn build_module<'ctx>(
     declare_printf(ctx, &module);
     declare_malloc(ctx, &module);
     declare_str_runtime(ctx, &module);
+    declare_math_libm(ctx, &module);
     let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
     define_str_concat(ctx, &module, &builder)?;
@@ -869,11 +909,18 @@ fn lower_instr<'ctx>(
             values.insert(*id, result);
         }
         Instr::Call { id, callee, args, ty } => {
-            let fv = func_values
-                .get(callee)
-                .copied()
-                .or_else(|| module.get_function(callee))
-                .ok_or_else(|| CodegenError { message: format!("未声明的函数 {}", callee) })?;
+            // math_* 内建优先：即使源码定义了同名函数，也只解析到 libm 声明。
+            let fv = if let Some(symbol) = math_libm_symbol(callee) {
+                module
+                    .get_function(symbol)
+                    .ok_or_else(|| CodegenError { message: format!("libm 函数 {} 未声明", symbol) })?
+            } else {
+                func_values
+                    .get(callee)
+                    .copied()
+                    .or_else(|| module.get_function(callee))
+                    .ok_or_else(|| CodegenError { message: format!("未声明的函数 {}", callee) })?
+            };
             let call_args: Vec<BasicMetadataValueEnum<'ctx>> = args
                 .iter()
                 .map(|a| lower_operand(ctx, a, values, string_ptrs).map(BasicMetadataValueEnum::from))
