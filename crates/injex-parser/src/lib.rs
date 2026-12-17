@@ -238,6 +238,8 @@ pub enum ExprKind {
     U8Lit(u8),
     /// i64 字面量。
     I64Lit(i64),
+    /// f64 浮点字面量（普通小数 / 指数形式）。
+    FloatLit(f64),
     /// 自创标量字面量（如 `100u12`）：值 + 原始后缀串（`u12`/`i7`）。
     /// 第①步物理上按 i32 承载，类型身份由后缀携带，bit 宽/符号语义在后续步骤兑现。
     CustomLit { value: i64, suffix: String },
@@ -1251,6 +1253,13 @@ impl Parser {
                     pos,
                 })
             }
+            TokenKind::Float(bits) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::FloatLit(f64::from_bits(bits)),
+                    pos,
+                })
+            }
             TokenKind::IntCustom(v, ref suffix) => {
                 let suffix = suffix.clone();
                 self.bump();
@@ -1383,7 +1392,7 @@ impl Parser {
     }
 }
 
-/// 校验 Vec 元素类型：标量 / 已定义 struct / 嵌套 Vec（禁止 self、f64）。
+/// 校验 Vec 元素类型：标量 / 已定义 struct / 嵌套 Vec（禁止 self；f64 标量已支持，但 Vec<f64> 布局未改造）。
 fn check_vec_elem(
     ty: &Type,
     defs: &HashMap<String, &StructDef>,
@@ -1404,7 +1413,7 @@ fn check_vec_elem(
         }),
         Type::F64 => Err(ParseError {
             pos,
-            message: "Vec 元素类型 f64 尚未实现".to_owned(),
+            message: "Vec 元素类型 f64 暂不支持（标量 f64 已支持，Vec 布局未改造）".to_owned(),
         }),
     }
 }
@@ -1529,10 +1538,8 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
                 message: format!("未知类型 '{}'（未定义的 struct 或自创标量）", name),
             }),
             Type::Vec(inner) => check_vec_elem(inner, &defs, &customs, pos),
-            Type::F64 => Err(ParseError {
-                pos,
-                message: format!("类型 '{}' 尚未实现", ty),
-            }),
+            // 标量 f64 已支持；struct 字段的 f64 由 IR simple_field_type 明确拒绝。
+            Type::F64 => Ok(()),
             _ => Ok(()),
         }
     };
@@ -1892,6 +1899,7 @@ fn infer_type(
         ExprKind::IntLit(_) => Some(Type::I32),
         ExprKind::U8Lit(_) => Some(Type::U8),
         ExprKind::I64Lit(_) => Some(Type::I64),
+        ExprKind::FloatLit(_) => Some(Type::F64),
         // 自创标量字面量第①步物理按 i32 承载；后缀类型身份留待后续步骤兑现。
         ExprKind::CustomLit { .. } => Some(Type::I32),
         ExprKind::StrLit(_) => Some(Type::Str),

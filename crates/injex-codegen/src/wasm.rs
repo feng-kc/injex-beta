@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
-    Function as WasmFunction, FunctionSection, ImportSection, InstructionSink, MemArg,
+    Function as WasmFunction, FunctionSection, Ieee64, ImportSection, InstructionSink, MemArg,
     MemArgTarget, MemorySection, MemoryType, Module as WasmModule, TypeSection, ValType,
 };
 
@@ -91,7 +91,11 @@ const ERR_MSG: i32 = 300016;
 const ERR_MATCH_BITS_BASE: i32 = 300032;
 
 fn ir_val_type(ty: &IrType) -> ValType {
-    if *ty == IrType::I64 { ValType::I64 } else { ValType::I32 }
+    match ty {
+        IrType::I64 => ValType::I64,
+        IrType::F64 => ValType::F64,
+        _ => ValType::I32,
+    }
 }
 
 fn memarg(align: u32, offset: u64) -> MemArg {
@@ -107,9 +111,34 @@ fn err(msg: impl Into<String>) -> CodegenError {
     CodegenError { message: msg.into() }
 }
 
-/// main 与有返回值的 Injex 函数在 WASM 层统一返回 i32。
-fn returns_i32(f: &IxFunction) -> bool {
-    f.name == "main" || f.ret != IrType::Void
+/// main 与非 void 函数在 WASM 层的结果类型：
+/// - `main` 始终 i32（退出码）；
+/// - void 函数无结果；
+/// - f64 函数直接返回 F64；
+/// - 其它非 void 函数沿用既有 i32 占位语义（含 i64 兼容）。
+fn result_val_type(f: &IxFunction) -> Option<ValType> {
+    if f.name == "main" {
+        Some(ValType::I32)
+    } else if f.ret == IrType::Void {
+        None
+    } else {
+        Some(ir_val_type(&f.ret))
+    }
+}
+
+fn has_result(f: &IxFunction) -> bool {
+    result_val_type(f).is_some()
+}
+
+/// 异常/无显式返回路径按函数签名压入正确的兜底返回值。
+fn emit_default_result(f: &IxFunction, sink: &mut InstructionSink<'_>) {
+    match result_val_type(f) {
+        Some(ValType::I32) => { sink.i32_const(0); }
+        Some(ValType::I64) => { sink.i64_const(0); }
+        Some(ValType::F64) => { sink.f64_const(Ieee64::from(0.0f64)); }
+        Some(_) => unreachable!(),
+        None => {}
+    }
 }
 
 /// 将 IxIR 模块编码为 wasm32-wasi 二进制。
@@ -136,16 +165,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]); // 6 stat/inject
     let injex_type_base = 7;
     for f in &ix.functions {
-        let params: Vec<ValType> = f
-            .param_types
-            .iter()
-            .map(|ty| if *ty == IrType::I64 { ValType::I64 } else { ValType::I32 })
-            .collect();
-        let results: Vec<ValType> = if returns_i32(f) {
-            vec![ValType::I32]
-        } else {
-            vec![]
-        };
+        let params: Vec<ValType> = f.param_types.iter().map(ir_val_type).collect();
+        let results: Vec<ValType> = result_val_type(f).into_iter().collect();
         types.ty().function(params, results);
     }
     module.section(&types);
@@ -242,6 +263,11 @@ struct LocalMap {
     tmp_val: u32,
     /// i64 打印用的临时 local（I64 类型，tmp_val 是 I32 存不下）。
     tmp_val_i64: u32,
+    /// f64 打印/运算用的临时 local：待打印值、缩放后的定点值、小数部分。
+    tmp_val_f64: u32,
+    tmp_scaled_f64: u32,
+    tmp_frac_i64: u32,
+    tmp_quot_i64: u32,
     tmp_pos: u32,
     tmp_start: u32,
     tmp_neg: u32,
@@ -273,6 +299,14 @@ impl LocalMap {
     fn new(param_count: usize) -> Self {
         let mut decls = Vec::new();
         let mut next = param_count as u32;
+        let tmp_val_f64 = next;
+        next += 1;
+        let tmp_scaled_f64 = next;
+        next += 1;
+        let tmp_frac_i64 = next;
+        next += 1;
+        let tmp_quot_i64 = next;
+        next += 1;
         let tmp_val = next;
         next += 1;
         let tmp_val_i64 = next;
@@ -315,7 +349,12 @@ impl LocalMap {
         next += 1;
         let pc = next;
         next += 1;
-        // local 索引顺序：tmp_val(I32), tmp_val_i64(I64)，其余 12 个 I32 + 6 个拼接 I32 + pc。
+        // local 索引顺序须与上面分配顺序一致：2 个 F64 + 小数部分/取商 2 个 I64
+        // + tmp_val(I32) + tmp_val_i64(I64)，其余 19 个 I32。
+        decls.push((1, ValType::F64));
+        decls.push((1, ValType::F64));
+        decls.push((1, ValType::I64));
+        decls.push((1, ValType::I64));
         decls.push((1, ValType::I32));
         decls.push((1, ValType::I64));
         decls.push((19, ValType::I32));
@@ -323,6 +362,10 @@ impl LocalMap {
             regs: HashMap::new(),
             decls,
             next,
+            tmp_val_f64,
+            tmp_scaled_f64,
+            tmp_frac_i64,
+            tmp_quot_i64,
             tmp_val,
             tmp_val_i64,
             tmp_pos,
@@ -345,10 +388,6 @@ impl LocalMap {
             tmp_cat_total,
             pc,
         }
-    }
-
-    fn register(&mut self, id: VarId) {
-        self.register_typed(id, ValType::I32);
     }
 
     fn register_typed(&mut self, id: VarId, ty: ValType) {
@@ -378,7 +417,7 @@ fn encode_function(
     }
     // 全局变量在每个函数入口初始化为独立副本（v0.1 语义足够）。
     for g in globals {
-        locals.register(g.id);
+        locals.register_typed(g.id, ir_val_type(&g.ty));
     }
     for b in &f.blocks {
         for instr in &b.instrs {
@@ -423,9 +462,7 @@ fn encode_function(
         } else {
             emit_from(f, &index, &locals, &mut sink, func_indices, &mut Vec::new(), ix)?;
         }
-        if returns_i32(f) {
-            sink.i32_const(0);
-        }
+        emit_default_result(f, &mut sink);
         sink.end();
     }
     Ok(wasm_func)
@@ -477,12 +514,10 @@ fn emit_state_machine(
         }
         match &b.term {
             Some(Terminator::Ret(op)) => {
-                if returns_i32(f) {
+                if has_result(f) {
                     match op {
                         Some(o) => lower_operand(o, locals, sink)?,
-                        None => {
-                            sink.i32_const(0);
-                        }
+                        None => emit_default_result(f, sink),
                     }
                 }
                 sink.return_();
@@ -507,10 +542,8 @@ fn emit_state_machine(
                 sink.br(1);
             }
             Some(Terminator::Throw { .. }) | Some(Terminator::Rethrow) => {
-                // 错误槽已由 SetError 填好；按函数签名返回一个占位 i32。
-                if returns_i32(f) {
-                    sink.i32_const(0);
-                }
+                // 错误槽已由 SetError 填好；按函数签名压入正确的占位返回值。
+                emit_default_result(f, sink);
                 sink.return_();
             }
             None => {}
@@ -545,12 +578,10 @@ fn emit_from(
 
         match &b.term {
             Some(Terminator::Ret(op)) => {
-                if returns_i32(f) {
+                if has_result(f) {
                     match op {
                         Some(o) => lower_operand(o, locals, sink)?,
-                        None => {
-                            sink.i32_const(0);
-                        }
+                        None => emit_default_result(f, sink),
                     }
                 }
                 sink.return_();
@@ -698,7 +729,7 @@ fn emit_vec_alloc_dynamic(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
 /// 元素字节大小：所有元素在 wasm 中以 4 字节槽承载（i64 用 8 字节）。
 fn elem_size(elem: &IrType) -> i32 {
     match elem {
-        IrType::I64 => 8,
+        IrType::I64 | IrType::F64 => 8,
         _ => 4,
     }
 }
@@ -810,6 +841,9 @@ fn lower_operand(
         Operand::ConstI64(v) => {
             sink.i64_const(*v);
         }
+        Operand::ConstF64(v) => {
+            sink.f64_const(Ieee64::from(*v));
+        }
         Operand::ConstBool(v) => {
             sink.i32_const(if *v { 1 } else { 0 });
         }
@@ -841,7 +875,7 @@ fn encode_instr(
             sink.local_get(locals.get(*ptr)?);
             sink.local_set(locals.get(*id)?);
         }
-        Instr::Bin { id, op, lhs, rhs, ty } => {
+        Instr::Bin { id, op, lhs, rhs, ty, operand_ty } => {
             if *ty == IrType::Str {
                 if *op != BinOp::Add {
                     return Err(err("字符串只支持 '+' 拼接"));
@@ -849,6 +883,25 @@ fn encode_instr(
                 lower_operand(lhs, locals, sink)?;
                 lower_operand(rhs, locals, sink)?;
                 emit_str_concat(locals, sink);
+                sink.local_set(locals.get(*id)?);
+                return Ok(());
+            }
+            if *operand_ty == IrType::F64 {
+                lower_operand(lhs, locals, sink)?;
+                lower_operand(rhs, locals, sink)?;
+                match op {
+                    BinOp::Add => sink.f64_add(),
+                    BinOp::Sub => sink.f64_sub(),
+                    BinOp::Mul => sink.f64_mul(),
+                    BinOp::Div => sink.f64_div(),
+                    BinOp::Eq => sink.f64_eq(),
+                    BinOp::Ne => sink.f64_ne(),
+                    BinOp::Lt => sink.f64_lt(),
+                    BinOp::Gt => sink.f64_gt(),
+                    BinOp::Le => sink.f64_le(),
+                    BinOp::Ge => sink.f64_ge(),
+                    _ => return Err(err("运算符不支持 f64 操作数")),
+                };
                 sink.local_set(locals.get(*id)?);
                 return Ok(());
             }
@@ -915,8 +968,11 @@ fn encode_instr(
         Instr::Unary { id, op, val, ty } => {
             match op {
                 UnOp::Neg => {
-                    // sub 的栈序为 [lhs, rhs] → lhs - rhs，故先压 0；按结果类型选 i32/i64。
-                    if *ty == IrType::I64 {
+                    if *ty == IrType::F64 {
+                        lower_operand(val, locals, sink)?;
+                        sink.f64_neg();
+                    } else if *ty == IrType::I64 {
+                        // sub 的栈序为 [lhs, rhs] → lhs - rhs，故先压 0；按结果类型选 i32/i64。
                         sink.i64_const(0);
                         lower_operand(val, locals, sink)?;
                         sink.i64_sub();
@@ -980,6 +1036,8 @@ fn encode_instr(
             lower_operand(base, locals, sink)?;
             if *ty == IrType::I64 {
                 sink.i64_load(memarg(3, *offset as u64));
+            } else if *ty == IrType::F64 {
+                sink.f64_load(memarg(3, *offset as u64));
             } else {
                 sink.i32_load(memarg(2, *offset as u64));
             }
@@ -1429,8 +1487,9 @@ fn print_i32(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
     do_write(sink, locals);
 }
 
-/// 栈顶为待打印的 i64：写入 NUM_BUF 区间并输出（完整 64 位，含 i64::MIN）。
-fn print_i64(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
+/// 栈顶为待打印的 i64：反向写入 NUM_BUF_END 起的空间（完整 64 位，含 i64::MIN）。
+/// 返回时 `tmp_start` 指向数字（含负号）的起始位置，供 i64/f64 打印复用。
+fn write_i64_digits_backwards(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
     sink.local_set(locals.tmp_val_i64);
 
     // tmp_neg = (val < 0)，有符号比较。
@@ -1505,12 +1564,133 @@ fn print_i64(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
     sink.i32_const(45); // '-'
     sink.i32_store8(memarg(0, 0));
     sink.end();
+}
 
+/// 栈顶为待打印的 i64：写入 NUM_BUF 区间并输出（完整 64 位，含 i64::MIN）。
+fn print_i64(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
+    write_i64_digits_backwards(sink, locals);
     // 输出：base = tmp_start, len = NUM_BUF_END - tmp_start
     sink.local_get(locals.tmp_start);
     sink.i32_const(NUM_BUF_END);
     sink.local_get(locals.tmp_start);
     sink.i32_sub();
+    do_write(sink, locals);
+}
+
+/// 栈顶为待打印的 f64：手写 `%.6f` 等价格式化，逐字节对齐
+/// 解释器 `format!("{:.6}", v)` 与 native `printf("%.6f")`。
+///
+/// 流程：符号 → `f64.abs` → 乘 1e6 后 `f64.nearest`（ties-to-even）→
+/// `i64.trunc_f64_u` 得定点整数 → 拆出整数/6 位小数 → 写入 NUM_BUF 后一次 fd_write。
+fn print_f64(sink: &mut InstructionSink<'_>, locals: &LocalMap) {
+    sink.local_set(locals.tmp_val_f64);
+
+    // 记录符号到 tmp_cat_total（write_i64_digits_backwards 会覆写 tmp_neg）。
+    sink.local_get(locals.tmp_val_f64);
+    sink.f64_const(Ieee64::from(0.0f64));
+    sink.f64_lt();
+    sink.local_set(locals.tmp_cat_total);
+
+    // 绝对值 → 定点缩放（6 位小数，ties-to-even）。
+    sink.local_get(locals.tmp_val_f64);
+    sink.f64_abs();
+    sink.f64_const(Ieee64::from(1_000_000.0f64));
+    sink.f64_mul();
+    sink.f64_nearest();
+    sink.local_set(locals.tmp_scaled_f64);
+
+    sink.local_get(locals.tmp_scaled_f64);
+    sink.i64_trunc_f64_u();
+    sink.local_set(locals.tmp_val_i64);
+    // tmp_frac_i64 = scaled % 1e6；tmp_val_i64 = scaled / 1e6（整数部分）。
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(1_000_000);
+    sink.i64_rem_u();
+    sink.local_set(locals.tmp_frac_i64);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(1_000_000);
+    sink.i64_div_u();
+    sink.local_set(locals.tmp_val_i64);
+
+    // 输出位置从 NUM_BUF 开始；负数先写 '-'。
+    sink.i32_const(NUM_BUF);
+    sink.local_set(locals.tmp_pos);
+    sink.local_get(locals.tmp_cat_total);
+    sink.if_(BlockType::Empty);
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(45); // '-'
+    sink.i32_store8(memarg(0, 0));
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(1);
+    sink.i32_add();
+    sink.local_set(locals.tmp_pos);
+    sink.end();
+
+    // 整数部分：helper 会覆写 tmp_pos 作为反向游标，先用 tmp_base 保存输出位置。
+    sink.local_get(locals.tmp_pos);
+    sink.local_set(locals.tmp_base);
+    sink.local_get(locals.tmp_val_i64);
+    write_i64_digits_backwards(sink, locals);
+    sink.i32_const(NUM_BUF_END);
+    sink.local_get(locals.tmp_start);
+    sink.i32_sub();
+    sink.local_set(locals.tmp_len);
+    sink.local_get(locals.tmp_base); // dst
+    sink.local_get(locals.tmp_start); // src
+    sink.local_get(locals.tmp_len); // len
+    sink.memory_copy(0, 0);
+    sink.local_get(locals.tmp_base);
+    sink.local_get(locals.tmp_len);
+    sink.i32_add();
+    sink.local_set(locals.tmp_pos);
+
+    // 小数点。
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(46); // '.'
+    sink.i32_store8(memarg(0, 0));
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(1);
+    sink.i32_add();
+    sink.local_set(locals.tmp_pos);
+
+    // 小数部分：从 100000 到 1 逐位取商，天然补足 6 位前导零。
+    sink.i64_const(100_000);
+    sink.local_set(locals.tmp_val_i64);
+    sink.block(BlockType::Empty);
+    sink.loop_(BlockType::Empty);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_eqz();
+    sink.br_if(1);
+    // digit = (frac / divisor) % 10；先存商，避免把商当成余数再取模。
+    sink.local_get(locals.tmp_frac_i64);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_div_u();
+    sink.local_set(locals.tmp_quot_i64);
+    sink.local_get(locals.tmp_pos);
+    sink.local_get(locals.tmp_quot_i64);
+    sink.i64_const(10);
+    sink.i64_rem_u();
+    sink.i32_wrap_i64();
+    sink.i32_const(48);
+    sink.i32_add();
+    sink.i32_store8(memarg(0, 0));
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(1);
+    sink.i32_add();
+    sink.local_set(locals.tmp_pos);
+    sink.local_get(locals.tmp_val_i64);
+    sink.i64_const(10);
+    sink.i64_div_u();
+    sink.local_set(locals.tmp_val_i64);
+    sink.br(0);
+    sink.end(); // loop
+    sink.end(); // block
+
+    // 一次性输出 NUM_BUF[0..tmp_pos]；do_write 期望栈序 [base, len]。
+    sink.i32_const(NUM_BUF); // base
+    sink.local_get(locals.tmp_pos);
+    sink.i32_const(NUM_BUF);
+    sink.i32_sub(); // len
     do_write(sink, locals);
 }
 
@@ -1547,6 +1727,12 @@ fn encode_print(
             if let Some(a) = args.first() {
                 lower_operand(a, locals, sink)?;
                 print_i64(sink, locals);
+            }
+        }
+        "ix_print_f64" => {
+            if let Some(a) = args.first() {
+                lower_operand(a, locals, sink)?;
+                print_f64(sink, locals);
             }
         }
         "ix_print_bool" => {

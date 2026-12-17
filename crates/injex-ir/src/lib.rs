@@ -29,6 +29,8 @@ pub enum IrType {
     I64,
     /// 8 位无符号整数（wasm/LLVM 中以 i32 承载，语义范围 0..=255）。
     U8,
+    /// 64 位 IEEE 浮点（与 Injex `f64` / `float` / `double` 对应）。
+    F64,
     /// 布尔值。
     Bool,
     /// 字符串（指向全局字符串常量的指针）。
@@ -46,6 +48,7 @@ impl fmt::Display for IrType {
             IrType::I32 => write!(f, "i32"),
             IrType::I64 => write!(f, "i64"),
             IrType::U8 => write!(f, "u8"),
+            IrType::F64 => write!(f, "f64"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "string"),
             IrType::Struct(id) => write!(f, "struct#{}", id),
@@ -173,6 +176,8 @@ pub enum Operand {
     ConstU8(u8),
     /// i64 字面量。
     ConstI64(i64),
+    /// f64 字面量。
+    ConstF64(f64),
     /// 布尔字面量。
     ConstBool(bool),
     /// 字符串常量在 [`Module::strings`] 中的索引。
@@ -269,8 +274,10 @@ pub enum Instr {
         lhs: Operand,
         /// 右操作数。
         rhs: Operand,
-        /// 结果类型。
+        /// 结果类型（比较运算为 Bool；f64 算术为 F64）。
         ty: IrType,
+        /// 操作数类型；用于区分“结果是 bool 但操作数是 f64”的比较。
+        operand_ty: IrType,
     },
     /// 一元运算。
     Unary {
@@ -546,6 +553,7 @@ fn to_ir_type(
         AstType::I32 => Ok(IrType::I32),
         AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
+        AstType::F64 => Ok(IrType::F64),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
         AstType::Vec(inner) => Ok(IrType::Vec(Box::new(to_ir_type(inner, structs, customs)?))),
@@ -566,10 +574,6 @@ fn to_ir_type(
         AstType::SelfType => Err(LowerError {
             pos: Position::default(),
             message: "self 类型只能出现在 impl 方法的第一个参数".to_owned(),
-        }),
-        AstType::F64 => Err(LowerError {
-            pos: Position::default(),
-            message: format!("暂不支持类型 {}", ty_name(ty)),
         }),
     }
 }
@@ -606,7 +610,7 @@ pub struct StructLayout {
 /// 规范布局下单个类型占用的字节数和对齐要求。
 pub fn canonical_field_layout(ty: &IrType) -> (u32, u32) {
     match ty {
-        IrType::I64 => (8, 8),
+        IrType::I64 | IrType::F64 => (8, 8),
         // void 不进入实例字段；仍给 4 字节槽以免布局算法出现 0 步进。
         IrType::Void | IrType::I32 | IrType::U8 | IrType::Bool | IrType::Str
         | IrType::Struct(_) | IrType::Vec(_) => (4, 4),
@@ -906,7 +910,7 @@ fn simple_field_type(
         }),
         AstType::F64 => Err(LowerError {
             pos,
-            message: format!("struct 字段不支持类型 '{}'", ty_name(ty)),
+            message: "struct 字段暂不支持 f64（标量 f64 已支持，字段布局未改造）".to_owned(),
         }),
     }
 }
@@ -940,6 +944,7 @@ fn const_operand(
         ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
         ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
         ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
+        ExprKind::FloatLit(v) => Ok(Operand::ConstF64(*v)),
         ExprKind::CustomLit { value, suffix } => custom_const_operand(*value, suffix, customs, expr.pos),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::StrLit(s) => {
@@ -953,6 +958,7 @@ fn const_operand(
         } => match &operand.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(-v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(-v)),
+            ExprKind::FloatLit(v) => Ok(Operand::ConstF64(-v)),
             ExprKind::CustomLit { value, suffix } => {
                 custom_const_operand(-value, suffix, customs, expr.pos)
             }
@@ -963,7 +969,7 @@ fn const_operand(
         },
         _ => Err(LowerError {
             pos: expr.pos,
-            message: "全局变量初值必须是常量（整数 / 布尔 / 字符串）".to_owned(),
+            message: "全局变量初值必须是常量（整数 / 浮点 / 布尔 / 字符串）".to_owned(),
         }),
     }
 }
@@ -1035,6 +1041,7 @@ impl<'a> FnLowerer<'a> {
             Operand::ConstI32(_) => IrType::I32,
             Operand::ConstU8(_) => IrType::U8,
             Operand::ConstI64(_) => IrType::I64,
+            Operand::ConstF64(_) => IrType::F64,
             Operand::ConstBool(_) => IrType::Bool,
             Operand::Str(_) => IrType::Str,
             Operand::Var(id) => self.types.get(id).cloned().unwrap_or(IrType::I32),
@@ -1112,10 +1119,10 @@ impl<'a> FnLowerer<'a> {
 
         self.lower_block(&f.body)?;
         if !self.terminated() {
-            let fallback = if ret == IrType::Void {
-                None
-            } else {
-                Some(Operand::ConstI32(0))
+            let fallback = match ret {
+                IrType::Void => None,
+                IrType::F64 => Some(Operand::ConstF64(0.0)),
+                _ => Some(Operand::ConstI32(0)),
             };
             self.terminate(Terminator::Ret(fallback));
         }
@@ -1352,6 +1359,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(*v)),
             ExprKind::U8Lit(v) => Ok(Operand::ConstU8(*v)),
             ExprKind::I64Lit(v) => Ok(Operand::ConstI64(*v)),
+            ExprKind::FloatLit(v) => Ok(Operand::ConstF64(*v)),
             ExprKind::CustomLit { value, suffix } => {
                 custom_const_operand(*value, suffix, self.customs, expr.pos)
             }
@@ -1494,6 +1502,9 @@ impl<'a> FnLowerer<'a> {
                     if let ExprKind::CustomLit { value, suffix } = &operand.kind {
                         return custom_const_operand(-value, suffix, self.customs, expr.pos);
                     }
+                    if let ExprKind::FloatLit(v) = &operand.kind {
+                        return Ok(Operand::ConstF64(-v));
+                    }
                 }
                 let val = self.lower_expr(operand)?;
                 let ty = match op {
@@ -1569,7 +1580,7 @@ impl<'a> FnLowerer<'a> {
                 let r = self.lower_expr(rhs)?;
                 let lhs_ty = self.operand_type(&l);
                 let rhs_ty = self.operand_type(&r);
-                let (op, ty) = lower_binop(*op, &lhs_ty, &rhs_ty, expr.pos)?;
+                let (op, ty, operand_ty) = lower_binop(*op, &lhs_ty, &rhs_ty, expr.pos)?;
                 let id = self.next_id();
                 self.types.insert(id, ty.clone());
                 self.emit(Instr::Bin {
@@ -1578,6 +1589,7 @@ impl<'a> FnLowerer<'a> {
                     lhs: l,
                     rhs: r,
                     ty,
+                    operand_ty,
                 });
                 Ok(Operand::Var(id))
             }
@@ -1707,10 +1719,11 @@ impl<'a> FnLowerer<'a> {
             let value = Operand::Var(id);
             match &field.ty {
                 IrType::Struct(nested) => self.default_fmt_struct(value, *nested, depth + 1)?,
-                IrType::I32 | IrType::I64 | IrType::Bool | IrType::Str => {
+                IrType::I32 | IrType::I64 | IrType::F64 | IrType::Bool | IrType::Str => {
                     let callee = match field.ty {
                         IrType::I32 => "ix_print_i32",
                         IrType::I64 => "ix_print_i64",
+                        IrType::F64 => "ix_print_f64",
                         IrType::Bool => "ix_print_bool",
                         IrType::Str => "ix_print_str",
                         _ => unreachable!(),
@@ -1766,6 +1779,7 @@ impl<'a> FnLowerer<'a> {
             let callee = match self.operand_type(&val) {
                 IrType::I32 => "ix_print_i32",
                 IrType::I64 => "ix_print_i64",
+                IrType::F64 => "ix_print_f64",
                 IrType::Bool => "ix_print_bool",
                 IrType::Str => "ix_print_str",
                 other => {
@@ -1962,16 +1976,18 @@ pub fn symbiosis_signature(
     Some(sig)
 }
 
+/// 返回 `(IR 运算符, 结果类型, 操作数类型)`。
+/// `operand_ty` 单独保留，因为 f64 比较的结果是 Bool，但两端操作数仍是 f64。
 fn lower_binop(
     op: AstBinOp,
     lhs_ty: &IrType,
     rhs_ty: &IrType,
     pos: Position,
-) -> Result<(BinOp, IrType), LowerError> {
+) -> Result<(BinOp, IrType, IrType), LowerError> {
     // 字符串只支持 '+' 拼接；混合类型与解释器 apply_binop 的错误语义保持一致。
     if op == AstBinOp::Add && (*lhs_ty == IrType::Str || *rhs_ty == IrType::Str) {
         if *lhs_ty == IrType::Str && *rhs_ty == IrType::Str {
-            return Ok((BinOp::Add, IrType::Str));
+            return Ok((BinOp::Add, IrType::Str, IrType::Str));
         }
         return Err(LowerError {
             pos,
@@ -1980,6 +1996,45 @@ fn lower_binop(
                 lhs_ty, rhs_ty
             ),
         });
+    }
+    // f64 不做隐式转换：只要一侧是 f64，两侧必须都是 f64。
+    if *lhs_ty == IrType::F64 || *rhs_ty == IrType::F64 {
+        if *lhs_ty != *rhs_ty {
+            return Err(LowerError {
+                pos,
+                message: format!(
+                    "运算符不支持 {} 与 {}（f64 不做隐式转换）",
+                    lhs_ty, rhs_ty
+                ),
+            });
+        }
+        let mapped = match op {
+            AstBinOp::Add => (BinOp::Add, IrType::F64),
+            AstBinOp::Sub => (BinOp::Sub, IrType::F64),
+            AstBinOp::Mul => (BinOp::Mul, IrType::F64),
+            AstBinOp::Div => (BinOp::Div, IrType::F64),
+            AstBinOp::Eq => (BinOp::Eq, IrType::Bool),
+            AstBinOp::Ne => (BinOp::Ne, IrType::Bool),
+            AstBinOp::Lt => (BinOp::Lt, IrType::Bool),
+            AstBinOp::Gt => (BinOp::Gt, IrType::Bool),
+            AstBinOp::Le => (BinOp::Le, IrType::Bool),
+            AstBinOp::Ge => (BinOp::Ge, IrType::Bool),
+            AstBinOp::Mod | AstBinOp::And | AstBinOp::Or | AstBinOp::BitAnd
+            | AstBinOp::BitOr | AstBinOp::BitXor | AstBinOp::Shl | AstBinOp::Shr => {
+                return Err(LowerError {
+                    pos,
+                    message: "运算符不支持 f64 操作数".to_owned(),
+                });
+            }
+            AstBinOp::Assign => {
+                return Err(LowerError {
+                    pos,
+                    message: "内部错误：赋值已单独处理".to_owned(),
+                });
+            }
+        };
+        let (binop, result_ty) = mapped;
+        return Ok((binop, result_ty, IrType::F64));
     }
     let mapped = match op {
         AstBinOp::Add => (BinOp::Add, IrType::I32),
@@ -2007,7 +2062,8 @@ fn lower_binop(
             });
         }
     };
-    Ok(mapped)
+    let (binop, result_ty) = mapped;
+    Ok((binop, result_ty, lhs_ty.clone()))
 }
 
 #[cfg(test)]

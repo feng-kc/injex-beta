@@ -42,6 +42,8 @@ pub enum Value {
     U8(u8),
     /// 64 位整数。
     I64(i64),
+    /// 64 位浮点；打印统一为固定 6 位小数。
+    F64(f64),
     /// 布尔值。
     Bool(bool),
     /// 字符串。
@@ -60,6 +62,7 @@ impl fmt::Display for Value {
             Value::Int(v) => write!(f, "{}", v),
             Value::U8(v) => write!(f, "{}", v),
             Value::I64(v) => write!(f, "{}", v),
+            Value::F64(v) => write!(f, "{:.6}", v),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Str(v) => write!(f, "{}", v),
             Value::Vec(items) => {
@@ -87,6 +90,7 @@ impl Value {
             Value::Int(_) => "i32".to_owned(),
             Value::U8(_) => "u8".to_owned(),
             Value::I64(_) => "i64".to_owned(),
+            Value::F64(_) => "f64".to_owned(),
             Value::Bool(_) => "bool".to_owned(),
             Value::Str(_) => "string".to_owned(),
             Value::Struct(name, _) => name.clone(),
@@ -626,6 +630,7 @@ impl Interpreter {
             ExprKind::IntLit(v) => Ok(Value::Int(*v)),
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
+            ExprKind::FloatLit(v) => Ok(Value::F64(*v)),
             // 自创标量字面量第①步按 i32 承载。
             ExprKind::CustomLit { value, suffix } => self.custom_value(*value, suffix, expr.pos),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
@@ -714,9 +719,10 @@ impl Interpreter {
                     UnOp::Neg => match v {
                         Value::Int(n) => Ok(Value::Int(-n)),
                         Value::I64(n) => Ok(Value::I64(-n)),
+                        Value::F64(n) => Ok(Value::F64(-n)),
                         other => Err(RuntimeError {
                             pos: expr.pos,
-                            message: format!("'-' 需要 i32 操作数，发现 {}", other.type_name()),
+                            message: format!("'-' 需要 i32 / i64 / f64 操作数，发现 {}", other.type_name()),
                         }),
                     },
                     UnOp::Not => match v {
@@ -980,12 +986,23 @@ fn as_i64(v: Option<&Value>, pos: Position) -> Result<i64, RuntimeError> {
 fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, RuntimeError> {
     let err = |message: String| RuntimeError { pos, message };
 
+    // f64 不做隐式转换：两侧必须同为 f64，否则给出明确诊断。
+    if matches!(&l, Value::F64(_)) != matches!(&r, Value::F64(_)) {
+        return Err(err(format!(
+            "'{}' 不支持 {} 与 {}（f64 不做隐式转换）",
+            op_symbol(op),
+            l.type_name(),
+            r.type_name()
+        )));
+    }
+
     match op {
         BinOp::Add => match (l, r) {
             (Value::Int(a), Value::Int(b)) => a
                 .checked_add(b)
                 .map(Value::Int)
                 .ok_or_else(|| err("整数加法溢出".to_owned())),
+            (Value::F64(a), Value::F64(b)) => Ok(Value::F64(a + b)),
             (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{}{}", a, b))),
             (a, b) => Err(err(format!(
                 "'+' 不支持 {} 与 {}",
@@ -993,9 +1010,22 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
                 b.type_name()
             ))),
         },
-        BinOp::Sub => int_op(op, l, r, pos, i64::checked_sub),
-        BinOp::Mul => int_op(op, l, r, pos, i64::checked_mul),
+        BinOp::Sub => {
+            if let (&Value::F64(a), &Value::F64(b)) = (&l, &r) {
+                return Ok(Value::F64(a - b));
+            }
+            int_op(op, l, r, pos, i64::checked_sub)
+        }
+        BinOp::Mul => {
+            if let (&Value::F64(a), &Value::F64(b)) = (&l, &r) {
+                return Ok(Value::F64(a * b));
+            }
+            int_op(op, l, r, pos, i64::checked_mul)
+        }
         BinOp::Div => {
+            if let (&Value::F64(a), &Value::F64(b)) = (&l, &r) {
+                return Ok(Value::F64(a / b));
+            }
             if matches!(&r, Value::Int(0)) {
                 return Err(err("除数为零".to_owned()));
             }
@@ -1011,6 +1041,13 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
         BinOp::Ne => Ok(Value::Bool(l != r)),
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => match (l, r) {
             (Value::Int(a), Value::Int(b)) => Ok(Value::Bool(match op {
+                BinOp::Lt => a < b,
+                BinOp::Gt => a > b,
+                BinOp::Le => a <= b,
+                BinOp::Ge => a >= b,
+                _ => unreachable!(),
+            })),
+            (Value::F64(a), Value::F64(b)) => Ok(Value::Bool(match op {
                 BinOp::Lt => a < b,
                 BinOp::Gt => a > b,
                 BinOp::Le => a <= b,
@@ -1175,6 +1212,7 @@ fn value_matches_type(
     match ty {
         AstType::I32 => matches!(value, Value::Int(_)),
         AstType::I64 => matches!(value, Value::I64(_) | Value::Int(_)),
+        AstType::F64 => matches!(value, Value::F64(_)),
         AstType::U8 => matches!(value, Value::U8(_)),
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
@@ -1193,8 +1231,8 @@ fn value_matches_type(
             Value::Vec(items) => items.borrow().iter().all(|v| value_matches_type(v, inner, customs)),
             _ => false,
         },
-        // self 在方法注册时已替换为具体类型；f64 尚未实现。
-        AstType::SelfType | AstType::F64 => false,
+        // self 在方法注册时已替换为具体 struct 类型。
+        AstType::SelfType => false,
     }
 }
 
@@ -1222,6 +1260,7 @@ fn coerce_to_type(
     let ok = match ty {
         AstType::I32 => matches!(value, Value::Int(_)),
         AstType::I64 => matches!(value, Value::I64(_)),
+        AstType::F64 => matches!(value, Value::F64(_)),
         AstType::U8 => matches!(value, Value::U8(_)),
         AstType::Bool => matches!(value, Value::Bool(_)),
         AstType::Str => matches!(value, Value::Str(_)),
@@ -1243,12 +1282,6 @@ fn coerce_to_type(
             _ => false,
         },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
-        AstType::F64 => {
-            return Err(RuntimeError {
-                pos,
-                message: format!("类型 '{}' 尚未实现", ty),
-            });
-        }
     };
     if ok {
         Ok(value)

@@ -46,7 +46,7 @@ use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionTy
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue, ValueKind,
 };
-use inkwell::{AddressSpace, IntPredicate, OptimizationLevel};
+use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
 use injex_ir::{
     BinOp, BlockId, Instr, IrType, Module as IxModule, Operand, StructInfo, Terminator, UnOp, VarId,
@@ -532,10 +532,10 @@ fn as_pointer<'ctx>(value: BasicValueEnum<'ctx>) -> Result<PointerValue<'ctx>, C
     }
 }
 
-/// 原生后端元素/字段槽位字节数：指针与 i64 用 8 字节，其余用 4 字节。
+/// 原生后端元素/字段槽位字节数：指针、i64、f64 用 8 字节，其余用 4 字节。
 fn native_elem_size(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
         _ => 4,
     }
 }
@@ -550,7 +550,7 @@ struct NativeStructLayout {
 
 fn native_align(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
         _ => 4,
     }
 }
@@ -593,6 +593,7 @@ fn operand_ir_type(
         Operand::ConstI32(_) => Ok(IrType::I32),
         Operand::ConstU8(_) => Ok(IrType::U8),
         Operand::ConstI64(_) => Ok(IrType::I64),
+        Operand::ConstF64(_) => Ok(IrType::F64),
         Operand::ConstBool(_) => Ok(IrType::Bool),
         Operand::Str(_) => Ok(IrType::Str),
         Operand::Var(id) => value_types.get(id).cloned().ok_or_else(|| {
@@ -856,9 +857,10 @@ fn lower_instr<'ctx>(
             let value = lower_operand(ctx, val, values, string_ptrs)?;
             builder.build_store(ptr_val, value).map_err(builder_err)?;
         }
-        Instr::Bin { id, op, lhs, rhs, ty } => {
+        Instr::Bin { id, op, lhs, rhs, ty, operand_ty } => {
             let result = lower_bin(
-                ctx, builder, module, *op, lhs, rhs, ty.clone(), values, string_ptrs,
+                ctx, builder, module, *op, lhs, rhs, ty.clone(), operand_ty.clone(), values,
+                string_ptrs,
             )?;
             values.insert(*id, result);
         }
@@ -1186,6 +1188,7 @@ fn lower_bin<'ctx>(
     lhs: &Operand,
     rhs: &Operand,
     ty: IrType,
+    operand_ty: IrType,
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
@@ -1208,6 +1211,35 @@ fn lower_bin<'ctx>(
             ValueKind::Instruction(_) => {
                 Err(CodegenError { message: "字符串拼接未返回结果".to_owned() })
             }
+        };
+    }
+
+    // f64 路径：算术保持 FloatValue；比较产出 i1（IR 结果类型 Bool），
+    // 不能对 FloatValue 调 into_int_value。
+    if operand_ty == IrType::F64 {
+        let l = lower_operand(ctx, lhs, values, string_ptrs)?.into_float_value();
+        let r = lower_operand(ctx, rhs, values, string_ptrs)?.into_float_value();
+        return match op {
+            BinOp::Add => Ok(builder.build_float_add(l, r, "fadd").map_err(builder_err)?.into()),
+            BinOp::Sub => Ok(builder.build_float_sub(l, r, "fsub").map_err(builder_err)?.into()),
+            BinOp::Mul => Ok(builder.build_float_mul(l, r, "fmul").map_err(builder_err)?.into()),
+            BinOp::Div => Ok(builder.build_float_div(l, r, "fdiv").map_err(builder_err)?.into()),
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                let pred = match op {
+                    BinOp::Eq => FloatPredicate::OEQ,
+                    BinOp::Ne => FloatPredicate::ONE,
+                    BinOp::Lt => FloatPredicate::OLT,
+                    BinOp::Gt => FloatPredicate::OGT,
+                    BinOp::Le => FloatPredicate::OLE,
+                    BinOp::Ge => FloatPredicate::OGE,
+                    _ => unreachable!(),
+                };
+                Ok(builder
+                    .build_float_compare(pred, l, r, "fcmp")
+                    .map_err(builder_err)?
+                    .into())
+            }
+            _ => Err(CodegenError { message: "运算符不支持 f64 操作数".to_owned() }),
         };
     }
 
@@ -1256,6 +1288,13 @@ fn lower_unary<'ctx>(
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+    if ty == IrType::F64 {
+        if op != UnOp::Neg {
+            return Err(CodegenError { message: "'!' 需要 bool 类型".to_owned() });
+        }
+        let v = lower_operand(ctx, val, values, string_ptrs)?.into_float_value();
+        return Ok(builder.build_float_neg(v, "fneg").map_err(builder_err)?.into());
+    }
     let v = lower_operand(ctx, val, values, string_ptrs)?.into_int_value();
     let result: IntValue<'ctx> = match op {
         UnOp::Neg => builder.build_int_neg(v, "neg").map_err(builder_err)?,
@@ -1279,6 +1318,7 @@ fn lower_operand<'ctx>(
         Operand::ConstI32(v) => Ok(ctx.i32_type().const_int(*v as u64, true).into()),
         Operand::ConstU8(v) => Ok(ctx.i32_type().const_int(u64::from(*v), false).into()),
         Operand::ConstI64(v) => Ok(ctx.i64_type().const_int(*v as u64, true).into()),
+        Operand::ConstF64(v) => Ok(ctx.f64_type().const_float(*v).into()),
         Operand::ConstBool(v) => Ok(ctx.bool_type().const_int(u64::from(*v), false).into()),
         Operand::Str(idx) => {
             let ptr = *string_ptrs
@@ -1424,6 +1464,7 @@ fn zero_value<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicValueEnum<'ctx> {
     match ty {
         IrType::I32 | IrType::U8 => ctx.i32_type().const_zero().into(),
         IrType::I64 => ctx.i64_type().const_zero().into(),
+        IrType::F64 => ctx.f64_type().const_zero().into(),
         IrType::Bool => ctx.bool_type().const_zero().into(),
         IrType::Str | IrType::Struct(_) | IrType::Vec(_) => {
             ctx.ptr_type(AddressSpace::default()).const_null().into()
@@ -1560,6 +1601,18 @@ fn define_print_helpers<'ctx>(
     emit_call("%lld", Some(v.into()))?;
     builder.build_return(None).map_err(builder_err)?;
 
+    // f64 三后端统一固定 6 位小数：Rust {:.6} / C printf("%.6f") / wasm 手写格式化。
+    let f64_fn = module.add_function(
+        "ix_print_f64",
+        void_ty.fn_type(&[ctx.f64_type().into()], false),
+        Some(Linkage::External),
+    );
+    let bb = ctx.append_basic_block(f64_fn, "entry");
+    builder.position_at_end(bb);
+    let v = f64_fn.get_nth_param(0).unwrap();
+    emit_call("%.6f", Some(v.into()))?;
+    builder.build_return(None).map_err(builder_err)?;
+
     let str_fn = module.add_function(
         "ix_print_str",
         void_ty.fn_type(&[i8ptr.into()], false),
@@ -1613,6 +1666,7 @@ fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicTypeEnum<'ctx> {
     match ty {
         IrType::Void | IrType::I32 | IrType::U8 => ctx.i32_type().into(),
         IrType::I64 => ctx.i64_type().into(),
+        IrType::F64 => ctx.f64_type().into(),
         IrType::Bool => ctx.bool_type().into(),
         IrType::Str => ctx.ptr_type(AddressSpace::default()).into(),
         // struct/Vec 在原生后端是指向 malloc 堆块的指针（64 位）。
@@ -1625,6 +1679,7 @@ fn const_operand<'ctx>(ctx: &'ctx Context, op: &Operand) -> BasicValueEnum<'ctx>
         Operand::ConstI32(v) => ctx.i32_type().const_int(*v as u64, true).into(),
         Operand::ConstU8(v) => ctx.i32_type().const_int(u64::from(*v), false).into(),
         Operand::ConstI64(v) => ctx.i64_type().const_int(*v as u64, true).into(),
+        Operand::ConstF64(v) => ctx.f64_type().const_float(*v).into(),
         Operand::ConstBool(v) => ctx.bool_type().const_int(u64::from(*v), false).into(),
         Operand::Str(_) => ctx.ptr_type(AddressSpace::default()).const_null().into(),
         Operand::Var(_) | Operand::Void => ctx.i32_type().const_zero().into(),

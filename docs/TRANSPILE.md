@@ -16,6 +16,10 @@ injex transpile <dir>  -o <outdir>   --lang c|python
 
 明确不做：L2/L3 语法、struct/类映射、C++/Java/JavaScript、转译后自动编译运行。
 
+**与 Injex 自身 f64 的区别**：Injex 本语言的 `f64`（含 `float`/`double` 别名）已在三后端支持，
+打印统一为固定 6 位小数；但本转译器的 L1 源语言浮点（C `float`/`double`/`%f`、Python 浮点字面量）
+仍属 TODO，产物不生成浮点 Injex 代码。二者不要混淆。
+
 ## 2. 流水线
 
 ```
@@ -53,7 +57,7 @@ C 源 / Python 源
 | `char *` / `const char *` | `string` | 字符串指针按字符串处理 |
 | `bool` | `bool` | `true` / `false` 保留 |
 | `void` | 无返回类型 | `void f()` → `fn f()` |
-| `float` / `double` | （TODO） | f64 未实现；声明输出 TODO，变量退化为 `i32` |
+| `float` / `double` | （TODO） | 源语言浮点转译未实现；声明输出 TODO，变量退化为 `i32`（Injex 自身 f64 已支持） |
 | 指针类型 `T *` | （TODO） | 除 `char *` 外输出 TODO，退化为 `i32` |
 | `#define NAME <整数/字符串>` | `let NAME: <ty> = <值>;` | 单 token 整数或字符串字面量 |
 | 其他预处理指令（如 `#include`） | （TODO） | 输出整行 TODO |
@@ -73,7 +77,7 @@ C 源 / Python 源
 | 格式串非字面量 / 参数个数不符 | （TODO） | 输出 TODO，不静默丢弃 |
 | 普通函数调用 `f(args)` | `f(args)` | 表达式或语句 |
 | `//` / `/* */` 注释 | `//` 注释 | 保留注释文本 |
-| 浮点字面量（`1.5` / `1e3`） | （TODO） | 整句降级为 TODO |
+| 浮点字面量（`1.5` / `1e3`） | （TODO） | 整句降级为 TODO（Injex 源码本身支持这两种字面量，仅转译器尚不生成） |
 | 其他无法识别语句 | （TODO） | 保留原行 |
 
 数值运算 `+ - * / % == != < <= > >= && || !` 与括号表达式按优先级原样降级。
@@ -116,7 +120,7 @@ C 源 / Python 源
 | `char *` / `const char *` | `str` | `string` |
 | `bool` | `bool` | `bool` |
 | — | `list` | `Vec<i32>` |
-| `float` / `double` | — | TODO（f64 未实现，退化为 `i32`） |
+| `float` / `double` | — | TODO（转译器不生成浮点，退化为 `i32`；Injex f64 已支持） |
 
 ## 7. 报告格式（report.md）
 

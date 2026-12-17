@@ -41,6 +41,10 @@ pub enum TokenKind {
     IntI64(i64),
     /// 自创标量整数字面量（如 `100u12` / `-5i7`）；保存值与原始后缀串。
     IntCustom(i64, String),
+    /// f64 浮点字面量（如 `1.5` / `1e3` / `1.5e-2`）。
+    /// 保存 `f64::to_bits()` 的位模式而非 `f64` 本身，以维持 `TokenKind: Eq`
+    /// 与 `.ixlib` token codec；消费端用 `f64::from_bits` 还原。
+    Float(u64),
     /// 字符串字面量（已解码转义）。
     Str(String),
 
@@ -191,6 +195,7 @@ impl fmt::Display for TokenKind {
             TokenKind::IntU8(v) => write!(f, "u8 整数 '{}u8'", v),
             TokenKind::IntI64(v) => write!(f, "i64 整数 '{}i64'", v),
             TokenKind::IntCustom(v, s) => write!(f, "自定义整数 '{}{}'", v, s),
+            TokenKind::Float(bits) => write!(f, "浮点数 '{}'", f64::from_bits(*bits)),
             TokenKind::Str(s) => write!(f, "字符串 \"{}\"", s),
             TokenKind::Let => write!(f, "`let`"),
             TokenKind::Fn => write!(f, "`fn`"),
@@ -341,6 +346,7 @@ impl TokenKind {
             TokenKind::BitXor => 70,
             TokenKind::Shl => 71,
             TokenKind::Shr => 72,
+            TokenKind::Float(_) => 73,
         }
     }
 
@@ -423,6 +429,7 @@ impl TokenKind {
             70 => TokenKind::BitXor,
             71 => TokenKind::Shl,
             72 => TokenKind::Shr,
+            73 => TokenKind::Float(0), // +0.0 的 bits
             _ => return None,
         })
     }
@@ -486,7 +493,22 @@ impl Lexer {
             };
 
             if c.is_ascii_digit() {
+                // 浮点优先于整数后缀：先记录整数起始游标，若构成合法小数/指数则
+                // 回滚并整体按浮点扫描；否则回滚到旧整数路径，后缀逻辑完全不变。
+                let num_idx = self.idx;
+                let num_col = self.col;
                 let value = self.lex_int(pos)?;
+                if self.starts_float() {
+                    self.idx = num_idx;
+                    self.col = num_col;
+                    let text = self.lex_float_text();
+                    let v = text.parse::<f64>().map_err(|_| LexError {
+                        pos,
+                        message: format!("浮点字面量 '{}' 无效", text),
+                    })?;
+                    out.push(Token { kind: TokenKind::Float(v.to_bits()), pos });
+                    continue;
+                }
                 // 后缀探测：`uN` / `iN`，其中 N 为十进制位宽。
                 // 先保存游标，若不构成合法后缀则整体回滚，保持"数字后紧跟标识符"的旧行为。
                 let save_idx = self.idx;
@@ -601,6 +623,46 @@ impl Lexer {
             pos,
             message: format!("整数字面量 '{}' 超出 i64 范围", text),
         })
+    }
+
+    /// 当前游标位于整数数字之后：`.` 后须紧跟数字，或 `e/E` 后可选符号且至少一位数字。
+    /// 这样 `x.field` 不受影响，`1e` / `1.` 仍按旧行为拆成整数与后继 token。
+    fn starts_float(&self) -> bool {
+        match (self.peek(), self.peek2()) {
+            (Some('.'), Some(c)) if c.is_ascii_digit() => true,
+            (Some('e' | 'E'), _) => {
+                let mut i = self.idx + 1;
+                if matches!(self.chars.get(i), Some('+' | '-')) {
+                    i += 1;
+                }
+                matches!(self.chars.get(i), Some(c) if c.is_ascii_digit())
+            }
+            _ => false,
+        }
+    }
+
+    /// 从整数起始游标整体扫描浮点文本；调用前 [`Self::starts_float`] 已保证形态合法。
+    fn lex_float_text(&mut self) -> String {
+        let mut text = String::new();
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            text.push(self.bump().unwrap());
+        }
+        if self.peek() == Some('.') && matches!(self.peek2(), Some(c) if c.is_ascii_digit()) {
+            text.push(self.bump().unwrap());
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                text.push(self.bump().unwrap());
+            }
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            text.push(self.bump().unwrap());
+            if matches!(self.peek(), Some('+' | '-')) {
+                text.push(self.bump().unwrap());
+            }
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                text.push(self.bump().unwrap());
+            }
+        }
+        text
     }
 
     fn lex_ident(&mut self) -> String {
@@ -852,6 +914,36 @@ mod tests {
         assert!(kinds.contains(&TokenKind::Try));
         assert!(kinds.contains(&TokenKind::Catch));
         assert!(kinds.contains(&TokenKind::Throw));
+    }
+
+    #[test]
+    fn tokenizes_float_literals_without_touching_ints_or_fields() {
+        let tokens = Lexer::new("1.5 -2.25 1e3 1.5e-2 255u8 7i64 x.field")
+            .tokenize()
+            .unwrap();
+        let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::Float(1.5f64.to_bits()),
+                TokenKind::Minus,
+                TokenKind::Float(2.25f64.to_bits()),
+                TokenKind::Float(1000.0f64.to_bits()),
+                TokenKind::Float(0.015f64.to_bits()),
+                TokenKind::IntU8(255),
+                TokenKind::IntI64(7),
+                TokenKind::Ident("x".into()),
+                TokenKind::Dot,
+                TokenKind::Ident("field".into()),
+                TokenKind::Eof,
+            ]
+        );
+        // 非法形态仍按旧行为拆分，不吞掉后继标识符。
+        let partial = Lexer::new("1e 1. x").tokenize().unwrap();
+        let partial_kinds: Vec<_> = partial.iter().map(|t| t.kind.clone()).collect();
+        assert!(partial_kinds.contains(&TokenKind::Int(1)));
+        assert!(partial_kinds.contains(&TokenKind::Ident("e".into())));
+        assert!(partial_kinds.contains(&TokenKind::Dot));
     }
 
     #[test]

@@ -197,6 +197,7 @@ fn write_token(out: &mut Vec<u8>, token: &Token) {
         TokenKind::Int(v) => out.extend_from_slice(&v.to_le_bytes()),
         TokenKind::IntU8(v) => out.push(*v),
         TokenKind::IntI64(v) => out.extend_from_slice(&v.to_le_bytes()),
+        TokenKind::Float(bits) => out.extend_from_slice(&bits.to_le_bytes()),
         TokenKind::IntCustom(v, s) => {
             out.extend_from_slice(&v.to_le_bytes());
             write_str(out, s);
@@ -269,6 +270,11 @@ impl<'a> BinReader<'a> {
         Ok(i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
     }
 
+    fn u64(&mut self) -> Result<u64, CodegenError> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+
     fn str_val(&mut self) -> Result<String, CodegenError> {
         let n = self.usize_val()?;
         let bytes = self.take(n)?;
@@ -293,6 +299,7 @@ impl<'a> BinReader<'a> {
             TokenKind::Int(_) => TokenKind::Int(self.i64()?),
             TokenKind::IntU8(_) => TokenKind::IntU8(self.u8()?),
             TokenKind::IntI64(_) => TokenKind::IntI64(self.i64()?),
+            TokenKind::Float(_) => TokenKind::Float(self.u64()?),
             TokenKind::IntCustom(_, _) => TokenKind::IntCustom(self.i64()?, self.str_val()?),
             other => other,
         };
@@ -591,6 +598,7 @@ mod tests {
             TokenKind::Int(-7),
             TokenKind::IntU8(255),
             TokenKind::IntI64(i64::MIN),
+            TokenKind::Float(1.5f64.to_bits()),
             TokenKind::Str("hi".to_owned()),
             TokenKind::Let,
             TokenKind::ColonColon,
@@ -629,8 +637,9 @@ mod tests {
         assert_eq!(TokenKind::IntCustom(0, String::new()).code(), 67);
         assert_eq!(TokenKind::BitAnd.code(), 68);
         assert_eq!(TokenKind::Shr.code(), 72);
+        assert_eq!(TokenKind::Float(0).code(), 73); // 新增稳定码值，不复用旧码值
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(73).is_none());
+        assert!(TokenKind::from_code(74).is_none());
     }
 
     #[test]
