@@ -403,8 +403,10 @@ macro_rules! declare {
 
 ### 13.4 本阶段不做
 
-过程宏、宏属性、递归生成 `macro_rules!`、宏导出与跨库共享、求值期运算
-（如 `$($x + 1)`）。`.ixlib` 如何共享宏留待后续库系统阶段设计。
+过程宏、宏属性、递归生成 `macro_rules!`、求值期运算（如 `$($x + 1)`）仍不做。
+宏导出与跨库共享**已支持**（方案 a：宏以原始 token 流随 `.ixlib` 导出，消费者侧调用点展开，见
+`LIB_DESIGN.md`）；`tests/libsrc/maths.ix` 是“库 = 宏包装内建”的样板，
+`maths::sqrt!(9.0)` 等宏展开为 `math_sqrt(9.0)` 内建调用。
 
 ## 14. symbiosis 注入模块（v0.3 阶段三结构化 API）
 

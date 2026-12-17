@@ -250,8 +250,8 @@
 - **固定 6 位打印约定**：解释器 `format!("{:.6}", v)`、native `printf("%.6f")`、WASM 手写定点
   格式化（符号 → `f64.abs` → 乘 1e6 后 `f64.nearest` → `i64.trunc` → 整数/6 位小数），三端逐字节一致。
 - 暂不支持 `Vec<f64>` 与 struct 的 f64 字段： parser / IR 给出明确诊断，避免扩大布局改造范围。
-- 本轮不提供 `math_*` 内建，也不创建 `maths.ixlib`；转译器对 C/Python 源语言浮点的支持仍属 TODO
-  （Injex 本语言 f64 已支持，二者不要混淆）。
+- `math_*` 内建与 `maths.ixlib` 宏样板已提供（`tests/libsrc/maths.ix` 只导出宏，计算在编译器内建完成）；
+  转译器对 C/Python 源语言浮点的支持仍属 TODO（Injex 本语言 f64 已支持，二者不要混淆）。
 
 ---
 

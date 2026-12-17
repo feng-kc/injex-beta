@@ -1,0 +1,15 @@
+// 库系统“库 = 宏包装内建”的第一个样板：由 `injex build --lib tests/libsrc/maths.ix`
+// 打包为 maths.ixlib。本文件只导出 8 个纯宏，不含函数体、不含可执行代码。
+//
+// 8 个 math_* 内建由编译器实现（解释器 / native libm / WASM injex_math import）；
+// 这里只把调用写成宏，以原始 token 流导出，消费者侧调用点展开为内建函数调用。
+// .ixlib 仍只存宏 token 流，不存代码、不存类型，不违反“库无可执行代码”约束。
+
+macro_rules! sqrt  { ($x:expr) => { math_sqrt($x) } }
+macro_rules! pow   { ($a:expr, $b:expr) => { math_pow($a, $b) } }
+macro_rules! abs   { ($x:expr) => { math_abs($x) } }
+macro_rules! floor { ($x:expr) => { math_floor($x) } }
+macro_rules! ceil  { ($x:expr) => { math_ceil($x) } }
+macro_rules! sin   { ($x:expr) => { math_sin($x) } }
+macro_rules! cos   { ($x:expr) => { math_cos($x) } }
+macro_rules! tan   { ($x:expr) => { math_tan($x) } }

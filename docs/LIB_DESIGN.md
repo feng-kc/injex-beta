@@ -435,3 +435,23 @@ import 节落地时，需统一/审视的分支点：
   会在构建期被"内置保留名"校验拒绝。新增内置模块只需改这一处集合。
 - 验收：`builtin_reserved_name_smoke.rs::std_is_builtin_import_ignored_and_reserved_for_build`
   与 `builtin_use_smoke.rs`（`symbiosis` 既有语义不回归）。
+
+## 13. 库 = 宏包装内建的第一个样板：`maths.ixlib`
+
+`tests/libsrc/maths.ix` 是“库 = 宏包装内建”的第一个样板：它**只导出纯宏**，
+不含函数体、不含可执行代码。8 个 `macro_rules!` 定义 `sqrt` / `pow` / `abs` / `floor` /
+`ceil` / `sin` / `cos` / `tan`，分别展开为 `math_sqrt($x)`、`math_pow($a, $b)`、
+`math_abs($x)`、`math_floor($x)`、`math_ceil($x)`、`math_sin($x)`、`math_cos($x)`、
+`math_tan($x)`。
+
+- **不新增 `.ixlib` 格式字段**：沿用本文档第 1～4 节的原始 token 流导出架构，库产物仍只保存
+  宏 pattern/template token 与定义位置；没有代码段、没有类型信息。
+- **不违反“库无可执行代码”约束**：真正计算在编译器内建完成——解释器用 Rust `f64` 方法、
+  native 用 libm、WASM 包经 runtime 的 `injex_math` import；库宏只是把调用写成可跨库复用的名字。
+- **消费者侧调用点展开**：`import "maths";` 后写 `maths::sqrt!(9.0)` 等限定名宏调用，
+  展开产物进入普通内建函数调用路径，类型检查与三后端 lowering 与直接写内建完全一致。
+- **端到端验收**：`tests/maths_lib_use.ix` 覆盖 8 个宏，输出固定 6 位小数的 8 行；
+  `crates/injex-cli/tests/maths_lib_smoke.rs` 用真实 CLI `injex build --lib` 打包库，
+  再以 `injex run ... --lib-path <dir> --verbose` 验证库装载日志与 stdout，并对比
+  native（`-m exe/macho/elf`）与 WASM（`-m pkg` + `injex-runtime`）输出逐字节一致。
+- 本样板只改测试夹具与文档，不改编译器 / IR / 后端 / runtime，也不改其他库。
