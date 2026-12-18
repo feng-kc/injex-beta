@@ -161,7 +161,8 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
 5. **§2 API 形态**：[x] 内建自由函数（`strlen(s)`，仿 math_*）；`.len()` 等 sugar 仅将来考虑
 6. **§2 命名**：[x] 用本文提案名；最终 10 类名称表落在 `LIB_DESIGN.md` §15.2.2
 7. **native 实现路径**：[x] 纯 LLVM IR 内联 helper，不引入 C 源文件编译链
-8. **Vec 返回 API**：[ ] 待拍板 wasm ABI 返回布局（`str_split` / `str_bytes` / `str_from_bytes` 本轮暂停）
+8. **Vec 返回 API**：[ ] 待拍板 wasm ABI 返回布局（`str_split` / `str_bytes` / `str_from_bytes` 本轮暂停）；
+   方案 A/B/C 对比与推荐见 `docs/VEC_WASM_ABI_DESIGN.md`
 
 > 标量部分已实施并三后端对拍通过；Vec 返回三项待 wasm ABI 拍板后解锁。全部完成后回来
 > 排期 `filetypes` 与文本级 protocol。

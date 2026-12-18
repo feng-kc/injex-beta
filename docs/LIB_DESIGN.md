@@ -532,8 +532,9 @@ runtime 语义。
   （`crates/injex-cli/tests/string_api_smoke.rs`，夹具 `tests/string_api_scalar.ix`）。
 - **剩余阻塞项**：`str_split` / `str_bytes` / `str_from_bytes` 返回
   `Vec<string>` / `Vec<u8>`，其 wasm ABI 返回布局尚未拍板，故本轮暂停实现
-  （见 `docs/STRING_API_DESIGN.md` 拍板清单第 8 项与任务 #187）。三项解锁并完成三端对拍前，
-  `filetypes` 不实现、不发布、不写“已完成”。
+  （见 `docs/STRING_API_DESIGN.md` 拍板清单第 8 项与任务 #187；方案对比见
+  `docs/VEC_WASM_ABI_DESIGN.md`）。三项解锁并完成三端对拍前，`filetypes` 不实现、不发布、
+  不写“已完成”。
 
 #### 15.2.1 字符串 API 需求清单（已拍板，标量已实施）
 
