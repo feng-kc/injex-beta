@@ -51,6 +51,28 @@ const MATH_TAN_INDEX: u32 = 16;
 /// math import 之后才是 Injex 函数；导出/函数索引表依此偏移。
 const MATH_IMPORT_COUNT: u32 = 8;
 
+// 字符串内建 runtime import（纯计算，复用宿主字节逻辑）。
+// 本轮只覆盖 15 个标量返回 callee；Vec 返回（str_split/str_bytes/str_from_bytes）
+// 待 "Vec wasm ABI 返回布局" 拍板后再加，见 docs/STRING_API_DESIGN.md。
+const STR_MODULE: &str = "injex_str";
+// import 顺序：0 fd_write，1..8 symbiosis，9..16 math，17..31 str。
+const STR_STRLEN_INDEX: u32 = 17;
+const STR_AT_INDEX: u32 = 18;
+const STR_SLICE_INDEX: u32 = 19;
+const STR_FIND_INDEX: u32 = 20;
+const STR_TRIM_INDEX: u32 = 21;
+const STR_PARSE_I32_INDEX: u32 = 22;
+const STR_PARSE_I64_INDEX: u32 = 23;
+const STR_PARSE_F64_INDEX: u32 = 24;
+const STR_TOSTRING_I32_INDEX: u32 = 25;
+const STR_TOSTRING_I64_INDEX: u32 = 26;
+const STR_TOSTRING_U8_INDEX: u32 = 27;
+const STR_TOSTRING_F64_INDEX: u32 = 28;
+const STR_TOSTRING_BOOL_INDEX: u32 = 29;
+const STR_ESCAPE_INDEX: u32 = 30;
+const STR_UNESCAPE_INDEX: u32 = 31;
+const STR_IMPORT_COUNT: u32 = 15;
+
 // host 结构化结果区（固定地址，host 写入 / wasm 读取）。
 /// host_list 结果：Vec 描述符 {ptr,len,cap} + Process 数据 + name 槽。
 const HOST_LIST_VEC: i32 = 180000;
@@ -58,8 +80,8 @@ const HOST_LIST_VEC: i32 = 180000;
 const HOST_HANDLE_SLOT: i32 = 195000;
 /// handle_read 结果：Vec<u8> 描述符（数据区地址由 runtime 写入描述符）。
 const HOST_READ_VEC: i32 = 196000;
-/// Injex 函数的起始索引 = import 数量（1 个 WASI + 8 个 symbiosis + 8 个 math）。
-const INJEX_FUNC_BASE: u32 = 9 + MATH_IMPORT_COUNT;
+/// Injex 函数的起始索引 = import 数量（1 WASI + 8 symbiosis + 8 math + 15 str）。
+const INJEX_FUNC_BASE: u32 = 9 + MATH_IMPORT_COUNT + STR_IMPORT_COUNT;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
 const STR_BASE: i32 = 0;
@@ -78,6 +100,9 @@ const IOV_BASE: i32 = 24576;
 const NWRITTEN: i32 = 32768;
 /// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
 const HOST_STR_SLOT: i32 = 40960;
+/// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
+/// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
+const STR_RESULT_SLOT: i32 = 49152;
 /// struct 实例区：SP 槽（4 字节）+ 实例堆。2 页共 131072 字节，预留 64 KiB。
 const STRUCT_SP_ADDR: i32 = 65536;
 const STRUCT_BASE: i32 = 65540;
@@ -139,6 +164,34 @@ fn math_import_index(name: &str) -> Option<u32> {
     }
 }
 
+/// 字符串内建的 runtime import 索引（与 emit_wasm 的 import 顺序一致）。
+/// Vec 返回的 callee 不在本表，遇到时由调用点给出清晰错误。
+fn str_import_index(name: &str) -> Option<u32> {
+    match name {
+        "strlen" => Some(STR_STRLEN_INDEX),
+        "str_at" => Some(STR_AT_INDEX),
+        "str_slice" => Some(STR_SLICE_INDEX),
+        "str_find" => Some(STR_FIND_INDEX),
+        "str_trim" => Some(STR_TRIM_INDEX),
+        "parse_i32" => Some(STR_PARSE_I32_INDEX),
+        "parse_i64" => Some(STR_PARSE_I64_INDEX),
+        "parse_f64" => Some(STR_PARSE_F64_INDEX),
+        "to_string_i32" => Some(STR_TOSTRING_I32_INDEX),
+        "to_string_i64" => Some(STR_TOSTRING_I64_INDEX),
+        "to_string_u8" => Some(STR_TOSTRING_U8_INDEX),
+        "to_string_f64" => Some(STR_TOSTRING_F64_INDEX),
+        "to_string_bool" => Some(STR_TOSTRING_BOOL_INDEX),
+        "str_escape" => Some(STR_ESCAPE_INDEX),
+        "str_unescape" => Some(STR_UNESCAPE_INDEX),
+        _ => None,
+    }
+}
+
+/// Vec 返回的字符串 callee：本轮未实现（待 Vec wasm ABI 布局拍板）。
+fn is_deferred_vec_str_callee(name: &str) -> bool {
+    matches!(name, "str_split" | "str_bytes" | "str_from_bytes")
+}
+
 /// main 与非 void 函数在 WASM 层的结果类型：
 /// - `main` 始终 i32（退出码）；
 /// - void 函数无结果；
@@ -185,6 +238,13 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     //   type 6 = handle_stat/inject(handle:i32, slot:i32, _:i32, _:i32)->i32；
     //   type 7 = math_* 一元 (f64)->f64（ injex_math import ）；
     //   type 8 = math_pow (f64,f64)->f64。
+    //   type 9..13 = 字符串内建 import（injex_str）：统一返回 i32 错误标志（0=成功），
+    //     结果写 result_slot；string 参数传槽指针，标量按值传。
+    //     type 9 = str_simple (result, arg)->i32；
+    //     type 10 = str3 (result, a, b)->i32；
+    //     type 11 = str4 (result, a, b, c)->i32；
+    //     type 12 = str_i64 (result, i64)->i32；
+    //     type 13 = str_f64 (result, f64)->i32。
     let mut types = TypeSection::new();
     types.ty().function([ValType::I32; 4], [ValType::I32]); // 0 fd_write
     types.ty().function([ValType::I32; 4], [ValType::I32]); // 1 统一旧签名
@@ -195,7 +255,12 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]); // 6 stat/inject
     types.ty().function([ValType::F64], [ValType::F64]); // 7 math_* 一元
     types.ty().function([ValType::F64, ValType::F64], [ValType::F64]); // 8 math_pow
-    let injex_type_base = 9;
+    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // 9 str_simple
+    types.ty().function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]); // 10 str3
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // 11 str4
+    types.ty().function([ValType::I32, ValType::I64], [ValType::I32]); // 12 str_i64
+    types.ty().function([ValType::I32, ValType::F64], [ValType::I32]); // 13 str_f64
+    let injex_type_base = 14;
     for f in &ix.functions {
         let params: Vec<ValType> = f.param_types.iter().map(ir_val_type).collect();
         let results: Vec<ValType> = result_val_type(f).into_iter().collect();
@@ -222,6 +287,22 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     imports.import(MATH_MODULE, "math_sin", EntityType::Function(7));
     imports.import(MATH_MODULE, "math_cos", EntityType::Function(7));
     imports.import(MATH_MODULE, "math_tan", EntityType::Function(7));
+    // 字符串内建：顺序与 STR_*_INDEX 常量一致；type 9..13 见类型段说明。
+    imports.import(STR_MODULE, "strlen", EntityType::Function(9));
+    imports.import(STR_MODULE, "str_at", EntityType::Function(10));
+    imports.import(STR_MODULE, "str_slice", EntityType::Function(11));
+    imports.import(STR_MODULE, "str_find", EntityType::Function(10));
+    imports.import(STR_MODULE, "str_trim", EntityType::Function(9));
+    imports.import(STR_MODULE, "parse_i32", EntityType::Function(9));
+    imports.import(STR_MODULE, "parse_i64", EntityType::Function(9));
+    imports.import(STR_MODULE, "parse_f64", EntityType::Function(9));
+    imports.import(STR_MODULE, "to_string_i32", EntityType::Function(9));
+    imports.import(STR_MODULE, "to_string_i64", EntityType::Function(12));
+    imports.import(STR_MODULE, "to_string_u8", EntityType::Function(9));
+    imports.import(STR_MODULE, "to_string_f64", EntityType::Function(13));
+    imports.import(STR_MODULE, "to_string_bool", EntityType::Function(9));
+    imports.import(STR_MODULE, "str_escape", EntityType::Function(9));
+    imports.import(STR_MODULE, "str_unescape", EntityType::Function(9));
     module.section(&imports);
 
     let mut func_section = FunctionSection::new();
@@ -1042,6 +1123,17 @@ fn encode_instr(
                 }
                 return Ok(());
             }
+            // 字符串内建：走 injex_str 宿主 import。
+            if str_import_index(callee).is_some() {
+                encode_str_call(callee, args, id, locals, sink)?;
+                return Ok(());
+            }
+            if is_deferred_vec_str_callee(callee) {
+                return Err(err(format!(
+                    "字符串内建 '{}' 返回 Vec，待 Vec wasm ABI 返回布局拍板后实施",
+                    callee
+                )));
+            }
             if callee.starts_with("ix_print") {
                 encode_print(callee, args, locals, sink)?;
                 return Ok(());
@@ -1366,6 +1458,76 @@ fn encode_instr(
     }
     Ok(())
 }
+/// 字符串内建 call 编码。参数顺序与 import type 一致：先 result_slot，再按 type 压入实参。
+/// host 把结果写入 `STR_RESULT_SLOT`（string 为槽内容+长度，标量为 4/8 字节），
+/// 返回 i32 错误标志（恒 0；失败由 host 写 ERR 错误槽，IR 的 check_pending_error 分派 catch）。
+fn encode_str_call(
+    callee: &str,
+    args: &[Operand],
+    id: &Option<VarId>,
+    locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+) -> Result<(), CodegenError> {
+    let idx = str_import_index(callee)
+        .ok_or_else(|| err(format!("未实现的字符串内建 {}", callee)))?;
+
+    // 按 callee 决定实参个数与类型；先压 result_slot（type 的第一个参数）。
+    sink.i32_const(STR_RESULT_SLOT);
+    // str_simple(type9) 中 str_slice 用 str4(type11)、str_at/str_find 用 str3(type10)。
+    match callee {
+        "str_slice" => {
+            // result, s, a, b
+            for a in args { lower_operand(a, locals, sink)?; }
+        }
+        "str_at" | "str_find" => {
+            // result, s, i / result, s, sub
+            for a in args { lower_operand(a, locals, sink)?; }
+        }
+        "to_string_i64" => {
+            // result, i64
+            for a in args { lower_operand(a, locals, sink)?; }
+        }
+        "to_string_f64" => {
+            // result, f64
+            for a in args { lower_operand(a, locals, sink)?; }
+        }
+        _ => {
+            // str_simple：result + 单参数
+            for a in args { lower_operand(a, locals, sink)?; }
+        }
+    }
+    sink.call(idx);
+    sink.drop(); // 丢弃 i32 错误标志（错误已写 ERR 槽）
+
+    // 把 result_slot 的结果读到目标局部变量。
+    if let Some(id) = id {
+        let local = locals.get(*id)?;
+        match callee {
+            // string 结果：槽指针本身就是值。
+            "str_slice" | "str_trim" | "str_escape" | "str_unescape"
+            | "to_string_i32" | "to_string_i64" | "to_string_u8"
+            | "to_string_f64" | "to_string_bool" => {
+                sink.i32_const(STR_RESULT_SLOT);
+            }
+            "parse_i64" => {
+                sink.i32_const(STR_RESULT_SLOT);
+                sink.i64_load(memarg(3, 0));
+            }
+            "parse_f64" => {
+                sink.i32_const(STR_RESULT_SLOT);
+                sink.f64_load(memarg(3, 0));
+            }
+            // i32 结果：strlen / str_at(u8) / str_find / parse_i32。
+            _ => {
+                sink.i32_const(STR_RESULT_SLOT);
+                sink.i32_load(memarg(2, 0));
+            }
+        }
+        sink.local_set(local);
+    }
+    Ok(())
+}
+
 /// 结果由 host 直接写入固定的结构化槽，codegen 将槽地址作为返回值（Vec/Handle/Str 指针）。
 fn encode_symbiosis_call(
     callee: &str,

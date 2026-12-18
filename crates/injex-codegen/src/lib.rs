@@ -269,6 +269,29 @@ fn math_libm_symbol(name: &str) -> Option<&'static str> {
     }
 }
 
+/// 字符串内建 callee → native 侧 LLVM IR helper 名。
+/// helper 由本后端直接生成 IR（仅调用 libc 原语），不引入 C 源码编译链。
+fn native_str_symbol(name: &str) -> Option<&'static str> {
+    match name {
+        "strlen" => Some("ix_str_len"),
+        "str_at" => Some("ix_str_at"),
+        "str_slice" => Some("ix_str_slice"),
+        "str_find" => Some("ix_str_find"),
+        "str_trim" => Some("ix_str_trim"),
+        "parse_i32" => Some("ix_parse_i32"),
+        "parse_i64" => Some("ix_parse_i64"),
+        "parse_f64" => Some("ix_parse_f64"),
+        "to_string_i32" => Some("ix_to_string_i32"),
+        "to_string_i64" => Some("ix_to_string_i64"),
+        "to_string_u8" => Some("ix_to_string_u8"),
+        "to_string_f64" => Some("ix_to_string_f64"),
+        "to_string_bool" => Some("ix_to_string_bool"),
+        "str_escape" => Some("ix_str_escape"),
+        "str_unescape" => Some("ix_str_unescape"),
+        _ => None,
+    }
+}
+
 /// 声明 libm 函数（ELF/Mach-O 链接时补 `-lm`；Windows CRT 自带同名数学函数）。
 fn declare_math_libm<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     let f64ty = ctx.f64_type();
@@ -303,6 +326,26 @@ fn declare_str_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         i8ptr.fn_type(&[i8ptr.into(), i8ptr.into(), size_ty.into()], false),
         Some(Linkage::External),
     );
+    // 字符串内建 helper 只借用 libc 原语；函数体仍由本后端生成 LLVM IR。
+    module.add_function(
+        "strstr",
+        i8ptr.fn_type(&[i8ptr.into(), i8ptr.into()], false),
+        Some(Linkage::External),
+    );
+    module.add_function(
+        "strtoll",
+        ctx.i64_type().fn_type(&[i8ptr.into(), i8ptr.into(), ctx.i32_type().into()], false),
+        Some(Linkage::External),
+    );
+    module.add_function(
+        "strtod",
+        ctx.f64_type().fn_type(&[i8ptr.into(), i8ptr.into()], false),
+        Some(Linkage::External),
+    );
+    let snprintf_ty = ctx
+        .i32_type()
+        .fn_type(&[i8ptr.into(), size_ty.into(), i8ptr.into()], true);
+    module.add_function("snprintf", snprintf_ty, Some(Linkage::External));
 }
 
 /// 原生后端的错误槽：与 WASM 线性内存错误槽语义等价，用 LLVM 全局变量实现。
@@ -780,6 +823,8 @@ fn build_module<'ctx>(
 
     // 宿主 API 原生 stub（默认拒绝 → PermissionDenied 错误槽）。
     define_symbiosis_stubs(ctx, &module, &builder, ix, &error_slots)?;
+    // 字符串内建：纯 LLVM IR helper（错误写 InvalidArgument 槽）。
+    define_str_builtins(ctx, &module, &builder, ix, &error_slots, &string_ptrs)?;
 
     let mut slot_ptrs: HashMap<VarId, PointerValue<'ctx>> = HashMap::new();
     for g in &ix.globals {
@@ -910,7 +955,11 @@ fn lower_instr<'ctx>(
         }
         Instr::Call { id, callee, args, ty } => {
             // math_* 内建优先：即使源码定义了同名函数，也只解析到 libm 声明。
-            let fv = if let Some(symbol) = math_libm_symbol(callee) {
+            let fv = if let Some(symbol) = native_str_symbol(callee) {
+                module
+                    .get_function(symbol)
+                    .ok_or_else(|| CodegenError { message: format!("字符串内建 {} 未定义", symbol) })?
+            } else if let Some(symbol) = math_libm_symbol(callee) {
                 module
                     .get_function(symbol)
                     .ok_or_else(|| CodegenError { message: format!("libm 函数 {} 未声明", symbol) })?
@@ -1598,6 +1647,553 @@ fn define_str_concat<'ctx>(
         .build_store(nul_ptr, ctx.i8_type().const_zero())
         .map_err(builder_err)?;
     builder.build_return(Some(&dst)).map_err(builder_err)?;
+    Ok(())
+}
+
+/// 取内建调用的基本返回值（字符串内建没有 void 调用）。
+fn str_call_value<'ctx>(
+    call: inkwell::values::CallSiteValue<'ctx>,
+    name: &str,
+) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+    match call.try_as_basic_value() {
+        ValueKind::Basic(v) => Ok(v),
+        ValueKind::Instruction(_) => {
+            Err(CodegenError { message: format!("{} 未返回值", name) })
+        }
+    }
+}
+
+/// 写 InvalidArgument 错误槽并从当前 helper 返回零值；IR 的 IsError 分派据此进 catch。
+#[allow(clippy::too_many_arguments)]
+fn build_str_builtin_fail<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    module: &Module<'ctx>,
+    error_slots: &ErrorSlots<'ctx>,
+    invalid_id: usize,
+    name_ptr: PointerValue<'ctx>,
+    ret_ty: &IrType,
+    msg: &str,
+) -> Result<(), CodegenError> {
+    let i32ty = ctx.i32_type();
+    let msg_ptr = builder
+        .build_global_string_ptr(msg, "str_err_msg")
+        .map_err(builder_err)?
+        .as_pointer_value();
+    let instance = call_malloc(ctx, builder, module, ctx.i64_type().const_int(16, false), "str_err_instance")?;
+    builder.build_store(instance, msg_ptr).map_err(builder_err)?;
+    builder.build_store(error_slots.value, instance).map_err(builder_err)?;
+    builder
+        .build_store(error_slots.ty, i32ty.const_int(invalid_id as u64, false))
+        .map_err(builder_err)?;
+    builder.build_store(error_slots.msg, msg_ptr).map_err(builder_err)?;
+    builder.build_store(error_slots.name, name_ptr).map_err(builder_err)?;
+    builder.build_store(error_slots.flag, i32ty.const_int(1, false)).map_err(builder_err)?;
+    builder.build_return(Some(&zero_value(ctx, ret_ty))).map_err(builder_err)?;
+    Ok(())
+}
+
+/// 定义 15 个标量字符串内建的纯 LLVM IR helper（不编译 C 源文件）。
+/// libc 只提供 strlen / memcpy / strstr / strtoll / strtod / snprintf 原语，
+/// 其余字节扫描、转义、错误槽写入均在 IR 中生成。
+#[allow(clippy::too_many_arguments)]
+fn define_str_builtins<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    ix: &IxModule,
+    error_slots: &ErrorSlots<'ctx>,
+    string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
+) -> Result<(), CodegenError> {
+    let i8ty = ctx.i8_type();
+    let i8ptr = ctx.ptr_type(AddressSpace::default());
+    let i32ty = ctx.i32_type();
+    let i64ty = ctx.i64_type();
+    let f64ty = ctx.f64_type();
+
+    let invalid_id = ix
+        .structs
+        .iter()
+        .position(|s| s.name == "InvalidArgument")
+        .ok_or_else(|| CodegenError { message: "缺少内置异常类 InvalidArgument".to_owned() })?;
+    let name_id = ix
+        .exception_name_string_ids
+        .get(invalid_id)
+        .copied()
+        .ok_or_else(|| CodegenError { message: "InvalidArgument 缺少类型名字符串".to_owned() })?;
+    let name_ptr = *string_ptrs
+        .get(&name_id)
+        .ok_or_else(|| CodegenError { message: "InvalidArgument 类型名指针缺失".to_owned() })?;
+
+    let get_fn = |name: &str| -> Result<FunctionValue<'ctx>, CodegenError> {
+        module
+            .get_function(name)
+            .ok_or_else(|| CodegenError { message: format!("{} 未声明", name) })
+    };
+    let strlen = get_fn("strlen")?;
+    let memcpy = get_fn("memcpy")?;
+    let strstr = get_fn("strstr")?;
+    let strtoll = get_fn("strtoll")?;
+    let strtod = get_fn("strtod")?;
+    let snprintf = get_fn("snprintf")?;
+
+    let str_len = |ptr: PointerValue<'ctx>| -> Result<IntValue<'ctx>, CodegenError> {
+        let call = builder
+            .build_call(strlen, &[ptr.into()], "str_len")
+            .map_err(builder_err)?;
+        match str_call_value(call, "strlen")? {
+            BasicValueEnum::IntValue(v) => Ok(v),
+            _ => Err(CodegenError { message: "strlen 返回值类型错误".to_owned() }),
+        }
+    };
+
+    // 分配 len+1 字节并复制源字节，末尾写 NUL。
+    let copy_new = |src: PointerValue<'ctx>, len: IntValue<'ctx>, name: &str| -> Result<PointerValue<'ctx>, CodegenError> {
+        let size = builder.build_int_add(len, i64ty.const_int(1, false), "copy_size").map_err(builder_err)?;
+        let dst = call_malloc(ctx, builder, module, size, name)?;
+        builder
+            .build_call(memcpy, &[dst.into(), src.into(), len.into()], "copy_bytes")
+            .map_err(builder_err)?;
+        // SAFETY: GEP 仅计算 dst[len] 的 NUL 地址，缓冲区已分配 len+1 字节。
+        let nul = unsafe { builder.build_gep(i8ty, dst, &[len], "copy_nul") }.map_err(builder_err)?;
+        builder.build_store(nul, i8ty.const_zero()).map_err(builder_err)?;
+        Ok(dst)
+    };
+
+    let is_ws = |c: IntValue<'ctx>| -> Result<IntValue<'ctx>, CodegenError> {
+        let mut acc = builder.build_int_compare(IntPredicate::EQ, c, i8ty.const_int(b' ' as u64, false), "ws").map_err(builder_err)?;
+        for b in [b'\t', b'\r', b'\n', 0x0b, 0x0c] {
+            let eq = builder.build_int_compare(IntPredicate::EQ, c, i8ty.const_int(b as u64, false), "ws").map_err(builder_err)?;
+            acc = builder.build_or(acc, eq, "ws_or").map_err(builder_err)?;
+        }
+        Ok(acc)
+    };
+
+    let byte_at = |ptr: PointerValue<'ctx>, idx: IntValue<'ctx>, name: &str| -> Result<IntValue<'ctx>, CodegenError> {
+        // SAFETY: GEP 只计算指针偏移；调用点保证 idx 在已分配范围内。
+        let slot = unsafe { builder.build_gep(i8ty, ptr, &[idx], name) }.map_err(builder_err)?;
+        Ok(builder.build_load(i8ty, slot, name).map_err(builder_err)?.into_int_value())
+    };
+
+    // 字节映射表：转义首字节/次字节、反转义目标字节。常量数组，避免逐字节分支。
+    let make_table = |name: &str, values: [u8; 256]| -> Result<(BasicTypeEnum<'ctx>, PointerValue<'ctx>), CodegenError> {
+        let arr_ty = i8ty.array_type(256);
+        let consts: Vec<IntValue<'ctx>> = values.iter().map(|b| i8ty.const_int(*b as u64, false)).collect();
+        let global = module.add_global(arr_ty, None, name);
+        let arr_val: BasicValueEnum<'ctx> = i8ty.const_array(&consts).into();
+        global.set_initializer(&arr_val);
+        Ok((arr_ty.into(), global.as_pointer_value()))
+    };
+    let mut esc1 = [0u8; 256];
+    let mut esc2 = [0u8; 256];
+    let mut unesc = [0u8; 256];
+    for (i, slot) in esc1.iter_mut().enumerate() {
+        *slot = i as u8;
+    }
+    for (from, to) in [(b'\n', b'n'), (b'\t', b't'), (b'\r', b'r'), (b'"', b'"'), (b'\\', b'\\')] {
+        esc1[from as usize] = b'\\';
+        esc2[from as usize] = to;
+        unesc[to as usize] = from;
+    }
+    let (esc1_ty, esc1_ptr) = make_table("ix_escape_first", esc1)?;
+    let (esc2_ty, esc2_ptr) = make_table("ix_escape_second", esc2)?;
+    let (unesc_ty, unesc_ptr) = make_table("ix_unescape_map", unesc)?;
+    let table_byte = |arr_ty: BasicTypeEnum<'ctx>, ptr: PointerValue<'ctx>, idx: IntValue<'ctx>, name: &str| -> Result<IntValue<'ctx>, CodegenError> {
+        let arr = arr_ty.into_array_type();
+        // SAFETY: idx 来自 0..256 的表查找，数组已初始化为 256 项。
+        let slot = unsafe {
+            builder.build_gep(arr, ptr, &[i32ty.const_zero(), idx], name)
+        }.map_err(builder_err)?;
+        Ok(builder.build_load(i8ty, slot, name).map_err(builder_err)?.into_int_value())
+    };
+    let emit_and_loop = |value: IntValue<'ctx>, dst: PointerValue<'ctx>, op: PointerValue<'ctx>, loop_bb: BasicBlock<'ctx>| -> Result<(), CodegenError> {
+        let o = builder.build_load(i64ty, op, "o").map_err(builder_err)?.into_int_value();
+        // SAFETY: o 严格小于已分配输出缓冲区长度。
+        let slot = unsafe { builder.build_gep(i8ty, dst, &[o], "out") }.map_err(builder_err)?;
+        builder.build_store(slot, value).map_err(builder_err)?;
+        let o1 = builder.build_int_add(o, i64ty.const_int(1, false), "o1").map_err(builder_err)?;
+        builder.build_store(op, o1).map_err(builder_err)?;
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        Ok(())
+    };
+
+    // 1) strlen
+    {
+        let f = module.add_function("ix_str_len", i32ty.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let len = str_len(s)?;
+        let ret = builder.build_int_truncate(len, i32ty, "len32").map_err(builder_err)?;
+        let ret_val: BasicValueEnum<'ctx> = ret.into();
+        builder.build_return(Some(&ret_val)).map_err(builder_err)?;
+    }
+
+    // 2) str_at：无符号比较同时覆盖负数与越界。
+    {
+        let f = module.add_function("ix_str_at", i32ty.fn_type(&[i8ptr.into(), i32ty.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let (s, i) = (f.get_nth_param(0).unwrap().into_pointer_value(), f.get_nth_param(1).unwrap().into_int_value());
+        let len = builder.build_int_truncate(str_len(s)?, i32ty, "len32").map_err(builder_err)?;
+        let ok_bb = ctx.append_basic_block(f, "in_range");
+        let fail_bb = ctx.append_basic_block(f, "oob");
+        let in_range = builder.build_int_compare(IntPredicate::ULT, i, len, "in_range").map_err(builder_err)?;
+        builder.build_conditional_branch(in_range, ok_bb, fail_bb).map_err(builder_err)?;
+        builder.position_at_end(ok_bb);
+        let c = byte_at(s, i, "byte")?;
+        let ret = builder.build_int_z_extend(c, i32ty, "u8_value").map_err(builder_err)?;
+        builder.build_return(Some(&ret)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::U8, "str_at 下标越界")?;
+    }
+
+    // 3) str_slice
+    {
+        let f = module.add_function(
+            "ix_str_slice",
+            i8ptr.fn_type(&[i8ptr.into(), i32ty.into(), i32ty.into()], false),
+            Some(Linkage::Internal),
+        );
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let a = f.get_nth_param(1).unwrap().into_int_value();
+        let b = f.get_nth_param(2).unwrap().into_int_value();
+        let len = builder.build_int_truncate(str_len(s)?, i32ty, "len32").map_err(builder_err)?;
+        let a_neg = builder.build_int_compare(IntPredicate::SLT, a, i32ty.const_zero(), "a_neg").map_err(builder_err)?;
+        let b_lt_a = builder.build_int_compare(IntPredicate::SLT, b, a, "b_lt_a").map_err(builder_err)?;
+        let b_gt_len = builder.build_int_compare(IntPredicate::SGT, b, len, "b_gt_len").map_err(builder_err)?;
+        let bad = builder.build_or(builder.build_or(a_neg, b_lt_a, "bad_lo").map_err(builder_err)?, b_gt_len, "bad").map_err(builder_err)?;
+        let ok_bb = ctx.append_basic_block(f, "valid");
+        let fail_bb = ctx.append_basic_block(f, "oob");
+        builder.build_conditional_branch(bad, fail_bb, ok_bb).map_err(builder_err)?;
+        builder.position_at_end(ok_bb);
+        let a64 = builder.build_int_s_extend(a, i64ty, "a64").map_err(builder_err)?;
+        let b64 = builder.build_int_s_extend(b, i64ty, "b64").map_err(builder_err)?;
+        let n = builder.build_int_sub(b64, a64, "slice_len").map_err(builder_err)?;
+        // SAFETY: a/b 已校验在 [0, len] 内，GEP 仅计算切片起点。
+        let src = unsafe { builder.build_gep(i8ty, s, &[a64], "slice_src") }.map_err(builder_err)?;
+        let dst = copy_new(src, n, "slice_buf")?;
+        builder.build_return(Some(&dst)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Str, "str_slice 区间越界")?;
+    }
+
+    // 4) str_find：libc strstr + 指针差；未命中 -1。
+    {
+        let f = module.add_function(
+            "ix_str_find",
+            i32ty.fn_type(&[i8ptr.into(), i8ptr.into()], false),
+            Some(Linkage::Internal),
+        );
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let sub = f.get_nth_param(1).unwrap().into_pointer_value();
+        let call = builder.build_call(strstr, &[s.into(), sub.into()], "found").map_err(builder_err)?;
+        let found = str_call_value(call, "strstr")?.into_pointer_value();
+        let null = i8ptr.const_null();
+        let is_null = builder.build_int_compare(IntPredicate::EQ, found, null, "not_found").map_err(builder_err)?;
+        let hit_bb = ctx.append_basic_block(f, "hit");
+        let miss_bb = ctx.append_basic_block(f, "miss");
+        builder.build_conditional_branch(is_null, miss_bb, hit_bb).map_err(builder_err)?;
+        builder.position_at_end(hit_bb);
+        let found_int = builder.build_ptr_to_int(found, i64ty, "found_int").map_err(builder_err)?;
+        let base_int = builder.build_ptr_to_int(s, i64ty, "base_int").map_err(builder_err)?;
+        let pos64 = builder.build_int_sub(found_int, base_int, "pos64").map_err(builder_err)?;
+        let pos = builder.build_int_truncate(pos64, i32ty, "pos32").map_err(builder_err)?;
+        builder.build_return(Some(&pos)).map_err(builder_err)?;
+        builder.position_at_end(miss_bb);
+        let miss_val = i32ty.const_int(-1i64 as u64, true);
+        builder.build_return(Some(&miss_val)).map_err(builder_err)?;
+    }
+
+    // 5) str_trim：两端扫描空白并复制中间区间。
+    {
+        let f = module.add_function("ix_str_trim", i8ptr.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let len = str_len(s)?;
+        let lo_p = builder.build_alloca(i64ty, "lo").map_err(builder_err)?;
+        let hi_p = builder.build_alloca(i64ty, "hi").map_err(builder_err)?;
+        builder.build_store(lo_p, i64ty.const_zero()).map_err(builder_err)?;
+        builder.build_store(hi_p, len).map_err(builder_err)?;
+        let scan_lo = ctx.append_basic_block(f, "scan_lo");
+        let scan_hi = ctx.append_basic_block(f, "scan_hi");
+        let done = ctx.append_basic_block(f, "trim_done");
+        builder.build_unconditional_branch(scan_lo).map_err(builder_err)?;
+        builder.position_at_end(scan_lo);
+        let lo = builder.build_load(i64ty, lo_p, "lo").map_err(builder_err)?.into_int_value();
+        let hi = builder.build_load(i64ty, hi_p, "hi").map_err(builder_err)?.into_int_value();
+        let empty = builder.build_int_compare(IntPredicate::SGE, lo, hi, "empty").map_err(builder_err)?;
+        let lo_body = ctx.append_basic_block(f, "lo_body");
+        builder.build_conditional_branch(empty, done, lo_body).map_err(builder_err)?;
+        builder.position_at_end(lo_body);
+        let c = byte_at(s, lo, "lo_byte")?;
+        let ws = is_ws(c)?;
+        let keep = ctx.append_basic_block(f, "lo_keep");
+        let skip = ctx.append_basic_block(f, "lo_skip");
+        builder.build_conditional_branch(ws, skip, keep).map_err(builder_err)?;
+        builder.position_at_end(skip);
+        let lo1 = builder.build_int_add(lo, i64ty.const_int(1, false), "lo1").map_err(builder_err)?;
+        builder.build_store(lo_p, lo1).map_err(builder_err)?;
+        builder.build_unconditional_branch(scan_lo).map_err(builder_err)?;
+        builder.position_at_end(keep);
+        builder.build_unconditional_branch(scan_hi).map_err(builder_err)?;
+
+        builder.position_at_end(scan_hi);
+        let lo2 = builder.build_load(i64ty, lo_p, "lo2").map_err(builder_err)?.into_int_value();
+        let hi2 = builder.build_load(i64ty, hi_p, "hi2").map_err(builder_err)?.into_int_value();
+        let done_hi = builder.build_int_compare(IntPredicate::SGE, lo2, hi2, "hi_empty").map_err(builder_err)?;
+        let hi_body = ctx.append_basic_block(f, "hi_body");
+        builder.build_conditional_branch(done_hi, done, hi_body).map_err(builder_err)?;
+        builder.position_at_end(hi_body);
+        let hi_index = builder.build_int_sub(hi2, i64ty.const_int(1, false), "hi_idx").map_err(builder_err)?;
+        let c2 = byte_at(s, hi_index, "hi_byte")?;
+        let ws2 = is_ws(c2)?;
+        let hi_keep = ctx.append_basic_block(f, "hi_keep");
+        let hi_skip = ctx.append_basic_block(f, "hi_skip");
+        builder.build_conditional_branch(ws2, hi_skip, hi_keep).map_err(builder_err)?;
+        builder.position_at_end(hi_skip);
+        builder.build_store(hi_p, hi_index).map_err(builder_err)?;
+        builder.build_unconditional_branch(scan_hi).map_err(builder_err)?;
+        builder.position_at_end(hi_keep);
+        builder.build_unconditional_branch(done).map_err(builder_err)?;
+
+        builder.position_at_end(done);
+        let lo3 = builder.build_load(i64ty, lo_p, "lo3").map_err(builder_err)?.into_int_value();
+        let hi3 = builder.build_load(i64ty, hi_p, "hi3").map_err(builder_err)?.into_int_value();
+        let n = builder.build_int_sub(hi3, lo3, "trim_len").map_err(builder_err)?;
+        // SAFETY: 0 <= lo3 <= hi3 <= len，GEP 仅计算起点。
+        let src = unsafe { builder.build_gep(i8ty, s, &[lo3], "trim_src") }.map_err(builder_err)?;
+        let dst = copy_new(src, n, "trim_buf")?;
+        builder.build_return(Some(&dst)).map_err(builder_err)?;
+    }
+
+    // 6/7) parse_i32 / parse_i64：strtoll + 首尾约束（拒空白与 '+' 前缀）。
+    let define_parse_int = |name: &str, ret_ir: IrType, is_i32: bool| -> Result<(), CodegenError> {
+        let ret_ty: BasicTypeEnum<'ctx> = if is_i32 { i32ty.into() } else { i64ty.into() };
+        let f = module.add_function(name, ret_ty.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let first = byte_at(s, i64ty.const_zero(), "first")?;
+        let is_nul = builder.build_int_compare(IntPredicate::EQ, first, i8ty.const_zero(), "empty").map_err(builder_err)?;
+        let is_plus = builder.build_int_compare(IntPredicate::EQ, first, i8ty.const_int(b'+' as u64, false), "plus").map_err(builder_err)?;
+        let ws = is_ws(first)?;
+        let bad_prefix = builder.build_or(builder.build_or(is_nul, is_plus, "bad_pfx").map_err(builder_err)?, ws, "bad_pfx2").map_err(builder_err)?;
+        let ok_bb = ctx.append_basic_block(f, "prefix_ok");
+        let fail_bb = ctx.append_basic_block(f, "bad_arg");
+        builder.build_conditional_branch(bad_prefix, fail_bb, ok_bb).map_err(builder_err)?;
+        builder.position_at_end(ok_bb);
+        let end_p = builder.build_alloca(i8ptr, "end_p").map_err(builder_err)?;
+        let call = builder
+            .build_call(strtoll, &[s.into(), end_p.into(), i32ty.const_int(10, false).into()], "parsed")
+            .map_err(builder_err)?;
+        let parsed = match str_call_value(call, "strtoll")? {
+            BasicValueEnum::IntValue(v) => v,
+            _ => return Err(CodegenError { message: "strtoll 返回值类型错误".to_owned() }),
+        };
+        let end = builder.build_load(i8ptr, end_p, "end").map_err(builder_err)?.into_pointer_value();
+        let end_char = byte_at(end, i64ty.const_zero(), "end_char")?;
+        let trailing = builder.build_int_compare(IntPredicate::NE, end_char, i8ty.const_zero(), "trailing").map_err(builder_err)?;
+        let end_int = builder.build_ptr_to_int(end, i64ty, "end_int").map_err(builder_err)?;
+        let s_int = builder.build_ptr_to_int(s, i64ty, "s_int").map_err(builder_err)?;
+        let no_digits = builder.build_int_compare(IntPredicate::EQ, end_int, s_int, "no_digits").map_err(builder_err)?;
+        let mut bad = builder.build_or(trailing, no_digits, "bad_tail").map_err(builder_err)?;
+        if is_i32 {
+            let too_small = builder.build_int_compare(IntPredicate::SLT, parsed, i64ty.const_int(i32::MIN as u64, true), "too_small").map_err(builder_err)?;
+            let too_big = builder.build_int_compare(IntPredicate::SGT, parsed, i64ty.const_int(i32::MAX as u64, false), "too_big").map_err(builder_err)?;
+            bad = builder.build_or(bad, builder.build_or(too_small, too_big, "range").map_err(builder_err)?, "bad_range").map_err(builder_err)?;
+        }
+        let good_bb = ctx.append_basic_block(f, "parsed_ok");
+        builder.build_conditional_branch(bad, fail_bb, good_bb).map_err(builder_err)?;
+        builder.position_at_end(good_bb);
+        let ret: BasicValueEnum<'ctx> = if is_i32 {
+            builder.build_int_truncate(parsed, i32ty, "i32").map_err(builder_err)?.into()
+        } else {
+            parsed.into()
+        };
+        builder.build_return(Some(&ret)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &ret_ir, name)?;
+        Ok(())
+    };
+    define_parse_int("ix_parse_i32", IrType::I32, true)?;
+    define_parse_int("ix_parse_i64", IrType::I64, false)?;
+
+    // 8) parse_f64
+    {
+        let f = module.add_function("ix_parse_f64", f64ty.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let first = byte_at(s, i64ty.const_zero(), "first")?;
+        let is_nul = builder.build_int_compare(IntPredicate::EQ, first, i8ty.const_zero(), "empty").map_err(builder_err)?;
+        let is_plus = builder.build_int_compare(IntPredicate::EQ, first, i8ty.const_int(b'+' as u64, false), "plus").map_err(builder_err)?;
+        let ws = is_ws(first)?;
+        let bad_prefix = builder.build_or(builder.build_or(is_nul, is_plus, "bad_pfx").map_err(builder_err)?, ws, "bad_pfx2").map_err(builder_err)?;
+        let ok_bb = ctx.append_basic_block(f, "prefix_ok");
+        let fail_bb = ctx.append_basic_block(f, "bad_arg");
+        builder.build_conditional_branch(bad_prefix, fail_bb, ok_bb).map_err(builder_err)?;
+        builder.position_at_end(ok_bb);
+        let end_p = builder.build_alloca(i8ptr, "end_p").map_err(builder_err)?;
+        let call = builder.build_call(strtod, &[s.into(), end_p.into()], "parsed").map_err(builder_err)?;
+        let parsed = match str_call_value(call, "strtod")? {
+            BasicValueEnum::FloatValue(v) => v,
+            _ => return Err(CodegenError { message: "strtod 返回值类型错误".to_owned() }),
+        };
+        let end = builder.build_load(i8ptr, end_p, "end").map_err(builder_err)?.into_pointer_value();
+        let end_char = byte_at(end, i64ty.const_zero(), "end_char")?;
+        let trailing = builder.build_int_compare(IntPredicate::NE, end_char, i8ty.const_zero(), "trailing").map_err(builder_err)?;
+        let end_int = builder.build_ptr_to_int(end, i64ty, "end_int").map_err(builder_err)?;
+        let s_int = builder.build_ptr_to_int(s, i64ty, "s_int").map_err(builder_err)?;
+        let no_digits = builder.build_int_compare(IntPredicate::EQ, end_int, s_int, "no_digits").map_err(builder_err)?;
+        let bad = builder.build_or(trailing, no_digits, "bad").map_err(builder_err)?;
+        let good_bb = ctx.append_basic_block(f, "parsed_ok");
+        builder.build_conditional_branch(bad, fail_bb, good_bb).map_err(builder_err)?;
+        builder.position_at_end(good_bb);
+        builder.build_return(Some(&parsed)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::F64, "parse_f64 无法解析")?;
+    }
+
+    // 9) to_string 五重载：snprintf 到 128 字节堆缓冲；bool 直接用全局串。
+    let define_to_string = |name: &str, fmt: Option<&str>, arg_ty: BasicTypeEnum<'ctx>, ir_ty: IrType| -> Result<(), CodegenError> {
+        let f = module.add_function(name, i8ptr.fn_type(&[arg_ty.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let v = f.get_nth_param(0).unwrap();
+        if let Some(fmt) = fmt {
+            let fmt_ptr = builder.build_global_string_ptr(fmt, "to_string_fmt").map_err(builder_err)?.as_pointer_value();
+            let buf = call_malloc(ctx, builder, module, i64ty.const_int(128, false), "to_string_buf")?;
+            let _ = builder
+                .build_call(
+                    snprintf,
+                    &[buf.into(), i64ty.const_int(128, false).into(), fmt_ptr.into(), v.into()],
+                    "formatted",
+                )
+                .map_err(builder_err)?;
+            builder.build_return(Some(&buf)).map_err(builder_err)?;
+        } else {
+            let true_ptr = builder.build_global_string_ptr("true", "bool_true").map_err(builder_err)?.as_pointer_value();
+            let false_ptr = builder.build_global_string_ptr("false", "bool_false").map_err(builder_err)?.as_pointer_value();
+            let cond = v.into_int_value();
+            let selected = builder.build_select(cond, true_ptr, false_ptr, "bool_str").map_err(builder_err)?;
+            builder.build_return(Some(&selected)).map_err(builder_err)?;
+        }
+        let _ = ir_ty;
+        Ok(())
+    };
+    define_to_string("ix_to_string_i32", Some("%d"), i32ty.into(), IrType::Str)?;
+    define_to_string("ix_to_string_i64", Some("%lld"), i64ty.into(), IrType::Str)?;
+    define_to_string("ix_to_string_u8", Some("%u"), i32ty.into(), IrType::Str)?;
+    define_to_string("ix_to_string_f64", Some("%.6f"), f64ty.into(), IrType::Str)?;
+    define_to_string("ix_to_string_bool", None, ctx.bool_type().into(), IrType::Str)?;
+
+    // 10) str_escape：查表展开，结果长度 ≤ 2n+1。
+    {
+        let f = module.add_function("ix_str_escape", i8ptr.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let len = str_len(s)?;
+        let size = builder
+            .build_int_add(builder.build_int_mul(len, i64ty.const_int(2, false), "twice").map_err(builder_err)?, i64ty.const_int(1, false), "esc_size")
+            .map_err(builder_err)?;
+        let dst = call_malloc(ctx, builder, module, size, "esc_buf")?;
+        let ip = builder.build_alloca(i64ty, "esc_i").map_err(builder_err)?;
+        let op = builder.build_alloca(i64ty, "esc_o").map_err(builder_err)?;
+        builder.build_store(ip, i64ty.const_zero()).map_err(builder_err)?;
+        builder.build_store(op, i64ty.const_zero()).map_err(builder_err)?;
+        let loop_bb = ctx.append_basic_block(f, "esc_loop");
+        let body_bb = ctx.append_basic_block(f, "esc_body");
+        let done_bb = ctx.append_basic_block(f, "esc_done");
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(loop_bb);
+        let i = builder.build_load(i64ty, ip, "i").map_err(builder_err)?.into_int_value();
+        let c = byte_at(s, i, "c")?;
+        let is_end = builder.build_int_compare(IntPredicate::EQ, c, i8ty.const_zero(), "end").map_err(builder_err)?;
+        builder.build_conditional_branch(is_end, done_bb, body_bb).map_err(builder_err)?;
+        builder.position_at_end(body_bb);
+        let c32 = builder.build_int_z_extend(c, i32ty, "c32").map_err(builder_err)?;
+        let first = table_byte(esc1_ty, esc1_ptr, c32, "esc_first")?;
+        let second = table_byte(esc2_ty, esc2_ptr, c32, "esc_second")?;
+        let o = builder.build_load(i64ty, op, "o").map_err(builder_err)?.into_int_value();
+        // SAFETY: o < 2*len，dst 已分配 2*len+1 字节。
+        let out_p = unsafe { builder.build_gep(i8ty, dst, &[o], "out") }.map_err(builder_err)?;
+        builder.build_store(out_p, first).map_err(builder_err)?;
+        let needs_two = builder.build_int_compare(IntPredicate::EQ, first, i8ty.const_int(b'\\' as u64, false), "two").map_err(builder_err)?;
+        let store_second = ctx.append_basic_block(f, "store_second");
+        let inc_bb = ctx.append_basic_block(f, "esc_inc");
+        builder.build_conditional_branch(needs_two, store_second, inc_bb).map_err(builder_err)?;
+        builder.position_at_end(store_second);
+        let o1 = builder.build_int_add(o, i64ty.const_int(1, false), "o1").map_err(builder_err)?;
+        let out_p1 = unsafe { builder.build_gep(i8ty, dst, &[o1], "out1") }.map_err(builder_err)?;
+        builder.build_store(out_p1, second).map_err(builder_err)?;
+        builder.build_unconditional_branch(inc_bb).map_err(builder_err)?;
+        builder.position_at_end(inc_bb);
+        let i1 = builder.build_int_add(i, i64ty.const_int(1, false), "i1").map_err(builder_err)?;
+        let step = builder.build_select(needs_two, i64ty.const_int(2, false), i64ty.const_int(1, false), "step").map_err(builder_err)?.into_int_value();
+        let o2 = builder.build_int_add(o, step, "o2").map_err(builder_err)?;
+        builder.build_store(ip, i1).map_err(builder_err)?;
+        builder.build_store(op, o2).map_err(builder_err)?;
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(done_bb);
+        let o_end = builder.build_load(i64ty, op, "o_end").map_err(builder_err)?.into_int_value();
+        let nul = unsafe { builder.build_gep(i8ty, dst, &[o_end], "esc_nul") }.map_err(builder_err)?;
+        builder.build_store(nul, i8ty.const_zero()).map_err(builder_err)?;
+        builder.build_return(Some(&dst)).map_err(builder_err)?;
+    }
+
+    // 11) str_unescape：反斜杠查表映射，非法/截断抛 InvalidArgument。
+    {
+        let f = module.add_function("ix_str_unescape", i8ptr.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let len = str_len(s)?;
+        let dst = call_malloc(ctx, builder, module, builder.build_int_add(len, i64ty.const_int(1, false), "unesc_size").map_err(builder_err)?, "unesc_buf")?;
+        let ip = builder.build_alloca(i64ty, "unesc_i").map_err(builder_err)?;
+        let op = builder.build_alloca(i64ty, "unesc_o").map_err(builder_err)?;
+        builder.build_store(ip, i64ty.const_zero()).map_err(builder_err)?;
+        builder.build_store(op, i64ty.const_zero()).map_err(builder_err)?;
+        let loop_bb = ctx.append_basic_block(f, "unesc_loop");
+        let body_bb = ctx.append_basic_block(f, "unesc_body");
+        let esc_bb = ctx.append_basic_block(f, "unesc_escape");
+        let plain_bb = ctx.append_basic_block(f, "unesc_plain");
+        let done_bb = ctx.append_basic_block(f, "unesc_done");
+        let fail_bb = ctx.append_basic_block(f, "unesc_fail");
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(loop_bb);
+        let i = builder.build_load(i64ty, ip, "i").map_err(builder_err)?.into_int_value();
+        let c = byte_at(s, i, "c")?;
+        let is_end = builder.build_int_compare(IntPredicate::EQ, c, i8ty.const_zero(), "end").map_err(builder_err)?;
+        builder.build_conditional_branch(is_end, done_bb, body_bb).map_err(builder_err)?;
+        builder.position_at_end(body_bb);
+        let is_slash = builder.build_int_compare(IntPredicate::EQ, c, i8ty.const_int(b'\\' as u64, false), "slash").map_err(builder_err)?;
+        builder.build_conditional_branch(is_slash, esc_bb, plain_bb).map_err(builder_err)?;
+        builder.position_at_end(plain_bb);
+        builder.build_store(ip, builder.build_int_add(i, i64ty.const_int(1, false), "i1").map_err(builder_err)?).map_err(builder_err)?;
+        emit_and_loop(c, dst, op, loop_bb)?;
+
+        builder.position_at_end(esc_bb);
+        let i1 = builder.build_int_add(i, i64ty.const_int(1, false), "i1").map_err(builder_err)?;
+        let c2 = byte_at(s, i1, "c2")?;
+        let truncated = builder.build_int_compare(IntPredicate::EQ, c2, i8ty.const_zero(), "truncated").map_err(builder_err)?;
+        let map_bb = ctx.append_basic_block(f, "unesc_map");
+        builder.build_conditional_branch(truncated, fail_bb, map_bb).map_err(builder_err)?;
+        builder.position_at_end(map_bb);
+        let c2_32 = builder.build_int_z_extend(c2, i32ty, "c2_32").map_err(builder_err)?;
+        let mapped = table_byte(unesc_ty, unesc_ptr, c2_32, "mapped")?;
+        let invalid = builder.build_int_compare(IntPredicate::EQ, mapped, i8ty.const_zero(), "invalid").map_err(builder_err)?;
+        let emit_esc = ctx.append_basic_block(f, "unesc_emit");
+        builder.build_conditional_branch(invalid, fail_bb, emit_esc).map_err(builder_err)?;
+        builder.position_at_end(emit_esc);
+        builder.build_store(ip, builder.build_int_add(i, i64ty.const_int(2, false), "i2").map_err(builder_err)?).map_err(builder_err)?;
+        emit_and_loop(mapped, dst, op, loop_bb)?;
+
+        builder.position_at_end(done_bb);
+        let o_end = builder.build_load(i64ty, op, "o_end").map_err(builder_err)?.into_int_value();
+        let nul = unsafe { builder.build_gep(i8ty, dst, &[o_end], "unesc_nul") }.map_err(builder_err)?;
+        builder.build_store(nul, i8ty.const_zero()).map_err(builder_err)?;
+        builder.build_return(Some(&dst)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Str, "str_unescape 非法转义序列")?;
+    }
+
     Ok(())
 }
 

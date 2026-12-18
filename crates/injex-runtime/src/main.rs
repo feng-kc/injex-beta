@@ -22,10 +22,14 @@ use injex_std::{
     PermissionSet, ProcessInfo, QualifiedPermission, TargetOs,
 };
 
+mod str_host;
+
 const MANIFEST_NAME: &str = "manifest.toml";
 const WASM_NAME: &str = "code/main.wasm";
 /// 与 codegen 约定一致：symbiosis 字符串槽的内容容量（长度字段偏移）。
 const STR_LEN_OFFSET: i32 = 124;
+/// 字符串内建结果槽（codegen 的 STR_RESULT_SLOT），写 string 槽或标量字节。
+const STR_RESULT_SLOT: i32 = 49152;
 
 struct HostState {
     wasi: WasiP1Ctx,
@@ -103,6 +107,7 @@ fn run() -> Result<ExitCode> {
         .map_err(|e| anyhow!("注册 WASI 失败: {:#}", e))?;
     register_symbiosis(&mut linker)?;
     register_math(&mut linker)?;
+    register_str(&mut linker)?;
 
     let mut builder = WasiCtxBuilder::new();
     builder.inherit_stdio().inherit_args();
@@ -687,6 +692,158 @@ fn register_math(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap("injex_math", "math_sin", |x: f64| x.sin())?;
     linker.func_wrap("injex_math", "math_cos", |x: f64| x.cos())?;
     linker.func_wrap("injex_math", "math_tan", |x: f64| x.tan())?;
+    Ok(())
+}
+
+/// 读取字符串槽的原始字节（不校验 UTF-8，拍板 A：字节即有效）。
+fn read_str_bytes(caller: &Caller<'_, HostState>, memory: &Memory, slot: i32) -> Result<Vec<u8>, wasmtime::Error> {
+    let data = memory.data(caller);
+    let base = slot as usize;
+    let len_offset = base
+        .checked_add(STR_LEN_OFFSET as usize)
+        .ok_or_else(|| host_err("字符串槽偏移溢出"))?;
+    if len_offset + 4 > data.len() {
+        return Err(host_err("字符串槽越界"));
+    }
+    let len = u32::from_le_bytes(data[len_offset..len_offset + 4].try_into().unwrap()) as usize;
+    if len > STR_LEN_OFFSET as usize || base + len > data.len() {
+        return Err(host_err("字符串槽长度非法"));
+    }
+    Ok(data[base..base + len].to_vec())
+}
+
+/// 把字符串内建结果写入结果槽：string 写内容+长度；标量写 4/8 字节。
+fn write_str_result(
+    caller: &mut Caller<'_, HostState>,
+    memory: &Memory,
+    result: str_host::StrResult,
+) -> Result<(), wasmtime::Error> {
+    let slot = STR_RESULT_SLOT;
+    match result {
+        str_host::StrResult::Str(bytes) => {
+            write_string_slot(caller, memory, slot, STR_LEN_OFFSET, &bytes)?;
+        }
+        str_host::StrResult::I32(v) => {
+            write_bytes(caller, memory, slot as usize, &v.to_le_bytes())?;
+        }
+        str_host::StrResult::I64(v) => {
+            write_bytes(caller, memory, slot as usize, &v.to_le_bytes())?;
+        }
+        str_host::StrResult::F64(v) => {
+            write_bytes(caller, memory, slot as usize, &v.to_bits().to_le_bytes())?;
+        }
+        str_host::StrResult::U8(v) => {
+            write_bytes(caller, memory, slot as usize, &(v as i32).to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// 字符串内建失败：写可 catch 的 InvalidArgument 错误槽，返回 0（错误由 ERR 槽传递）。
+fn str_fail(caller: &mut Caller<'_, HostState>, msg: String) -> Result<i32, wasmtime::Error> {
+    write_host_exception(caller, &IxError::InvalidArgument(msg))?;
+    Ok(0)
+}
+
+/// 运行一次字符串内建并把结果/failure 落到槽。泛型参数由各 func_wrap 闭包组装。
+fn run_str_builtin(
+    caller: &mut Caller<'_, HostState>,
+    result: Result<str_host::StrResult, String>,
+) -> Result<i32, wasmtime::Error> {
+    let memory = get_memory(caller)?;
+    match result {
+        Ok(v) => {
+            write_str_result(caller, &memory, v)?;
+            Ok(0)
+        }
+        Err(msg) => str_fail(caller, msg),
+    }
+}
+
+/// 注册字符串内建 import（injex_str 模块），与 wasm codegen 的 import 段一一对应。
+/// 本轮只注册 15 个标量返回 callee；Vec 返回待 ABI 拍板。
+fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
+    // str_simple (result, arg) -> i32。
+    let simple = |name: &'static str| {
+        move |mut caller: Caller<'_, HostState>, _result: i32, arg: i32| -> Result<i32, wasmtime::Error> {
+            let computed = match name {
+                // string 输入的 callee：arg 是槽指针，需先读字节。
+                "strlen" | "str_trim" | "str_escape" | "str_unescape"
+                | "parse_i32" | "parse_i64" | "parse_f64" => {
+                    let memory = get_memory(&mut caller)?;
+                    let bytes = read_str_bytes(&caller, &memory, arg)?;
+                    str_host::call(name, &[bytes], &[], &[], &[])
+                }
+                // to_string_i32/u8/bool：arg 是标量值而非槽指针，不读槽。
+                "to_string_i32" | "to_string_u8" | "to_string_bool" => {
+                    str_host::call(name, &[], &[arg], &[], &[])
+                }
+                _ => Err(format!("未知的字符串内建 '{}'", name)),
+            };
+            run_str_builtin(&mut caller, computed)
+        }
+    };
+    linker.func_wrap("injex_str", "strlen", simple("strlen"))?;
+    linker.func_wrap("injex_str", "str_trim", simple("str_trim"))?;
+    linker.func_wrap("injex_str", "str_escape", simple("str_escape"))?;
+    linker.func_wrap("injex_str", "str_unescape", simple("str_unescape"))?;
+    linker.func_wrap("injex_str", "parse_i32", simple("parse_i32"))?;
+    linker.func_wrap("injex_str", "parse_i64", simple("parse_i64"))?;
+    linker.func_wrap("injex_str", "parse_f64", simple("parse_f64"))?;
+    linker.func_wrap("injex_str", "to_string_i32", simple("to_string_i32"))?;
+    linker.func_wrap("injex_str", "to_string_u8", simple("to_string_u8"))?;
+    linker.func_wrap("injex_str", "to_string_bool", simple("to_string_bool"))?;
+
+    // str3 (result, a, b) -> i32。
+    linker.func_wrap(
+        "injex_str", "str_at",
+        |mut caller: Caller<'_, HostState>, _result: i32, a: i32, b: i32| -> Result<i32, wasmtime::Error> {
+            let memory = get_memory(&mut caller)?;
+            let bytes = read_str_bytes(&caller, &memory, a)?;
+            let computed = str_host::call("str_at", &[bytes], &[b], &[], &[]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+    linker.func_wrap(
+        "injex_str", "str_find",
+        |mut caller: Caller<'_, HostState>, _result: i32, a: i32, b: i32| -> Result<i32, wasmtime::Error> {
+            let memory = get_memory(&mut caller)?;
+            let s = read_str_bytes(&caller, &memory, a)?;
+            let sub = read_str_bytes(&caller, &memory, b)?;
+            let computed = str_host::call("str_find", &[s, sub], &[], &[], &[]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+
+    // str4 (result, s, a, b) -> i32。
+    linker.func_wrap(
+        "injex_str", "str_slice",
+        |mut caller: Caller<'_, HostState>, _result: i32, s: i32, a: i32, b: i32| -> Result<i32, wasmtime::Error> {
+            let memory = get_memory(&mut caller)?;
+            let bytes = read_str_bytes(&caller, &memory, s)?;
+            let computed = str_host::call("str_slice", &[bytes], &[a, b], &[], &[]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+
+    // str_i64 (result, v:i64) -> i32。
+    linker.func_wrap(
+        "injex_str", "to_string_i64",
+        |mut caller: Caller<'_, HostState>, _result: i32, v: i64| -> Result<i32, wasmtime::Error> {
+            let computed = Ok::<_, String>(str_host::StrResult::Str(v.to_string().into_bytes()));
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+
+    // str_f64 (result, v:f64) -> i32。
+    linker.func_wrap(
+        "injex_str", "to_string_f64",
+        |mut caller: Caller<'_, HostState>, _result: i32, v: f64| -> Result<i32, wasmtime::Error> {
+            let computed = str_host::call("to_string_f64", &[], &[], &[], &[v]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+
     Ok(())
 }
 

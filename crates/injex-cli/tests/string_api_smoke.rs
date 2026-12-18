@@ -1,7 +1,10 @@
-//! 字符串内建端到端验收（分步：本文件先验证解释器，三后端对拍在实施②追加）。
+//! 字符串内建端到端验收。
 //!
 //! 语义按 `docs/STRING_API_DESIGN.md` 用户拍板：纯字节、越界可 catch、
-//! to_string(f64) 固定 6 位与 print 对齐。夹具 `tests/string_api.ix` 覆盖 14 个内建。
+//! to_string(f64) 固定 6 位与 print 对齐。`tests/string_api.ix` 覆盖完整 14 个内建
+//! （含 Vec 返回，待 wasm Vec ABI 拍板）；`tests/string_api_scalar.ix` 覆盖 15 个
+//! 标量 callee，解释器 / native / wasm 三后端逐字节对拍。
+//! Windows CRT 会把 native 的 `\n` 写成 `\r\n`，比较前统一归一化换行。
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -34,6 +37,10 @@ fn ok(out: &Output, ctx: &str) -> String {
     stdout
 }
 
+fn normalize(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
 const EXPECTED: &str = "5\n\
                         101\n\
                         ell\n\
@@ -64,4 +71,91 @@ fn string_builtins_interpreter() {
     let out = run_cli(&["run", fixture.to_str().unwrap()]);
     let stdout = ok(&out, "解释器 run string_api.ix");
     assert_eq!(stdout, EXPECTED, "解释器输出错误: {}", stdout);
+}
+
+const SCALAR_EXPECTED: &str = "5\n\
+                               101\n\
+                               ell\n\
+                               2\n\
+                               -1\n\
+                               hi\n\
+                               -42\n\
+                               9000000000\n\
+                               1.500000\n\
+                               7\n\
+                               9000000000\n\
+                               65\n\
+                               2.500000\n\
+                               true\n\
+                               a\\nb\n\
+                               a\n\
+                               b\n\
+                               caught-oob\n\
+                               done\n";
+
+fn runtime_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_injex"))
+        .parent()
+        .unwrap()
+        .join(format!("injex-runtime{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// 原生后端按宿主平台选择构建模式：`-m exe` 产出 MSVC COFF 对象，只能在 Windows 链接。
+fn native_build_mode() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "exe",
+        "macos" => "macho",
+        _ => "elf",
+    }
+}
+
+#[test]
+fn string_builtins_scalar_match_across_backends() {
+    let fixture = repo_root().join("tests").join("string_api_scalar.ix");
+    assert!(fixture.is_file(), "缺少夹具 {}", fixture.display());
+    let fixture = fixture.to_str().unwrap();
+
+    let interp = ok(
+        &run_cli(&["run", fixture]),
+        "解释器 run string_api_scalar.ix",
+    );
+    assert_eq!(
+        normalize(&interp),
+        SCALAR_EXPECTED,
+        "解释器标量输出错误: {}",
+        interp
+    );
+
+    let dir = std::env::temp_dir().join(format!("injex-string-scalar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let pkg = dir.join("scalar.injx");
+    let build_pkg = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap()])
+        .output()
+        .expect("生成 wasm 包应成功");
+    ok(&build_pkg, "build -m pkg");
+    let wasm = ok(
+        &Command::new(runtime_bin())
+            .arg(&pkg)
+            .output()
+            .expect("injx 包应可运行"),
+        "wasm runtime",
+    );
+
+    let exe = dir.join(format!("scalar{}", std::env::consts::EXE_SUFFIX));
+    let build_native = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("生成 native 产物应成功");
+    ok(&build_native, "native build");
+    let native = ok(
+        &Command::new(&exe).output().expect("native 产物应运行"),
+        "native 产物",
+    );
+
+    let interp = normalize(&interp);
+    assert_eq!(normalize(&wasm), interp, "wasm 输出与解释器不一致");
+    assert_eq!(normalize(&native), interp, "native 输出与解释器不一致");
 }

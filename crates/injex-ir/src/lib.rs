@@ -1669,7 +1669,15 @@ impl<'a> FnLowerer<'a> {
                             message: format!("'to_string' 需要 1 个参数，实际传入 {} 个", args.len()),
                         });
                     }
-                    let v = self.lower_expr(&args[0])?;
+                    let mut v = self.lower_expr(&args[0])?;
+                    // 无后缀整数字面量在 IR 中用 ConstI32 的 i64 载荷承载原值，
+                    // 但后端发射时会截断到 32 位。超出 i32 范围时提升为 i64，
+                    // 使 to_string 与解释器/print 的逐字节输出保持一致。
+                    if let Operand::ConstI32(raw) = &v {
+                        if *raw < i32::MIN as i64 || *raw > i32::MAX as i64 {
+                            v = Operand::ConstI64(*raw);
+                        }
+                    }
                     let ty = self.operand_type(&v);
                     let callee = to_string_callee(ty.clone()).ok_or_else(|| LowerError {
                         pos: expr.pos,

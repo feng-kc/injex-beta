@@ -1,0 +1,38 @@
+// 字符串内建（标量返回子集）端到端夹具。
+// 覆盖 15 个标量 callee：strlen/str_at/str_slice/str_find/str_trim/
+// parse_i32/i64/f64/to_string 五重载/str_escape/str_unescape。
+// str_split/str_bytes/str_from_bytes（Vec 返回）见 tests/string_api.ix，
+// 待 "Vec wasm ABI 返回布局" 拍板后解锁。
+// 解释器 / native / WASM 三后端输出须逐字节一致。
+
+fn main() {
+    let s: string = "hello";
+
+    print(strlen(s));
+    print(str_at(s, 1));
+    print(str_slice(s, 1, 4));
+    print(str_find(s, "ll"));
+    print(str_find(s, "zz"));
+    print(str_trim("  hi \t"));
+
+    print(parse_i32("-42"));
+    print(parse_i64("9000000000"));
+    print(parse_f64("1.5"));
+
+    print(to_string(7));
+    print(to_string(9000000000));
+    print(to_string(65));
+    print(to_string(2.5));
+    print(to_string(true));
+
+    print(str_escape("a\nb"));
+    print(str_unescape("a\\nb"));
+
+    // 越界：可 catch 的 InvalidArgument
+    try {
+        print(str_at(s, 99));
+    } catch e: InvalidArgument {
+        print("caught-oob");
+    }
+    print("done");
+}
