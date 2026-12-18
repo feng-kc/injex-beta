@@ -15,6 +15,8 @@ use injex_parser::{
 pub use injex_std::{PermissionSet, ProcessInfo};
 use injex_std::{Error as StdError, HostContext, Result as StdResult};
 
+mod str_builtins;
+
 /// 内部标记：RuntimeError 携带该消息时表示有一个 Injex 异常待传播，值在 `pending_throw` 中。
 const THROW_MARKER: &str = "\0injex-throw\0";
 
@@ -919,6 +921,19 @@ impl Interpreter {
                         }
                     };
                     return Ok(Value::F64(result));
+                }
+                // 字符串内建：签名与 IR 共享；纯字节语义。错误转可 catch 的 InvalidArgument。
+                if injex_ir::str_signature(name).is_some()
+                    || name == "to_string"
+                    || name.starts_with("to_string_")
+                {
+                    return str_builtins::call(name, &values).map_err(|msg| {
+                        let value = Value::Struct(
+                            "InvalidArgument".to_owned(),
+                            vec![Value::Str(msg)],
+                        );
+                        self.raise(value, expr.pos)
+                    });
                 }
                 if name == "u8_to_i32" || name == "i32_to_u8" {
                     if values.len() != 1 {

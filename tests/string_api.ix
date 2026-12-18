@@ -1,0 +1,49 @@
+// 字符串内建端到端夹具（纯字节语义，见 docs/STRING_API_DESIGN.md）。
+// 覆盖 14 个内建：strlen/str_at/str_slice/str_find/str_split/str_trim/
+// parse_i32/i64/f64/to_string 五重载/str_escape/str_unescape/str_bytes/str_from_bytes。
+// 解释器 / native（exe/macho/elf）/ WASM（pkg + injex-runtime）三后端输出须一致。
+
+fn main() {
+    let s: string = "hello";
+
+    // 长度 / 按字节下标 / 切片
+    print(strlen(s));
+    print(str_at(s, 1));
+    print(str_slice(s, 1, 4));
+    print(str_find(s, "ll"));
+    print(str_find(s, "zz"));
+
+    // 切分 / trim
+    let parts: Vec<string> = str_split("a,b,c", ",");
+    print(parts.get(0), parts.get(1), parts.get(2));
+    print(str_trim("  hi \t"));
+
+    // 数值解析
+    print(parse_i32("-42"));
+    print(parse_i64("9000000000"));
+    print(parse_f64("1.5"));
+
+    // to_string 五重载（f64 固定 6 位，与 print 对齐）
+    print(to_string(7));
+    print(to_string(9000000000));
+    print(to_string(65));
+    print(to_string(2.5));
+    print(to_string(true));
+
+    // 转义 / 反转义
+    print(str_escape("a\nb"));
+    print(str_unescape("a\\nb"));
+
+    // 字节互转
+    let bytes: Vec<u8> = str_bytes("AB");
+    print(strlen(str_from_bytes(bytes)));
+    print(u8_to_i32(bytes.get(0)), u8_to_i32(bytes.get(1)));
+
+    // 越界：可 catch 的 InvalidArgument
+    try {
+        print(str_at(s, 99));
+    } catch e: InvalidArgument {
+        print("caught-oob");
+    }
+    print("done");
+}

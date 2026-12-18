@@ -1,7 +1,9 @@
-# Injex `file/input` 语义设计文档（wasm 边界 · 方案对比 · 待拍板）
+# Injex `file/input` 语义设计文档（wasm 边界 · 方案对比 · 已归档：defer）
 
-> 状态：**仅出文档，不实施**。本文只做现状核对与方案对比，第 7 节两个方向待用户拍板；
-> 拍板前不改任何 parser / IR / 后端 / runtime 代码，不引入 `file`/`input` 关键字或 API。
+> 状态：**已拍板 defer，本文当前版本归档**。用户于拍板中选定第 7 节方向一（defer），
+> 本轮不引入 file/input，也不改任何 parser / IR / 后端 / runtime 代码。
+> 将来解除 defer 时另起实施任务，按第 6 节清单推进；届时本文作为决策依据保留，
+> 实施设计另起新文档。第 7.1 节记录 defer 决策与三个前置条件。
 > 输入：对现有代码的全量只读核对（第 0 节逐条带 `路径:行号` 证据）。
 > 关联：权限单一权威层（`SECURITY.md`、`OVERVIEW.md` §权限）、symbiosis 宿主 API（`SYMBIOSIS.md`）、
 > 模块系统双层名字机制（`MODULE_SYSTEM_DESIGN.md` §0.1）、内置模块 `BUILTIN_MODULES`（`LIB_DESIGN.md` §12）。
@@ -120,9 +122,23 @@ std::input() -> string                       // 读一行 stdin
 5. wasm：先明确拒绝（编译期诊断 + 文案）；如解除，加 `fd_read`/`path_open` 导入、结果槽地址（避开 `MEMORY_PAGES` 与错误槽区，事实 8）、`encode_symbiosis_call` 分支、runtime `register_symbiosis` 函数。
 6. 验收：三后端错误一致性测试、`--allow` 授权/拒绝测试、双层名字诊断测试、CI 夹具；文档同步 `LANGUAGE.md` / `SYMBIOSIS.md` / `SECURITY.md` / `OVERVIEW.md`。
 
-## 7. 拍板结论（待用户确认）
+## 7. 拍板结论
 
-- [ ] 方向一：**defer** —— 本轮不引入 file/input，仅保留本文；将来统一设计后一次性落地（本文推荐）。
-- [ ] 方向二：**file/input only exe/interpreter** —— 采纳方案 A；若选此项，请同时确认是否接受"exe 起步即需净新增宿主实现"，或先按第 5 节收窄为 interpreter only。
+- [x] **方向一：defer** —— 用户拍板采纳。本轮不引入 file/input，仅保留本文；将来统一设计后一次性落地。
+- [ ] 方向二：file/input only exe/interpreter —— 未采纳。
 
-> 本文件为设计文档，拍板前后的任何代码改动都不属于本文范围；拍板后另起实施任务与 commit。
+### 7.1 defer 决策记录（用户拍板）
+
+- **决定**：本轮不引入 file/input，read/file 移入"待 FILE_INPUT 大立项"队列（任务 #181，
+  pending），注明三个前置条件。
+- **三个前置条件**（每个都是独立设计章节，须分别拍板后才解除 defer）：
+  1. **权限模型**：FileRead / FileWrite / Input 权限类，接入 `API_PERMISSIONS`、manifest
+     `[permissions]`、CLI `--allow`。
+  2. **三后端一致性**：方向二会造成"interpreter 能读文件、wasm 报错"的后端分叉，
+     违反三后端逐字节一致铁律；须先定义后端能力表与统一错误语义。
+  3. **wasm 沙箱边界**：stdin 可走 WASI `fd_read`（runtime 已 `inherit_stdio`），文件读写需
+     `path_open` 等导入，显著扩大沙箱面；须专项决策，不夹带在首次引入里。
+- **不阻塞说明**：`filetypes` 只等字符串 API（`STRING_API_DESIGN.md`），与本 defer 无关；
+  defer 不阻塞任何当前活动项。
+- **归档口径**：本文当前版本按 defer 决策归档，作为将来立项的依据；实施设计另起新文档。
+  本文范围内的任何代码改动均不属于本文件，拍板后另起实施任务与 commit。

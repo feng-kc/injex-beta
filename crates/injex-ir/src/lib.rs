@@ -1626,6 +1626,68 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Ok(Operand::Var(id));
                 }
+                // 字符串内建：纯字节语义，越界/解析失败抛可 catch 异常。
+                // 不早返回异常检查——走通用 Call 后由 can_throw 分支插入 check_pending_error。
+                if let Some((param_types, ret)) = str_signature(name) {
+                    if args.len() != param_types.len() {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!(
+                                "内建函数 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                name,
+                                param_types.len(),
+                                args.len()
+                            ),
+                        });
+                    }
+                    let mut vals = Vec::new();
+                    for (arg, expected) in args.iter().zip(param_types.iter()) {
+                        let v = self.lower_expr_expected(arg, Some(expected))?;
+                        let v = self.coerce_operand(v, expected.clone(), arg.pos).map_err(|mut e| {
+                            e.message = format!("内建函数 '{}' 参数类型错误：{}", name, e.message);
+                            e
+                        })?;
+                        vals.push(v);
+                    }
+                    let id = self.next_id();
+                    self.types.insert(id, ret.clone());
+                    self.emit(Instr::Call {
+                        id: Some(id),
+                        callee: name.clone(),
+                        args: vals,
+                        ty: ret,
+                    });
+                    // 字符串内建可能抛 InvalidArgument：必须检查错误槽。
+                    self.check_pending_error();
+                    return Ok(Operand::Var(id));
+                }
+                // to_string 重载：callee 由实参类型决定，格式化不抛异常（与 math_* 一致不查错误槽）。
+                if name == "to_string" {
+                    if args.len() != 1 {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!("'to_string' 需要 1 个参数，实际传入 {} 个", args.len()),
+                        });
+                    }
+                    let v = self.lower_expr(&args[0])?;
+                    let ty = self.operand_type(&v);
+                    let callee = to_string_callee(ty.clone()).ok_or_else(|| LowerError {
+                        pos: expr.pos,
+                        message: format!(
+                            "to_string 不支持类型 {}（仅 i32/i64/u8/f64/bool）",
+                            ty
+                        ),
+                    })?;
+                    let id = self.next_id();
+                    self.types.insert(id, IrType::Str);
+                    self.emit(Instr::Call {
+                        id: Some(id),
+                        callee: callee.to_owned(),
+                        args: vec![v],
+                        ty: IrType::Str,
+                    });
+                    return Ok(Operand::Var(id));
+                }
                 if name == "print" {
                     return self.lower_print(args, expr.pos);
                 }
@@ -1985,6 +2047,52 @@ pub fn math_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
         _ => return None,
     };
     Some((params, IrType::F64))
+}
+
+/// 字符串内建函数签名表（与解释器 / 三个后端共享同一份名字与参数口径）。
+///
+/// 语义按 `docs/STRING_API_DESIGN.md` 拍板：string 为 UTF-8 **字节序列**，索引与切片
+/// 一律按字节；`Vec<u8>` ↔ string 零成本互转；越界 / 解析失败 / 非法转义抛可 catch
+/// 的 `InvalidArgument` 异常（因此调用点走通用 Call 路径以插入 `check_pending_error`）；
+/// `str_find` 未命中返回 `-1` 而非抛异常。
+///
+/// `to_string` 是重载函数（实参类型决定格式化方式），参数类型在 lowering 时按实参
+/// 推断，**不在此表内**；其余 13 个固定签名函数在此定型。
+pub fn str_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
+    let s = || IrType::Str;
+    let i = || IrType::I32;
+    let sig = match name {
+        "strlen" => (vec![s()], i()),
+        "str_at" => (vec![s(), i()], IrType::U8),
+        "str_slice" => (vec![s(), i(), i()], s()),
+        "str_find" => (vec![s(), s()], i()),
+        "str_split" => (vec![s(), s()], IrType::Vec(Box::new(IrType::Str))),
+        "str_trim" => (vec![s()], s()),
+        "parse_i32" => (vec![s()], i()),
+        "parse_i64" => (vec![s()], IrType::I64),
+        "parse_f64" => (vec![s()], IrType::F64),
+        "str_escape" => (vec![s()], s()),
+        "str_unescape" => (vec![s()], s()),
+        "str_bytes" => (vec![s()], IrType::Vec(Box::new(IrType::U8))),
+        "str_from_bytes" => (vec![IrType::Vec(Box::new(IrType::U8))], s()),
+        _ => return None,
+    };
+    Some(sig)
+}
+
+/// `to_string` 重载：按实参 IR 类型返回唯一的字符串化 callee 名。
+///
+/// 源码层统一写 `to_string(x)`；lowering 时据实参类型改写 callee 为该名字，
+/// 三后端按具体名字生成格式化（避免后端再做类型分派）。
+pub fn to_string_callee(arg: IrType) -> Option<&'static str> {
+    match arg {
+        IrType::I32 => Some("to_string_i32"),
+        IrType::I64 => Some("to_string_i64"),
+        IrType::U8 => Some("to_string_u8"),
+        IrType::F64 => Some("to_string_f64"),
+        IrType::Bool => Some("to_string_bool"),
+        _ => None,
+    }
 }
 
 /// symbiosis 宿主 API 的签名表（与 injex-std 的 API_PERMISSIONS 对应）。
