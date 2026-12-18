@@ -522,21 +522,19 @@ runtime 语义。
 - `stream` 当前没有函数值/闭包可用，故采用固定模板宏：调用方先声明输出 Vec/累加器，
   `$x` 用 `ident` 绑定元素，`$body`/`$cond` 用 `expr` 原样嵌入，不引入高阶函数语义。
 
-### 15.2 filetypes（仍阻塞：Vec 返回 API 待拍板）
+### 15.2 filetypes（字符串 API 阻塞已解除，待排期）
 
 - 完整语义定义为：对 **json / yaml / csv / html / properties / ini** 六类格式提供
   **读取、解析、写入**能力；解析器计划由 `.ix` 源码库承载（函数体分发的正式形态）。
-- 字符串 API 已作为独立语言特性轮拍板并实施：六项语义（纯字节、越界可 catch、非法 UTF-8
-  不校验、f64 固定 6 位、拒首尾空白、内建自由函数 + 本文提案名）全部确定。
-  **15 个标量 callee 已在解释器 / native / wasm+runtime 三端落地并通过逐字节对拍**
-  （`crates/injex-cli/tests/string_api_smoke.rs`，夹具 `tests/string_api_scalar.ix`）。
-- **剩余阻塞项**：`str_split` / `str_bytes` / `str_from_bytes` 返回
-  `Vec<string>` / `Vec<u8>`，其 wasm ABI 返回布局尚未拍板，故本轮暂停实现
-  （见 `docs/STRING_API_DESIGN.md` 拍板清单第 8 项与任务 #187；方案对比见
-  `docs/VEC_WASM_ABI_DESIGN.md`）。三项解锁并完成三端对拍前，`filetypes` 不实现、不发布、
-  不写“已完成”。
+- 字符串 API 已作为独立语言特性轮拍板并实施完成：六项语义（纯字节、越界可 catch、非法
+  UTF-8 不校验、f64 固定 6 位、拒首尾空白、内建自由函数 + 本文提案名）全部确定。
+  **18 个 callee（15 个标量 + 3 个 Vec 返回）已在解释器 / native / wasm+runtime 三端落地
+  并通过逐字节对拍**（`crates/injex-cli/tests/string_api_smoke.rs`，夹具
+  `tests/string_api_scalar.ix` 与 `tests/string_api.ix`）。
+- Vec 返回 ABI 按 `docs/VEC_WASM_ABI_DESIGN.md` 拍板的**方案 A**（固定结果区 + 描述符指针）
+  实现；`filetypes` 的语言层阻塞已解除，本库仍待单独排期（任务 #165），未实现、未发布。
 
-#### 15.2.1 字符串 API 需求清单（已拍板，标量已实施）
+#### 15.2.1 字符串 API 需求清单（已拍板，全部实施）
 
 下表列出用 `.ix` 源码库实现上述六类格式的读写解析所必需的编译器级字符串能力。
 这些 API 属于语言特性立项，已从标准库批处理中独立出来；拍板结果、最终命名与实施状态见
@@ -556,7 +554,7 @@ runtime 语义。
 | `string` ↔ `Vec<u8>`（UTF-8 编解码） | 字节级协议、非 ASCII 文本、BOM | json / yaml / html |
 
 上表是需求清单；拍板结论、最终 API 名与三端实施状态见 §15.2.2。`filetypes` 与文本/字节级
-protocol（见 15.3）仍待 Vec 返回 ABI 拍板后统一排期。
+protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 
 #### 15.2.2 字符串 API 最终命名与实施状态
 
@@ -566,18 +564,17 @@ protocol（见 15.3）仍待 Vec 返回 ABI 拍板后统一排期。
 | 2 | `str_at(s, i)` | `u8` | 已实施，越界抛 `InvalidArgument` |
 | 3 | `str_slice(s, a, b)` | `string` | 已实施，按字节 `[a,b)` |
 | 4 | `str_find(s, sub)` | `i32` | 已实施，未命中 `-1` |
-| 5 | `str_split(s, sep)` | `Vec<string>` | **暂停**：待 wasm Vec 返回 ABI 拍板 |
+| 5 | `str_split(s, sep)` | `Vec<string>` | 已实施；空分隔符 / 单段超 124 字节抛 `InvalidArgument` |
 | 6 | `str_trim(s)` | `string` | 已实施，仅 ASCII 空白 |
 | 7 | `parse_i32(s)` / `parse_i64(s)` / `parse_f64(s)` | `i32` / `i64` / `f64` | 已实施，拒首尾空白，失败抛异常 |
 | 8 | `to_string(x)`（i32/i64/u8/f64/bool 五重载） | `string` | 已实施，f64 固定 6 位与 `print` 对齐 |
 | 9 | `str_escape(s)` / `str_unescape(s)` | `string` | 已实施，仅现有 5 种转义 |
-| 10 | `str_bytes(s)` / `str_from_bytes(b)` | `Vec<u8>` / `string` | **暂停**：待 wasm Vec 返回 ABI 拍板 |
+| 10 | `str_bytes(s)` / `str_from_bytes(b)` | `Vec<u8>` / `string` | 已实施；空 Vec 返回空串，超 124 字节抛 `InvalidArgument` |
 
-前 9 类共 15 个具体 callee（`strlen` / `str_at` / `str_slice` / `str_find` / `str_trim` /
-`parse_i32` / `parse_i64` / `parse_f64` / `to_string_i32` / `to_string_i64` / `to_string_u8` /
-`to_string_f64` / `to_string_bool` / `str_escape` / `str_unescape`）已在
-`docs/STRING_API_DESIGN.md` 拍板口径下三端一致；第 5、10 类的三个 Vec 返回 callee
-不在标量夹具覆盖范围内，不得声称完成。
+10 类共 18 个具体 callee（上表 15 个标量名，加 `str_split` / `str_bytes` /
+`str_from_bytes`）已在 `docs/STRING_API_DESIGN.md` 与 `docs/VEC_WASM_ABI_DESIGN.md`
+拍板口径下三端一致；标量夹具 `tests/string_api_scalar.ix` 与完整夹具 `tests/string_api.ix`
+均纳入 `string_api_smoke.rs` 三后端对拍。
 
 ### 15.3 protocol 分阶段
 

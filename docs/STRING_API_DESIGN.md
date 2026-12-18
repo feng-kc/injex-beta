@@ -1,9 +1,9 @@
 # Injex 字符串 API 设计文档（已拍板 · 独立语言特性轮实施中）
 
-> 状态：六项语义已拍板，作为**独立语言特性轮**实施。标量 15 个 callee 已在解释器 /
-> native / wasm+runtime 三端落地并通过逐字节对拍；`str_split` / `str_bytes` /
-> `str_from_bytes` 三个 Vec 返回 API 暂停，待“Vec 在 wasm ABI 的返回布局”拍板后实施。
-> 完成后再排期 `filetypes` 与文本级 protocol（`LIB_DESIGN.md` §15.2 / §15.3）。
+> 状态：六项语义已拍板，作为**独立语言特性轮**实施完成。18 个 callee（15 个标量 +
+> `str_split` / `str_bytes` / `str_from_bytes` 三个 Vec 返回）已在解释器 / native /
+> wasm+runtime 三端落地并通过逐字节对拍。Vec 返回 ABI 按 `docs/VEC_WASM_ABI_DESIGN.md`
+> 已拍板的方案 A 实现。可排期 `filetypes` 与文本级 protocol（`LIB_DESIGN.md` §15.2 / §15.3）。
 >
 > 关联：`LIB_DESIGN.md` §15.2.1/§15.2.2（需求清单与最终命名表）、§14（`.ix` 源码库）、
 > `LANGUAGE.md`（现有字符串语义）、`FILE_INPUT_DESIGN.md`（同批挂账的宿主 I/O 语义）。
@@ -161,8 +161,7 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
 5. **§2 API 形态**：[x] 内建自由函数（`strlen(s)`，仿 math_*）；`.len()` 等 sugar 仅将来考虑
 6. **§2 命名**：[x] 用本文提案名；最终 10 类名称表落在 `LIB_DESIGN.md` §15.2.2
 7. **native 实现路径**：[x] 纯 LLVM IR 内联 helper，不引入 C 源文件编译链
-8. **Vec 返回 API**：[ ] 待拍板 wasm ABI 返回布局（`str_split` / `str_bytes` / `str_from_bytes` 本轮暂停）；
-   方案 A/B/C 对比与推荐见 `docs/VEC_WASM_ABI_DESIGN.md`
+8. **Vec 返回 API**：[x] 方案 A（固定结果区 + 描述符指针）；`str_split` / `str_bytes` /
+   `str_from_bytes` 已三端对拍，方案对比见 `docs/VEC_WASM_ABI_DESIGN.md`
 
-> 标量部分已实施并三后端对拍通过；Vec 返回三项待 wasm ABI 拍板后解锁。全部完成后回来
-> 排期 `filetypes` 与文本级 protocol。
+> 18 个 callee 已全部实施并三后端对拍通过。回来排期 `filetypes` 与文本级 protocol。

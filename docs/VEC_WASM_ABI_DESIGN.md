@@ -1,8 +1,10 @@
-# Vec 在 wasm ABI 的返回布局（设计点，待拍板）
+# Vec 在 wasm ABI 的返回布局（已拍板）
 
-> 状态：**仅出方案对比，不实施**。本文件对应任务 #187，是字符串 API 步骤② 的剩余阻塞点。
-> 拍板后才允许改 `injex-codegen/wasm.rs` / `injex-runtime` 并实现
-> `str_split` / `str_bytes` / `str_from_bytes`；在这之前三项不得声称完成，`filetypes` 继续阻塞。
+> 状态：任务 #187 方案对比已完成，用户四项拍板均取推荐：
+> **方案 A（固定结果区 + 返回描述符指针）**、超限抛 `InvalidArgument`、
+> `str_split` 单段超 124 字节抛 `InvalidArgument`、`str_from_bytes` 空 Vec 返回空串。
+> 三项已按该方案实现并通过解释器 / native / wasm+runtime 三端对拍；
+> `filetypes` 的语言层阻塞已解除（库本身仍待独立排期，任务 #165）。
 
 ## 1. 背景与事实
 
@@ -48,8 +50,9 @@ str_from_bytes(result_slot:i32, vec_desc_ptr:i32) -> i32 error   // 结果为 st
 
 - `STR_VEC_RESULT_SLOT`：`{data_ptr, len, cap}` 三个 i32，12 字节，放在现有 `STR_RESULT_SLOT`
   之后并显式预留，不与 `CONCAT` / `STRUCT` / `VEC` / `ERR` 区重叠。
-- `STR_VEC_DATA_BASE..END`：宿主写元素数据。
-  - `Vec<u8>`：连续字节，元素大小 1，`len == cap == 字节数`。
+- `STR_VEC_DATA_BASE..END`：宿主写元素数据；沿用 wasm 既有 `elem_size` 约定
+  （`injex-codegen/src/wasm.rs:867` 起：非 i64/f64 元素一律 4 字节）。
+  - `Vec<u8>`：连续 i32 槽，每槽低 8 位是字节值，`len == cap == 字节数`。
   - `Vec<string>`：连续 i32 槽指针，元素大小 4；每个槽指向独立的 128 字节 string 槽。
 - `STR_VEC_STRING_BASE..END`：宿主写拆分出的字符串槽，槽布局与事实 5 完全一致。
 - 失败时只写 `ERR_*`，不承诺结果槽内容；调用方因 `check_pending_error` 不会读取。
@@ -111,14 +114,12 @@ wasm 侧收到三元组后再 bump 分配 12 字节描述符存下来，得到�
 - `str_from_bytes` 不校验 UTF-8；宿主直接把字节写入 string 槽，长度小端写到偏移 124。
 - 三后端一致性：native 用 malloc 描述符、解释器用 Rust `Vec`，只要求行为一致，不要求物理布局一致。
 
-## 4. 待拍板项
+## 4. 拍板结论（已确认）
 
-1. 选 **A / B / C** 中的哪一个作为 wasm Vec 返回 ABI？
-2. 固定区容量（若选 A）接受多大的数据区 / 字符串槽区上限？超限抛 `InvalidArgument` 是否接受？
-3. `str_split` 单段超过 124 字节时，选择 **抛 `InvalidArgument`** 还是 **允许截断到 124 字节**？
-   （推荐抛异常，避免与“字节即有效、不静默损坏”的语义冲突。）
-4. `str_from_bytes` 对空 Vec / 超长 Vec 是否都按“空串 / 容量错误”处理？（推荐空 Vec 返回空串，
-   超长走容量错误。）
+1. **选方案 A**：固定结果区 + 返回描述符指针。
+2. 超限抛 `InvalidArgument`，不静默截断。
+3. `str_split` 单段超过 124 字节抛 `InvalidArgument`。
+4. `str_from_bytes` 空 Vec 返回空串，超长走容量错误。
 
-> 拍板后再进入实现：先写 Vec 返回三端夹具，再改 import 与 host，最后补三端对拍；
-> 在此之前 `tests/string_api.ix` 只作为解释器夹具，不得用它声称 wasm 已覆盖。
+> 实现顺序：先写 Vec 返回三端夹具，再改 import 与 host，最后补三端对拍；
+> 三端未全绿前 `tests/string_api.ix` 只作为解释器夹具，不得声称 wasm 已覆盖。
