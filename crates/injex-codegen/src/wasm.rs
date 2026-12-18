@@ -52,10 +52,9 @@ const MATH_TAN_INDEX: u32 = 16;
 const MATH_IMPORT_COUNT: u32 = 8;
 
 // 字符串内建 runtime import（纯计算，复用宿主字节逻辑）。
-// 本轮只覆盖 15 个标量返回 callee；Vec 返回（str_split/str_bytes/str_from_bytes）
-// 待 "Vec wasm ABI 返回布局" 拍板后再加，见 docs/STRING_API_DESIGN.md。
+// 15 个标量 callee + 3 个 Vec 返回 callee；Vec ABI 见 docs/VEC_WASM_ABI_DESIGN.md。
 const STR_MODULE: &str = "injex_str";
-// import 顺序：0 fd_write，1..8 symbiosis，9..16 math，17..31 str。
+// import 顺序：0 fd_write，1..8 symbiosis，9..16 math，17..34 str。
 const STR_STRLEN_INDEX: u32 = 17;
 const STR_AT_INDEX: u32 = 18;
 const STR_SLICE_INDEX: u32 = 19;
@@ -71,7 +70,10 @@ const STR_TOSTRING_F64_INDEX: u32 = 28;
 const STR_TOSTRING_BOOL_INDEX: u32 = 29;
 const STR_ESCAPE_INDEX: u32 = 30;
 const STR_UNESCAPE_INDEX: u32 = 31;
-const STR_IMPORT_COUNT: u32 = 15;
+const STR_SPLIT_INDEX: u32 = 32;
+const STR_BYTES_INDEX: u32 = 33;
+const STR_FROM_BYTES_INDEX: u32 = 34;
+const STR_IMPORT_COUNT: u32 = 18;
 
 // host 结构化结果区（固定地址，host 写入 / wasm 读取）。
 /// host_list 结果：Vec 描述符 {ptr,len,cap} + Process 数据 + name 槽。
@@ -80,7 +82,7 @@ const HOST_LIST_VEC: i32 = 180000;
 const HOST_HANDLE_SLOT: i32 = 195000;
 /// handle_read 结果：Vec<u8> 描述符（数据区地址由 runtime 写入描述符）。
 const HOST_READ_VEC: i32 = 196000;
-/// Injex 函数的起始索引 = import 数量（1 WASI + 8 symbiosis + 8 math + 15 str）。
+/// Injex 函数的起始索引 = import 数量（1 WASI + 8 symbiosis + 8 math + 18 str）。
 const INJEX_FUNC_BASE: u32 = 9 + MATH_IMPORT_COUNT + STR_IMPORT_COUNT;
 
 // 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
@@ -103,6 +105,18 @@ const HOST_STR_SLOT: i32 = 40960;
 /// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
 /// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
 const STR_RESULT_SLOT: i32 = 49152;
+/// Vec 返回的字符串内建结果区（方案 A，见 docs/VEC_WASM_ABI_DESIGN.md）：
+/// descriptor {data_ptr,len,cap} 固定槽 + 元素数据区 + Vec<string> 的 128 字节槽区。
+/// 放在 Vec 堆尾(262144) 与错误槽(300000) 之间，不与既有区重叠。
+const STR_VEC_RESULT_SLOT: i32 = 270000;
+#[allow(dead_code)] // 与 runtime 共享的布局常量，codegen 只读取 result slot。
+const STR_VEC_DATA_BASE: i32 = 270016;
+#[allow(dead_code)]
+const STR_VEC_DATA_END: i32 = 278000;
+#[allow(dead_code)]
+const STR_VEC_STRING_BASE: i32 = 280000;
+#[allow(dead_code)]
+const STR_VEC_STRING_END: i32 = 299000;
 /// struct 实例区：SP 槽（4 字节）+ 实例堆。2 页共 131072 字节，预留 64 KiB。
 const STRUCT_SP_ADDR: i32 = 65536;
 const STRUCT_BASE: i32 = 65540;
@@ -183,13 +197,11 @@ fn str_import_index(name: &str) -> Option<u32> {
         "to_string_bool" => Some(STR_TOSTRING_BOOL_INDEX),
         "str_escape" => Some(STR_ESCAPE_INDEX),
         "str_unescape" => Some(STR_UNESCAPE_INDEX),
+        "str_split" => Some(STR_SPLIT_INDEX),
+        "str_bytes" => Some(STR_BYTES_INDEX),
+        "str_from_bytes" => Some(STR_FROM_BYTES_INDEX),
         _ => None,
     }
-}
-
-/// Vec 返回的字符串 callee：本轮未实现（待 Vec wasm ABI 布局拍板）。
-fn is_deferred_vec_str_callee(name: &str) -> bool {
-    matches!(name, "str_split" | "str_bytes" | "str_from_bytes")
 }
 
 /// main 与非 void 函数在 WASM 层的结果类型：
@@ -303,6 +315,9 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     imports.import(STR_MODULE, "to_string_bool", EntityType::Function(9));
     imports.import(STR_MODULE, "str_escape", EntityType::Function(9));
     imports.import(STR_MODULE, "str_unescape", EntityType::Function(9));
+    imports.import(STR_MODULE, "str_split", EntityType::Function(10));
+    imports.import(STR_MODULE, "str_bytes", EntityType::Function(9));
+    imports.import(STR_MODULE, "str_from_bytes", EntityType::Function(9));
     module.section(&imports);
 
     let mut func_section = FunctionSection::new();
@@ -1128,12 +1143,6 @@ fn encode_instr(
                 encode_str_call(callee, args, id, locals, sink)?;
                 return Ok(());
             }
-            if is_deferred_vec_str_callee(callee) {
-                return Err(err(format!(
-                    "字符串内建 '{}' 返回 Vec，待 Vec wasm ABI 返回布局拍板后实施",
-                    callee
-                )));
-            }
             if callee.starts_with("ix_print") {
                 encode_print(callee, args, locals, sink)?;
                 return Ok(());
@@ -1472,7 +1481,13 @@ fn encode_str_call(
         .ok_or_else(|| err(format!("未实现的字符串内建 {}", callee)))?;
 
     // 按 callee 决定实参个数与类型；先压 result_slot（type 的第一个参数）。
-    sink.i32_const(STR_RESULT_SLOT);
+    // Vec 返回 callee 用专用结果槽，标量/string 返回继续用 STR_RESULT_SLOT。
+    let result_slot = if matches!(callee, "str_split" | "str_bytes") {
+        STR_VEC_RESULT_SLOT
+    } else {
+        STR_RESULT_SLOT
+    };
+    sink.i32_const(result_slot);
     // str_simple(type9) 中 str_slice 用 str4(type11)、str_at/str_find 用 str3(type10)。
     match callee {
         "str_slice" => {
@@ -1506,8 +1521,12 @@ fn encode_str_call(
             // string 结果：槽指针本身就是值。
             "str_slice" | "str_trim" | "str_escape" | "str_unescape"
             | "to_string_i32" | "to_string_i64" | "to_string_u8"
-            | "to_string_f64" | "to_string_bool" => {
+            | "to_string_f64" | "to_string_bool" | "str_from_bytes" => {
                 sink.i32_const(STR_RESULT_SLOT);
+            }
+            // Vec 返回：宿主已把 {data_ptr,len,cap} 写入专用槽，槽地址即 Vec 值。
+            "str_split" | "str_bytes" => {
+                sink.i32_const(STR_VEC_RESULT_SLOT);
             }
             "parse_i64" => {
                 sink.i32_const(STR_RESULT_SLOT);

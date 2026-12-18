@@ -39,6 +39,13 @@ fn main() {
     print(strlen(str_from_bytes(bytes)));
     print(u8_to_i32(bytes.get(0)), u8_to_i32(bytes.get(1)));
 
+    // Vec 返回：空分隔符抛可 catch 的 InvalidArgument
+    try {
+        str_split("a,b", "");
+    } catch e: InvalidArgument {
+        print("caught-empty-sep");
+    }
+
     // 越界：可 catch 的 InvalidArgument
     try {
         print(str_at(s, 99));

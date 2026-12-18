@@ -288,6 +288,9 @@ fn native_str_symbol(name: &str) -> Option<&'static str> {
         "to_string_bool" => Some("ix_to_string_bool"),
         "str_escape" => Some("ix_str_escape"),
         "str_unescape" => Some("ix_str_unescape"),
+        "str_split" => Some("ix_str_split"),
+        "str_bytes" => Some("ix_str_bytes"),
+        "str_from_bytes" => Some("ix_str_from_bytes"),
         _ => None,
     }
 }
@@ -1816,6 +1819,29 @@ fn define_str_builtins<'ctx>(
         builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
         Ok(())
     };
+    // native Vec 描述符 {ptr:i64, len:i32, cap:i32}，与 VecNew 布局一致。
+    let make_vec_desc = |data: PointerValue<'ctx>, count: IntValue<'ctx>, name: &str| -> Result<PointerValue<'ctx>, CodegenError> {
+        let desc = call_malloc(ctx, builder, module, i64ty.const_int(16, false), name)?;
+        let data_slot = build_offset_ptr(ctx, builder, desc, 0, "vec_data_slot")?;
+        builder.build_store(data_slot, data).map_err(builder_err)?;
+        let len_slot = build_offset_ptr(ctx, builder, desc, 8, "vec_len_slot")?;
+        builder.build_store(len_slot, count).map_err(builder_err)?;
+        let cap_slot = build_offset_ptr(ctx, builder, desc, 12, "vec_cap_slot")?;
+        builder.build_store(cap_slot, count).map_err(builder_err)?;
+        Ok(desc)
+    };
+    // native string 是 NUL 结尾的 i8*（没有 wasm 的长度字段槽）；分配 len+1，复制并写 NUL。
+    let make_native_string = |src: PointerValue<'ctx>, len: IntValue<'ctx>, name: &str| -> Result<PointerValue<'ctx>, CodegenError> {
+        let size = builder.build_int_add(len, i64ty.const_int(1, false), "str_size").map_err(builder_err)?;
+        let buf = call_malloc(ctx, builder, module, size, name)?;
+        builder
+            .build_call(memcpy, &[buf.into(), src.into(), len.into()], "copy_bytes")
+            .map_err(builder_err)?;
+        // SAFETY: 已分配 len+1 字节，buf[len] 是合法 NUL 位置。
+        let nul = unsafe { builder.build_gep(i8ty, buf, &[len], "str_nul") }.map_err(builder_err)?;
+        builder.build_store(nul, i8ty.const_zero()).map_err(builder_err)?;
+        Ok(buf)
+    };
 
     // 1) strlen
     {
@@ -2192,6 +2218,184 @@ fn define_str_builtins<'ctx>(
         builder.build_return(Some(&dst)).map_err(builder_err)?;
         builder.position_at_end(fail_bb);
         build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Str, "str_unescape 非法转义序列")?;
+    }
+
+    // 12) str_bytes：Vec<u8> 每元素 4 字节槽（U8 零扩展），与 native_vec ABI 一致。
+    {
+        let f = module.add_function("ix_str_bytes", i8ptr.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let len = str_len(s)?;
+        let data_bytes = builder.build_int_mul(len, i64ty.const_int(4, false), "bytes_size").map_err(builder_err)?;
+        let data = call_malloc(ctx, builder, module, data_bytes, "bytes_data")?;
+        let ip = builder.build_alloca(i64ty, "bytes_i").map_err(builder_err)?;
+        builder.build_store(ip, i64ty.const_zero()).map_err(builder_err)?;
+        let loop_bb = ctx.append_basic_block(f, "bytes_loop");
+        let body_bb = ctx.append_basic_block(f, "bytes_body");
+        let done_bb = ctx.append_basic_block(f, "bytes_done");
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(loop_bb);
+        let i = builder.build_load(i64ty, ip, "i").map_err(builder_err)?.into_int_value();
+        let is_end = builder.build_int_compare(IntPredicate::EQ, i, len, "end").map_err(builder_err)?;
+        builder.build_conditional_branch(is_end, done_bb, body_bb).map_err(builder_err)?;
+        builder.position_at_end(body_bb);
+        let c = byte_at(s, i, "byte")?;
+        let c32 = builder.build_int_z_extend(c, i32ty, "byte32").map_err(builder_err)?;
+        let off = builder.build_int_mul(i, i64ty.const_int(4, false), "slot_off").map_err(builder_err)?;
+        let slot = unsafe { builder.build_gep(i8ty, data, &[off], "slot") }.map_err(builder_err)?;
+        builder.build_store(slot, c32).map_err(builder_err)?;
+        let i1 = builder.build_int_add(i, i64ty.const_int(1, false), "i1").map_err(builder_err)?;
+        builder.build_store(ip, i1).map_err(builder_err)?;
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(done_bb);
+        let count = builder.build_int_truncate(len, i32ty, "count").map_err(builder_err)?;
+        let desc = make_vec_desc(data, count, "bytes_desc")?;
+        builder.build_return(Some(&desc)).map_err(builder_err)?;
+    }
+
+    // 13) str_from_bytes：读 native Vec 描述符，按 4 字节槽取低 8 位写 string 槽。
+    {
+        let f = module.add_function("ix_str_from_bytes", i8ptr.fn_type(&[i8ptr.into()], false), Some(Linkage::Internal));
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let desc = f.get_nth_param(0).unwrap().into_pointer_value();
+        let data_slot = build_offset_ptr(ctx, builder, desc, 0, "vec_data")?;
+        let data = builder.build_load(i8ptr, data_slot, "vec_data_val").map_err(builder_err)?.into_pointer_value();
+        let len_slot = build_offset_ptr(ctx, builder, desc, 8, "vec_len")?;
+        let len = builder.build_load(i32ty, len_slot, "vec_len_val").map_err(builder_err)?.into_int_value();
+        let len64 = builder.build_int_z_extend(len, i64ty, "len64").map_err(builder_err)?;
+        let too_long = builder
+            .build_int_compare(IntPredicate::UGT, len64, i64ty.const_int(124, false), "too_long")
+            .map_err(builder_err)?;
+        let ok_bb = ctx.append_basic_block(f, "from_bytes_ok");
+        let fail_bb = ctx.append_basic_block(f, "from_bytes_fail");
+        builder.build_conditional_branch(too_long, fail_bb, ok_bb).map_err(builder_err)?;
+        builder.position_at_end(ok_bb);
+        let size = builder.build_int_add(len64, i64ty.const_int(1, false), "str_size").map_err(builder_err)?;
+        let slot = call_malloc(ctx, builder, module, size, "from_bytes_slot")?;
+        let ip = builder.build_alloca(i64ty, "fb_i").map_err(builder_err)?;
+        builder.build_store(ip, i64ty.const_zero()).map_err(builder_err)?;
+        let loop_bb = ctx.append_basic_block(f, "fb_loop");
+        let body_bb = ctx.append_basic_block(f, "fb_body");
+        let done_bb = ctx.append_basic_block(f, "fb_done");
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(loop_bb);
+        let i = builder.build_load(i64ty, ip, "i").map_err(builder_err)?.into_int_value();
+        let is_end = builder.build_int_compare(IntPredicate::EQ, i, len64, "end").map_err(builder_err)?;
+        builder.build_conditional_branch(is_end, done_bb, body_bb).map_err(builder_err)?;
+        builder.position_at_end(body_bb);
+        let off = builder.build_int_mul(i, i64ty.const_int(4, false), "slot_off").map_err(builder_err)?;
+        let src = unsafe { builder.build_gep(i8ty, data, &[off], "src") }.map_err(builder_err)?;
+        let word = builder.build_load(i32ty, src, "word").map_err(builder_err)?.into_int_value();
+        let b = builder.build_int_truncate(word, i8ty, "byte").map_err(builder_err)?;
+        let dst = unsafe { builder.build_gep(i8ty, slot, &[i], "dst") }.map_err(builder_err)?;
+        builder.build_store(dst, b).map_err(builder_err)?;
+        let i1 = builder.build_int_add(i, i64ty.const_int(1, false), "i1").map_err(builder_err)?;
+        builder.build_store(ip, i1).map_err(builder_err)?;
+        builder.build_unconditional_branch(loop_bb).map_err(builder_err)?;
+        builder.position_at_end(done_bb);
+        let nul = unsafe { builder.build_gep(i8ty, slot, &[len64], "str_nul") }.map_err(builder_err)?;
+        builder.build_store(nul, i8ty.const_zero()).map_err(builder_err)?;
+        builder.build_return(Some(&slot)).map_err(builder_err)?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Str, "str_from_bytes 长度超过 string 槽上限")?;
+    }
+
+    // 14) str_split：按字节分隔符切分；连续分隔符产生空串；空 sep / 超长段抛异常。
+    {
+        let f = module.add_function(
+            "ix_str_split",
+            i8ptr.fn_type(&[i8ptr.into(), i8ptr.into()], false),
+            Some(Linkage::Internal),
+        );
+        builder.position_at_end(ctx.append_basic_block(f, "entry"));
+        let s = f.get_nth_param(0).unwrap().into_pointer_value();
+        let sep = f.get_nth_param(1).unwrap().into_pointer_value();
+        let sep_len = str_len(sep)?;
+        let empty_sep = builder.build_int_compare(IntPredicate::EQ, sep_len, i64ty.const_zero(), "empty_sep").map_err(builder_err)?;
+        let count_bb = ctx.append_basic_block(f, "split_count");
+        let fail_bb = ctx.append_basic_block(f, "split_fail");
+        builder.build_conditional_branch(empty_sep, fail_bb, count_bb).map_err(builder_err)?;
+
+        builder.position_at_end(count_bb);
+        let cur_p = builder.build_alloca(i8ptr, "split_cur").map_err(builder_err)?;
+        let count_p = builder.build_alloca(i64ty, "split_count").map_err(builder_err)?;
+        builder.build_store(cur_p, s).map_err(builder_err)?;
+        builder.build_store(count_p, i64ty.const_int(1, false)).map_err(builder_err)?;
+        let count_loop = ctx.append_basic_block(f, "count_loop");
+        let count_body = ctx.append_basic_block(f, "count_body");
+        let fill_start = ctx.append_basic_block(f, "fill_start");
+        builder.build_unconditional_branch(count_loop).map_err(builder_err)?;
+        builder.position_at_end(count_loop);
+        let cur = builder.build_load(i8ptr, cur_p, "cur").map_err(builder_err)?.into_pointer_value();
+        let call = builder.build_call(strstr, &[cur.into(), sep.into()], "found").map_err(builder_err)?;
+        let found = str_call_value(call, "strstr")?.into_pointer_value();
+        let is_null = builder.build_int_compare(IntPredicate::EQ, found, i8ptr.const_null(), "not_found").map_err(builder_err)?;
+        builder.build_conditional_branch(is_null, fill_start, count_body).map_err(builder_err)?;
+        builder.position_at_end(count_body);
+        let next = unsafe { builder.build_gep(i8ty, found, &[sep_len], "next") }.map_err(builder_err)?;
+        builder.build_store(cur_p, next).map_err(builder_err)?;
+        let cval = builder.build_load(i64ty, count_p, "count").map_err(builder_err)?.into_int_value();
+        let c1 = builder.build_int_add(cval, i64ty.const_int(1, false), "count1").map_err(builder_err)?;
+        builder.build_store(count_p, c1).map_err(builder_err)?;
+        builder.build_unconditional_branch(count_loop).map_err(builder_err)?;
+
+        builder.position_at_end(fill_start);
+        let count = builder.build_load(i64ty, count_p, "count").map_err(builder_err)?.into_int_value();
+        let data_bytes = builder.build_int_mul(count, i64ty.const_int(8, false), "ptr_bytes").map_err(builder_err)?;
+        let data = call_malloc(ctx, builder, module, data_bytes, "split_data")?;
+        let start_p = builder.build_alloca(i8ptr, "split_start").map_err(builder_err)?;
+        let idx_p = builder.build_alloca(i64ty, "split_idx").map_err(builder_err)?;
+        builder.build_store(start_p, s).map_err(builder_err)?;
+        builder.build_store(idx_p, i64ty.const_zero()).map_err(builder_err)?;
+        let fill_loop = ctx.append_basic_block(f, "fill_loop");
+        let emit_part = ctx.append_basic_block(f, "emit_part");
+        let tail = ctx.append_basic_block(f, "split_tail");
+        let emit_part_ok = ctx.append_basic_block(f, "emit_part_ok");
+        let tail_ok = ctx.append_basic_block(f, "tail_ok");
+        let too_long = ctx.append_basic_block(f, "split_too_long");
+        builder.build_unconditional_branch(fill_loop).map_err(builder_err)?;
+        builder.position_at_end(fill_loop);
+        let start = builder.build_load(i8ptr, start_p, "start").map_err(builder_err)?.into_pointer_value();
+        let call = builder.build_call(strstr, &[start.into(), sep.into()], "found").map_err(builder_err)?;
+        let found = str_call_value(call, "strstr")?.into_pointer_value();
+        let is_null = builder.build_int_compare(IntPredicate::EQ, found, i8ptr.const_null(), "tail").map_err(builder_err)?;
+        builder.build_conditional_branch(is_null, tail, emit_part).map_err(builder_err)?;
+        builder.position_at_end(emit_part);
+        let found_int = builder.build_ptr_to_int(found, i64ty, "found_int").map_err(builder_err)?;
+        let start_int = builder.build_ptr_to_int(start, i64ty, "start_int").map_err(builder_err)?;
+        let part_len = builder.build_int_sub(found_int, start_int, "part_len").map_err(builder_err)?;
+        let over = builder.build_int_compare(IntPredicate::UGT, part_len, i64ty.const_int(124, false), "part_over").map_err(builder_err)?;
+        builder.build_conditional_branch(over, too_long, emit_part_ok).map_err(builder_err)?;
+        builder.position_at_end(emit_part_ok);
+        let slot = make_native_string(start, part_len, "part_slot")?;
+        let idx = builder.build_load(i64ty, idx_p, "idx").map_err(builder_err)?.into_int_value();
+        let off = builder.build_int_mul(idx, i64ty.const_int(8, false), "ptr_off").map_err(builder_err)?;
+        let dst = unsafe { builder.build_gep(i8ty, data, &[off], "dst") }.map_err(builder_err)?;
+        builder.build_store(dst, slot).map_err(builder_err)?;
+        let next = unsafe { builder.build_gep(i8ty, found, &[sep_len], "next") }.map_err(builder_err)?;
+        builder.build_store(start_p, next).map_err(builder_err)?;
+        let idx1 = builder.build_int_add(idx, i64ty.const_int(1, false), "idx1").map_err(builder_err)?;
+        builder.build_store(idx_p, idx1).map_err(builder_err)?;
+        builder.build_unconditional_branch(fill_loop).map_err(builder_err)?;
+
+        builder.position_at_end(tail);
+        let last = builder.build_load(i8ptr, start_p, "last").map_err(builder_err)?.into_pointer_value();
+        let last_len = str_len(last)?;
+        let tail_over = builder.build_int_compare(IntPredicate::UGT, last_len, i64ty.const_int(124, false), "tail_over").map_err(builder_err)?;
+        builder.build_conditional_branch(tail_over, too_long, tail_ok).map_err(builder_err)?;
+        builder.position_at_end(tail_ok);
+        let last_slot = make_native_string(last, last_len, "tail_slot")?;
+        let idx = builder.build_load(i64ty, idx_p, "idx").map_err(builder_err)?.into_int_value();
+        let off = builder.build_int_mul(idx, i64ty.const_int(8, false), "ptr_off").map_err(builder_err)?;
+        let dst = unsafe { builder.build_gep(i8ty, data, &[off], "dst") }.map_err(builder_err)?;
+        builder.build_store(dst, last_slot).map_err(builder_err)?;
+        let count32 = builder.build_int_truncate(count, i32ty, "count32").map_err(builder_err)?;
+        let desc = make_vec_desc(data, count32, "split_desc")?;
+        builder.build_return(Some(&desc)).map_err(builder_err)?;
+        builder.position_at_end(too_long);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Vec(Box::new(IrType::Str)), "str_split 单段超过 string 槽上限")?;
+        builder.position_at_end(fail_bb);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Vec(Box::new(IrType::Str)), "str_split 分隔符不能为空串")?;
     }
 
     Ok(())

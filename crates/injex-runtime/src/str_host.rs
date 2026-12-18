@@ -14,7 +14,14 @@ pub enum StrResult {
     I64(i64),
     F64(f64),
     U8(u8),
+    /// `str_bytes`：Vec<u8> 元素字节。
+    VecBytes(Vec<u8>),
+    /// `str_split`：Vec<string>，每个元素是一个独立 string 槽内容。
+    VecStrings(Vec<Vec<u8>>),
 }
+
+/// wasm string 槽内容容量（长度字段在偏移 124），与 codegen/runtime 共享。
+pub const STR_SLOT_CAPACITY: usize = 124;
 
 /// 从字节槽内容取 string 参数（这里已是 `&[u8]`，仅做类型边界检查占位）。
 fn bytes_arg<'a>(args: &'a [Vec<u8>], idx: usize, name: &str) -> Result<&'a [u8], String> {
@@ -88,6 +95,39 @@ pub fn call(
             };
             Ok(StrResult::I32(if pos == usize::MAX { -1 } else { pos as i32 }))
         }
+
+        "str_split" => {
+            let bytes = bytes_arg(sargs, 0, name)?;
+            let sep = bytes_arg(sargs, 1, name)?;
+            if sep.is_empty() {
+                return Err("str_split 分隔符不能为空串".to_owned());
+            }
+            let mut parts: Vec<Vec<u8>> = Vec::new();
+            let mut start = 0usize;
+            while start + sep.len() <= bytes.len() {
+                match bytes[start..].windows(sep.len()).position(|w| w == sep) {
+                    Some(rel) => {
+                        let at = start + rel;
+                        parts.push(bytes[start..at].to_vec());
+                        start = at + sep.len();
+                    }
+                    None => break,
+                }
+            }
+            parts.push(bytes[start..].to_vec());
+            for part in &parts {
+                if part.len() > STR_SLOT_CAPACITY {
+                    return Err(format!(
+                        "str_split 单段长度 {} 超过 string 槽上限 {}",
+                        part.len(),
+                        STR_SLOT_CAPACITY
+                    ));
+                }
+            }
+            Ok(StrResult::VecStrings(parts))
+        }
+
+        "str_bytes" => Ok(StrResult::VecBytes(bytes_arg(sargs, 0, name)?.to_vec())),
 
         "str_trim" => {
             let bytes = bytes_arg(sargs, 0, name)?;
@@ -176,6 +216,18 @@ pub fn call(
                 i += 1;
             }
             Ok(StrResult::Str(out))
+        }
+
+        "str_from_bytes" => {
+            let bytes = bytes_arg(sargs, 0, name)?;
+            if bytes.len() > STR_SLOT_CAPACITY {
+                return Err(format!(
+                    "str_from_bytes 长度 {} 超过 string 槽上限 {}",
+                    bytes.len(),
+                    STR_SLOT_CAPACITY
+                ));
+            }
+            Ok(StrResult::Str(bytes.to_vec()))
         }
 
         _ => Err(format!("未知的字符串内建 '{}'", name)),

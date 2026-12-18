@@ -61,6 +61,7 @@ const EXPECTED: &str = "5\n\
                         b\n\
                         2\n\
                         65 66\n\
+                        caught-empty-sep\n\
                         caught-oob\n\
                         done\n";
 
@@ -158,4 +159,50 @@ fn string_builtins_scalar_match_across_backends() {
     let interp = normalize(&interp);
     assert_eq!(normalize(&wasm), interp, "wasm 输出与解释器不一致");
     assert_eq!(normalize(&native), interp, "native 输出与解释器不一致");
+}
+
+#[test]
+fn string_builtins_vec_match_across_backends() {
+    let fixture = repo_root().join("tests").join("string_api.ix");
+    assert!(fixture.is_file(), "缺少夹具 {}", fixture.display());
+    let fixture = fixture.to_str().unwrap();
+
+    let interp = ok(
+        &run_cli(&["run", fixture]),
+        "解释器 run string_api.ix（含 Vec 返回）",
+    );
+    assert_eq!(normalize(&interp), EXPECTED, "解释器完整夹具输出错误");
+
+    let dir = std::env::temp_dir().join(format!("injex-string-vec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let pkg = dir.join("full.injx");
+    let build_pkg = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap()])
+        .output()
+        .expect("生成 wasm 包应成功");
+    ok(&build_pkg, "build -m pkg");
+    let wasm = ok(
+        &Command::new(runtime_bin())
+            .arg(&pkg)
+            .output()
+            .expect("injx 包应可运行"),
+        "wasm runtime（含 Vec 返回）",
+    );
+
+    let exe = dir.join(format!("full{}", std::env::consts::EXE_SUFFIX));
+    let build_native = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("生成 native 产物应成功");
+    ok(&build_native, "native build（含 Vec 返回）");
+    let native = ok(
+        &Command::new(&exe).output().expect("native 产物应可运行"),
+        "native（含 Vec 返回）",
+    );
+
+    let interp = normalize(&interp);
+    assert_eq!(normalize(&wasm), interp, "wasm Vec 返回输出与解释器不一致");
+    assert_eq!(normalize(&native), interp, "native Vec 返回输出与解释器不一致");
 }

@@ -14,6 +14,9 @@ use super::Value;
 use std::rc::Rc;
 use std::cell::RefCell;
 
+/// wasm/native string 槽的内容容量；Vec<string> 分段与 Vec<u8>→string 都按此上限校验。
+const STR_SLOT_CAPACITY: usize = 124;
+
 /// 提取 string 参数的字节序列。
 fn bytes_arg(v: Option<&Value>, name: &str) -> Result<Vec<u8>, String> {
     match v {
@@ -122,6 +125,17 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 }
             }
             parts.push(Value::Str(bytes_to_string(&bytes[start..])));
+            for part in &parts {
+                if let Value::Str(s) = part {
+                    if s.len() > STR_SLOT_CAPACITY {
+                        return Err(format!(
+                            "str_split 单段长度 {} 超过 string 槽上限 {}",
+                            s.len(),
+                            STR_SLOT_CAPACITY
+                        ));
+                    }
+                }
+            }
             Ok(Value::Vec(Rc::new(RefCell::new(parts))))
         }
 
@@ -297,6 +311,13 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 }
                 None => return Err("str_from_bytes 缺少参数".to_owned()),
             };
+            if bytes.len() > STR_SLOT_CAPACITY {
+                return Err(format!(
+                    "str_from_bytes 长度 {} 超过 string 槽上限 {}",
+                    bytes.len(),
+                    STR_SLOT_CAPACITY
+                ));
+            }
             Ok(Value::Str(bytes_to_string(&bytes)))
         }
 

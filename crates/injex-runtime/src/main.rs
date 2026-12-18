@@ -30,6 +30,12 @@ const WASM_NAME: &str = "code/main.wasm";
 const STR_LEN_OFFSET: i32 = 124;
 /// 字符串内建结果槽（codegen 的 STR_RESULT_SLOT），写 string 槽或标量字节。
 const STR_RESULT_SLOT: i32 = 49152;
+/// Vec 返回字符串内建的固定结果区（与 codegen 一致，见 docs/VEC_WASM_ABI_DESIGN.md）。
+const STR_VEC_RESULT_SLOT: i32 = 270000;
+const STR_VEC_DATA_BASE: i32 = 270016;
+const STR_VEC_DATA_END: i32 = 278000;
+const STR_VEC_STRING_BASE: i32 = 280000;
+const STR_VEC_STRING_END: i32 = 299000;
 
 struct HostState {
     wasi: WasiP1Ctx,
@@ -712,7 +718,20 @@ fn read_str_bytes(caller: &Caller<'_, HostState>, memory: &Memory, slot: i32) ->
     Ok(data[base..base + len].to_vec())
 }
 
-/// 把字符串内建结果写入结果槽：string 写内容+长度；标量写 4/8 字节。
+/// 写一个 wasm Vec 描述符 {data_ptr,len,cap} 到固定结果槽（方案 A）。
+fn write_vec_descriptor(
+    caller: &mut Caller<'_, HostState>,
+    memory: &Memory,
+    len: usize,
+) -> Result<(), wasmtime::Error> {
+    let mut bytes = Vec::with_capacity(12);
+    bytes.extend_from_slice(&(STR_VEC_DATA_BASE as u32).to_le_bytes());
+    bytes.extend_from_slice(&(len as u32).to_le_bytes());
+    bytes.extend_from_slice(&(len as u32).to_le_bytes());
+    write_bytes(caller, memory, STR_VEC_RESULT_SLOT as usize, &bytes)
+}
+
+/// 把字符串内建结果写入结果槽：string 写内容+长度；标量写 4/8 字节；Vec 写专用结果区。
 fn write_str_result(
     caller: &mut Caller<'_, HostState>,
     memory: &Memory,
@@ -734,6 +753,42 @@ fn write_str_result(
         }
         str_host::StrResult::U8(v) => {
             write_bytes(caller, memory, slot as usize, &(v as i32).to_le_bytes())?;
+        }
+        str_host::StrResult::VecBytes(bytes) => {
+            // wasm 的 Vec 元素统一占 4 字节槽（elem_size(U8)==4），U8 零扩展为 i32。
+            let cap = (STR_VEC_DATA_END - STR_VEC_DATA_BASE) as usize / 4;
+            if bytes.len() > cap {
+                return Err(host_err(format!(
+                    "str_bytes 结果 {} 字节超过 Vec 数据区上限 {} 个元素",
+                    bytes.len(),
+                    cap
+                )));
+            }
+            let mut slots = Vec::with_capacity(bytes.len() * 4);
+            for b in &bytes {
+                slots.extend_from_slice(&(*b as u32).to_le_bytes());
+            }
+            write_bytes(caller, memory, STR_VEC_DATA_BASE as usize, &slots)?;
+            write_vec_descriptor(caller, memory, bytes.len())?;
+        }
+        str_host::StrResult::VecStrings(parts) => {
+            let data_cap = (STR_VEC_DATA_END - STR_VEC_DATA_BASE) as usize;
+            let slot_count = (STR_VEC_STRING_END - STR_VEC_STRING_BASE) as usize / 128;
+            if parts.len() > slot_count || parts.len() * 4 > data_cap {
+                return Err(host_err(format!(
+                    "str_split 结果 {} 段超过结果区上限（最多 {} 段）",
+                    parts.len(),
+                    slot_count.min(data_cap / 4)
+                )));
+            }
+            let mut ptrs = Vec::with_capacity(parts.len() * 4);
+            for (i, part) in parts.iter().enumerate() {
+                let part_slot = STR_VEC_STRING_BASE + (i as i32) * 128;
+                write_string_slot(caller, memory, part_slot, STR_LEN_OFFSET, part)?;
+                ptrs.extend_from_slice(&(part_slot as u32).to_le_bytes());
+            }
+            write_bytes(caller, memory, STR_VEC_DATA_BASE as usize, &ptrs)?;
+            write_vec_descriptor(caller, memory, parts.len())?;
         }
     }
     Ok(())
@@ -761,14 +816,14 @@ fn run_str_builtin(
 }
 
 /// 注册字符串内建 import（injex_str 模块），与 wasm codegen 的 import 段一一对应。
-/// 本轮只注册 15 个标量返回 callee；Vec 返回待 ABI 拍板。
+/// 15 个标量 callee + 3 个 Vec 返回 callee（方案 A 固定结果区）。
 fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
     // str_simple (result, arg) -> i32。
     let simple = |name: &'static str| {
         move |mut caller: Caller<'_, HostState>, _result: i32, arg: i32| -> Result<i32, wasmtime::Error> {
             let computed = match name {
                 // string 输入的 callee：arg 是槽指针，需先读字节。
-                "strlen" | "str_trim" | "str_escape" | "str_unescape"
+                "strlen" | "str_trim" | "str_escape" | "str_unescape" | "str_bytes"
                 | "parse_i32" | "parse_i64" | "parse_f64" => {
                     let memory = get_memory(&mut caller)?;
                     let bytes = read_str_bytes(&caller, &memory, arg)?;
@@ -787,6 +842,7 @@ fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap("injex_str", "str_trim", simple("str_trim"))?;
     linker.func_wrap("injex_str", "str_escape", simple("str_escape"))?;
     linker.func_wrap("injex_str", "str_unescape", simple("str_unescape"))?;
+    linker.func_wrap("injex_str", "str_bytes", simple("str_bytes"))?;
     linker.func_wrap("injex_str", "parse_i32", simple("parse_i32"))?;
     linker.func_wrap("injex_str", "parse_i64", simple("parse_i64"))?;
     linker.func_wrap("injex_str", "parse_f64", simple("parse_f64"))?;
@@ -811,6 +867,16 @@ fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
             let s = read_str_bytes(&caller, &memory, a)?;
             let sub = read_str_bytes(&caller, &memory, b)?;
             let computed = str_host::call("str_find", &[s, sub], &[], &[], &[]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+    linker.func_wrap(
+        "injex_str", "str_split",
+        |mut caller: Caller<'_, HostState>, _result: i32, s: i32, sep: i32| -> Result<i32, wasmtime::Error> {
+            let memory = get_memory(&mut caller)?;
+            let bytes = read_str_bytes(&caller, &memory, s)?;
+            let sub = read_str_bytes(&caller, &memory, sep)?;
+            let computed = str_host::call("str_split", &[bytes, sub], &[], &[], &[]);
             run_str_builtin(&mut caller, computed)
         },
     )?;
@@ -840,6 +906,35 @@ fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
         "injex_str", "to_string_f64",
         |mut caller: Caller<'_, HostState>, _result: i32, v: f64| -> Result<i32, wasmtime::Error> {
             let computed = str_host::call("to_string_f64", &[], &[], &[], &[v]);
+            run_str_builtin(&mut caller, computed)
+        },
+    )?;
+
+    // str_from_bytes(result, vec_desc:i32) -> i32；结果写 STR_RESULT_SLOT。
+    linker.func_wrap(
+        "injex_str", "str_from_bytes",
+        |mut caller: Caller<'_, HostState>, _result: i32, desc: i32| -> Result<i32, wasmtime::Error> {
+            let bytes = {
+                let memory = get_memory(&mut caller)?;
+                let data = memory.data(&caller);
+                let base = desc as usize;
+                if base.checked_add(8).is_none_or(|end| end > data.len()) {
+                    return Err(host_err("Vec 描述符越界"));
+                }
+                let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+                // wasm Vec<U8> 每元素 4 字节槽，取低 8 位还原字节。
+                if ptr.checked_add(len * 4).is_none_or(|end| end > data.len()) {
+                    return Err(host_err("Vec 数据区越界"));
+                }
+                (0..len)
+                    .map(|i| {
+                        let at = ptr + i * 4;
+                        u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as u8
+                    })
+                    .collect::<Vec<u8>>()
+            };
+            let computed = str_host::call("str_from_bytes", &[bytes], &[], &[], &[]);
             run_str_builtin(&mut caller, computed)
         },
     )?;
