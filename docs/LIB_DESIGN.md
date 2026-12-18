@@ -522,7 +522,7 @@ runtime 语义。
 - `stream` 当前没有函数值/闭包可用，故采用固定模板宏：调用方先声明输出 Vec/累加器，
   `$x` 用 `ident` 绑定元素，`$body`/`$cond` 用 `expr` 原样嵌入，不引入高阶函数语义。
 
-### 15.2 filetypes（字符串 API 阻塞已解除，待排期）
+### 15.2 filetypes（字符串 API 阻塞已解除，csv 阶段已落地）
 
 - 完整语义定义为：对 **json / yaml / csv / html / properties / ini** 六类格式提供
   **读取、解析、写入**能力；解析器计划由 `.ix` 源码库承载（函数体分发的正式形态）。
@@ -532,7 +532,15 @@ runtime 语义。
   并通过逐字节对拍**（`crates/injex-cli/tests/string_api_smoke.rs`，夹具
   `tests/string_api_scalar.ix` 与 `tests/string_api.ix`）。
 - Vec 返回 ABI 按 `docs/VEC_WASM_ABI_DESIGN.md` 拍板的**方案 A**（固定结果区 + 描述符指针）
-  实现；`filetypes` 的语言层阻塞已解除，本库仍待单独排期（任务 #165），未实现、未发布。
+  实现；`filetypes` 的语言层阻塞已解除。按 csv → ini/properties → json → yaml/html 的
+  顺序分阶段落地，每阶段独立提交并三端验收（任务 #165）。
+- **阶段 1 csv 已落地**：`tests/libsrc/csv.ix` 以递归下降实现 `parse/nrows/field_at/write`，
+  公开 API 采用扁平行主序 `Vec<string>`（规避当前类型系统对 `Vec<Vec<T>>` 方法调用
+  的推断缺口），`write(fields, cols)` 按列数还原。`json/yaml/html/properties/ini` 仍待排期。
+- 验收口径：`crates/injex-cli/tests/csv_source_lib_smoke.rs` 中，CSV 读写回环三端逐字节
+  对拍；124/125 字节与 148/149 段边界在解释器/native 对拍并断言超限抛
+  `InvalidArgument`。wasm 编译期会把超长字符串字面量截断到 124 字节（已登记的已知
+  限制，待堆分配 string 轮解除），故 wasm 不参与超长字面量边界对拍。
 
 #### 15.2.1 字符串 API 需求清单（已拍板，全部实施）
 

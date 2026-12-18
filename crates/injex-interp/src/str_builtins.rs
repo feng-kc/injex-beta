@@ -16,6 +16,8 @@ use std::cell::RefCell;
 
 /// wasm/native string 槽的内容容量；Vec<string> 分段与 Vec<u8>→string 都按此上限校验。
 const STR_SLOT_CAPACITY: usize = 124;
+/// wasm 方案 A 固定结果区的 Vec<string> 段数上限（与 runtime 的 slot_count 对齐）。
+const STR_VEC_MAX_SEGMENTS: usize = 148;
 
 /// 提取 string 参数的字节序列。
 fn bytes_arg(v: Option<&Value>, name: &str) -> Result<Vec<u8>, String> {
@@ -125,6 +127,13 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 }
             }
             parts.push(Value::Str(bytes_to_string(&bytes[start..])));
+            if parts.len() > STR_VEC_MAX_SEGMENTS {
+                return Err(format!(
+                    "str_split 结果 {} 段超过固定结果区上限 {}",
+                    parts.len(),
+                    STR_VEC_MAX_SEGMENTS
+                ));
+            }
             for part in &parts {
                 if let Value::Str(s) = part {
                     if s.len() > STR_SLOT_CAPACITY {

@@ -2324,6 +2324,7 @@ fn define_str_builtins<'ctx>(
         let count_loop = ctx.append_basic_block(f, "count_loop");
         let count_body = ctx.append_basic_block(f, "count_body");
         let fill_start = ctx.append_basic_block(f, "fill_start");
+        let fill_ok = ctx.append_basic_block(f, "fill_ok");
         builder.build_unconditional_branch(count_loop).map_err(builder_err)?;
         builder.position_at_end(count_loop);
         let cur = builder.build_load(i8ptr, cur_p, "cur").map_err(builder_err)?.into_pointer_value();
@@ -2341,6 +2342,15 @@ fn define_str_builtins<'ctx>(
 
         builder.position_at_end(fill_start);
         let count = builder.build_load(i64ty, count_p, "count").map_err(builder_err)?.into_int_value();
+        let too_many = ctx.append_basic_block(f, "split_too_many");
+        let count_over = builder.build_int_compare(
+            IntPredicate::UGT,
+            count,
+            i64ty.const_int(148, false),
+            "count_over",
+        ).map_err(builder_err)?;
+        builder.build_conditional_branch(count_over, too_many, fill_ok).map_err(builder_err)?;
+        builder.position_at_end(fill_ok);
         let data_bytes = builder.build_int_mul(count, i64ty.const_int(8, false), "ptr_bytes").map_err(builder_err)?;
         let data = call_malloc(ctx, builder, module, data_bytes, "split_data")?;
         let start_p = builder.build_alloca(i8ptr, "split_start").map_err(builder_err)?;
@@ -2394,6 +2404,8 @@ fn define_str_builtins<'ctx>(
         builder.build_return(Some(&desc)).map_err(builder_err)?;
         builder.position_at_end(too_long);
         build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Vec(Box::new(IrType::Str)), "str_split 单段超过 string 槽上限")?;
+        builder.position_at_end(too_many);
+        build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Vec(Box::new(IrType::Str)), "str_split 结果超过固定结果区上限")?;
         builder.position_at_end(fail_bb);
         build_str_builtin_fail(ctx, builder, module, error_slots, invalid_id, name_ptr, &IrType::Vec(Box::new(IrType::Str)), "str_split 分隔符不能为空串")?;
     }

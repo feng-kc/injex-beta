@@ -105,6 +105,13 @@ const HOST_STR_SLOT: i32 = 40960;
 /// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
 /// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
 const STR_RESULT_SLOT: i32 = 49152;
+/// 字符串值堆：Vec<string>.push 时把临时结果槽的内容复制到独立槽，
+/// 避免多个元素共享 STR_RESULT_SLOT / CONCAT 轮转槽导致串扰。
+/// bump 指针落在与 struct 区之间的空闲带，初值见 data section。
+const STR_HEAP_SP_ADDR: i32 = 41088;
+const STR_HEAP_BASE: i32 = 41092;
+#[allow(dead_code)] // 边界说明：堆不得越过 struct 区起点 65536。
+const STR_HEAP_END: i32 = 65536;
 /// Vec 返回的字符串内建结果区（方案 A，见 docs/VEC_WASM_ABI_DESIGN.md）：
 /// descriptor {data_ptr,len,cap} 固定槽 + 元素数据区 + Vec<string> 的 128 字节槽区。
 /// 放在 Vec 堆尾(262144) 与错误槽(300000) 之间，不与既有区重叠。
@@ -361,6 +368,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     data.active(0, &ConstExpr::i32_const(VEC_SP_ADDR), VEC_BASE.to_le_bytes());
     // 字符串拼接槽轮转计数器初值。
     data.active(0, &ConstExpr::i32_const(CONCAT_SP_ADDR), 0i32.to_le_bytes());
+    // 字符串值堆 bump 指针初值。
+    data.active(0, &ConstExpr::i32_const(STR_HEAP_SP_ADDR), STR_HEAP_BASE.to_le_bytes());
     // 异常匹配位图表：每个 struct 槽 8 字节（u64 小端）。异常类预计算自身+
     // 祖先的 bit；非异常类为 0。SetError/ErrorMatches 按 struct id 查表。
     for (idx, bits) in ix.exception_match_bits.iter().enumerate() {
@@ -1126,7 +1135,7 @@ fn encode_instr(
             }
             sink.local_set(locals.get(*id)?);
         }
-        Instr::Call { id, callee, args, .. } => {
+        Instr::Call { id, callee, args, ty, .. } => {
             // math_* 内建优先于用户同名函数：直接调用 injex_math import。
             if let Some(idx) = math_import_index(callee) {
                 for a in args {
@@ -1159,7 +1168,27 @@ fn encode_instr(
                 .ok_or_else(|| err(format!("未定义的 wasm 函数 {}", callee)))?;
             sink.call(idx);
             if let Some(id) = id {
-                sink.local_set(locals.get(*id)?);
+                if matches!(ty, IrType::Str) {
+                    // 用户函数/库函数返回的 string 是共享槽地址；复制到独立堆槽，
+                    // 避免调用方后续表达式覆盖来源槽后读到空串或错误内容。
+                    sink.local_set(locals.tmp_vec);
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.i32_load(memarg(2, 0));
+                    sink.local_set(locals.tmp_newptr);
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.i32_const(STR_SLOT);
+                    sink.i32_add();
+                    sink.i32_store(memarg(2, 0));
+                    sink.local_get(locals.tmp_newptr);
+                    sink.local_get(locals.tmp_vec);
+                    sink.i32_const(STR_SLOT);
+                    sink.memory_copy(0, 0);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.local_set(locals.get(*id)?);
+                } else {
+                    sink.local_set(locals.get(*id)?);
+                }
             }
         }
         Instr::StructNew {
@@ -1354,14 +1383,44 @@ fn encode_instr(
                 sink.i64_store(memarg(3, 0));
             } else {
                 sink.local_set(locals.tmp_vec);
-                sink.local_get(locals.tmp_struct);
-                sink.i32_load(memarg(2, 0));
-                sink.local_get(locals.tmp_len);
-                sink.i32_const(esz);
-                sink.i32_mul();
-                sink.i32_add();
-                sink.local_get(locals.tmp_vec);
-                sink.i32_store(memarg(2, 0));
+                if matches!(elem_ty, IrType::Str) {
+                    // string 按槽地址传递，临时结果槽会被后续表达式复用；
+                    // 复制到字符串值堆的独立槽，保证每个 Vec 元素内容独立。
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.i32_load(memarg(2, 0));
+                    sink.local_set(locals.tmp_newptr); // new_slot
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.i32_const(STR_SLOT);
+                    sink.i32_add();
+                    sink.i32_store(memarg(2, 0));
+                    // 目标地址 = desc.ptr + len * esz
+                    sink.local_get(locals.tmp_struct);
+                    sink.i32_load(memarg(2, 0));
+                    sink.local_get(locals.tmp_len);
+                    sink.i32_const(esz);
+                    sink.i32_mul();
+                    sink.i32_add();
+                    sink.local_set(locals.tmp_oldptr); // addr（4 字节元素槽）
+                    // 内容复制到独立 128 字节堆槽。
+                    sink.local_get(locals.tmp_newptr);
+                    sink.local_get(locals.tmp_vec);
+                    sink.i32_const(STR_SLOT);
+                    sink.memory_copy(0, 0);
+                    // 元素槽存堆槽指针。
+                    sink.local_get(locals.tmp_oldptr);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.i32_store(memarg(2, 0));
+                } else {
+                    sink.local_get(locals.tmp_struct);
+                    sink.i32_load(memarg(2, 0));
+                    sink.local_get(locals.tmp_len);
+                    sink.i32_const(esz);
+                    sink.i32_mul();
+                    sink.i32_add();
+                    sink.local_get(locals.tmp_vec);
+                    sink.i32_store(memarg(2, 0));
+                }
             }
             // desc.len = len + 1
             sink.local_get(locals.tmp_struct);
