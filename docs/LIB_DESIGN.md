@@ -535,12 +535,15 @@ runtime 语义。
   实现；`filetypes` 的语言层阻塞已解除。按 csv → ini/properties → json → yaml/html 的
   顺序分阶段落地，每阶段独立提交并三端验收（任务 #165）。
 - **阶段 1 csv 已落地**：`tests/libsrc/csv.ix` 以递归下降实现 `parse/nrows/field_at/write`，
-  公开 API 采用扁平行主序 `Vec<string>`（规避当前类型系统对 `Vec<Vec<T>>` 方法调用
-  的推断缺口），`write(fields, cols)` 按列数还原。`json/yaml/html/properties/ini` 仍待排期。
+  公开 API 采用扁平行主序 `Vec<string>`，`write(fields, cols)` 按列数还原。
+  `json/yaml/html/properties/ini` 按排期推进中。
+- **csv 已知形态限制（已登记）**：扁平行主序 `Vec<string>` 是为规避当前类型系统对
+  `Vec<Vec<T>>` 方法调用的推断缺口（见 §15.2.4）而采用的权宜形态，非最终 API。
+  待该缺口拍板并修复后，csv 可考虑改回二维 `Vec<Vec<string>>` 形态；在此之前不改动
+  已发布签名，避免破坏消费者。
 - 验收口径：`crates/injex-cli/tests/csv_source_lib_smoke.rs` 中，CSV 读写回环三端逐字节
   对拍；124/125 字节与 148/149 段边界在解释器/native 对拍并断言超限抛
-  `InvalidArgument`。wasm 编译期会把超长字符串字面量截断到 124 字节（已登记的已知
-  限制，待堆分配 string 轮解除），故 wasm 不参与超长字面量边界对拍。
+  `InvalidArgument`；wasm 因下述编译期截断语义限制不参与超长字面量边界对拍。
 
 #### 15.2.1 字符串 API 需求清单（已拍板，全部实施）
 
@@ -603,6 +606,33 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 - 采用递归下降，依赖 `str_split` / `str_find` / `str_slice` / `parse_*`；
 - 保持完整语义，不降级为 MIME 查表式缩水版；
 - 测试覆盖恰好压线的 124/125 字节分段与固定结果区容量边界，超限走抛错而非绕过。
+
+##### 已知语义挂账：wasm 超长字符串字面量编译期截断
+
+这是与“124 字节 string 槽上限”并列的**语义分叉限制**，已在用户拍板中从“测试覆盖缺口”
+升格为正式挂账（挂账名：**wasm 超长字符串字面量编译期截断**）：
+
+- **现象**：同一个程序，若 `string` 字面量超过 124 字节，解释器与 native 后端在运行时
+  抛可 catch 的 `InvalidArgument`；wasm 后端在**编译期**把该字面量静默截断到 124 字节，
+  既不抛错也不告警。于是同一源码在三后端产生不同行为——这是语义分叉，不是单纯的测试缺口。
+- **根因**：`crates/injex-codegen/src/wasm.rs` 写静态字符串槽时用 `vec![0u8; 128]` 定长缓冲，
+  超长内容被截断；host 侧 `str_host` 的越界校验只覆盖运行时构造的 string（如 `str_split`
+  单段、`str_from_bytes` 输入），覆盖不到编译期已截断的字面量。
+- **影响**：`filetypes` 各阶段无法用 `.ix` 字面量在 wasm 上触发“超长抛错”路径，只能把
+  124/125 与 148/149 边界对拍限定在解释器/native；wasm 侧按截断后的值继续运行。
+- **解除条件**：与 124 字节槽限制一并，在“堆分配 string 轮”把 string 改为可增长堆对象后
+  统一解除；解除前所有 filetypes 解析器必须把该差异写入各自验收口径，不得静默择一。
+
+#### 15.2.4 Vec\<Vec\<T\>\> 方法推断缺口（json 开工前置拍板）
+
+csv 阶段的扁平行主序是为规避本缺口采用的权宜形态。json 阶段开工前需先拍板本缺口的
+修复方案，设计方案见 `docs/NESTED_VEC_DISPATCH_DESIGN.md`。要点：
+
+- **根因**：`crates/injex-parser/src/lib.rs` 的 `infer_type` 不推断 Vec 内置方法返回值；
+  `rows.get(0).len()` 归一化到外层 `.len()` 时，接收者 `Call("__vec_get")` 无法取得类型。
+- **后端已就绪**：IR 的 `lower_vec_call` 已从 `Vec<Vec<Str>>` 正确算出 `elem_ty=Vec<Str>`，
+  wasm/native/解释器均已支持嵌套 Vec，缺口可收敛到 parser 单 crate。
+- **状态**：设计方案待用户拍板；拍板前 json 阶段不开工，filetypes 保持 csv 形态不动。
 
 ### 15.3 protocol 分阶段
 
