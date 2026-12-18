@@ -1,12 +1,12 @@
-# Injex 字符串 API 设计文档（待逐项拍板 · 仅出文档不实施）
+# Injex 字符串 API 设计文档（已拍板 · 独立语言特性轮实施中）
 
-> 状态：**设计文档，不动代码**。本文为 `docs/LIB_DESIGN.md` §15.2.1 列出的 10 类字符串 API
-> 给出逐项方案与推荐。用户逐项拍板后，作为**独立语言特性轮**实施（扩 lexer / parser /
-> IR / 解释器 / native / wasm / runtime），实施完成回来再排期 `filetypes` 与文本级 protocol
-> （`LIB_DESIGN.md` §15.2 / §15.3）。拍板前不改任何编译器 / 后端 / runtime 代码。
+> 状态：六项语义已拍板，作为**独立语言特性轮**实施。标量 15 个 callee 已在解释器 /
+> native / wasm+runtime 三端落地并通过逐字节对拍；`str_split` / `str_bytes` /
+> `str_from_bytes` 三个 Vec 返回 API 暂停，待“Vec 在 wasm ABI 的返回布局”拍板后实施。
+> 完成后再排期 `filetypes` 与文本级 protocol（`LIB_DESIGN.md` §15.2 / §15.3）。
 >
-> 关联：`LIB_DESIGN.md` §15.2.1（需求清单）、§14（`.ix` 源码库）、`LANGUAGE.md`（现有字符串语义）、
-> `FILE_INPUT_DESIGN.md`（同批挂账的宿主 I/O 语义）。
+> 关联：`LIB_DESIGN.md` §15.2.1/§15.2.2（需求清单与最终命名表）、§14（`.ix` 源码库）、
+> `LANGUAGE.md`（现有字符串语义）、`FILE_INPUT_DESIGN.md`（同批挂账的宿主 I/O 语义）。
 
 ## 0. 基线事实（只读核对，逐条带证据）
 
@@ -143,8 +143,8 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
 | `injex-lexer` / `parser` | 若选方法调用形态，加 `.len()` 等 sugar；自由函数形态则无需改语法 |
 | `injex-interp` | 用 Rust `String`/`Vec<u8>` 实现，按字节切片（A 方案） |
 | `injex-codegen/wasm.rs` | 线性内存字节操作；`find`/`split` 等手写字节码 |
-| `injex-codegen/lib.rs` (native) | `i8*` 上按字节实现，补 `ix_str_*` C helper |
-| `injex-runtime` | 若新增 helper，随包链接 |
+| `injex-codegen/lib.rs` (native) | `i8*` 上按字节实现；**拍板：纯 LLVM IR 内联 helper，不编译 C 源文件**，仅调用 libc 的 `strlen` / `memcpy` / `strstr` / `strtoll` / `strtod` / `snprintf` 原语 |
+| `injex-runtime` | wasm 侧用 Rust 宿主循环实现（`str_host.rs`），不编译 C helper |
 | 测试 / 文档 | 三后端逐字节一致 smoke；`LANGUAGE.md` / `LIB_DESIGN.md` 同步；CI 夹具 |
 
 额外硬约束：新增 API 的返回类型含 `Vec<string>`（`str_split`），需确认 native `Vec<Str>`
@@ -154,12 +154,14 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
 
 ## 4. 拍板清单（请逐项勾选 / 修改）
 
-1. **§1.a 字符集语义（总开关）**：[ ] A 纯字节（推荐） [ ] B 纯码点 [ ] C UTF-8 字节+码点校验
-2. **§1.b 越界行为**：[ ] B1 抛异常 + find 用 `-1`（推荐） [ ] B2 静默返回空串/默认值
-3. **§1.c 非法 UTF-8**：[ ] 字节即有效、不校验（推荐，随 A） [ ] 增加严格模式函数 [ ] 选 B/C 则校验抛异常
-4. **§1.d 数值**：f64 `to_string` [ ] 固定 6 位对齐 print（推荐） [ ] 另给精确版；`parse_*` [ ] 不接受首尾空白（推荐） [ ] 接受
-5. **§2 API 形态**：[ ] 内建自由函数（`strlen(s)`，推荐，仿 math_*） [ ] string 方法（`s.len()`）
-6. **§2 命名**：[ ] 用本文提案名 [ ] 用户另给命名表
+1. **§1.a 字符集语义（总开关）**：[x] A 纯字节（切片可能落在半个字中间，明确接受） [ ] B 纯码点 [ ] C UTF-8 字节+码点校验
+2. **§1.b 越界行为**：[x] B1 抛可 catch 异常 + find 未命中 `-1` [ ] B2 静默返回空串/默认值
+3. **§1.c 非法 UTF-8**：[x] 字节即有效、不校验；严格校验将来做库函数 `is_valid_utf8()` [ ] 语言层校验
+4. **§1.d 数值**：f64 `to_string` [x] 固定 6 位与 `print` 逐字节对齐；`parse_*` [x] 拒绝首尾空白，失败抛可 catch 异常
+5. **§2 API 形态**：[x] 内建自由函数（`strlen(s)`，仿 math_*）；`.len()` 等 sugar 仅将来考虑
+6. **§2 命名**：[x] 用本文提案名；最终 10 类名称表落在 `LIB_DESIGN.md` §15.2.2
+7. **native 实现路径**：[x] 纯 LLVM IR 内联 helper，不引入 C 源文件编译链
+8. **Vec 返回 API**：[ ] 待拍板 wasm ABI 返回布局（`str_split` / `str_bytes` / `str_from_bytes` 本轮暂停）
 
-> 全部拍板后：另起“字符串 API 语言特性轮”实施并三后端验证；完成后回来排期 `filetypes`
-> 与文本级 protocol。本轮不写代码。
+> 标量部分已实施并三后端对拍通过；Vec 返回三项待 wasm ABI 拍板后解锁。全部完成后回来
+> 排期 `filetypes` 与文本级 protocol。

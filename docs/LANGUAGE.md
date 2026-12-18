@@ -110,6 +110,18 @@ use symbiosis;
 | `math_sin(x)` | `(f64) -> f64`，正弦（弧度） |
 | `math_cos(x)` | `(f64) -> f64`，余弦（弧度） |
 | `math_tan(x)` | `(f64) -> f64`，正切（弧度） |
+| `strlen(s)` | `(string) -> i32`，按**字节**返回长度 |
+| `str_at(s, i)` | `(string, i32) -> u8`，按字节下标取值；越界抛 `InvalidArgument` |
+| `str_slice(s, a, b)` | `(string, i32, i32) -> string`，按字节返回 `[a,b)`；越界抛 `InvalidArgument` |
+| `str_find(s, sub)` | `(string, string) -> i32`，首次出现的字节下标；未命中 `-1` |
+| `str_trim(s)` | `(string) -> string`，去首尾 ASCII 空白 |
+| `parse_i32(s)` / `parse_i64(s)` / `parse_f64(s)` | `(string) -> i32` / `i64` / `f64`；拒首尾空白，失败抛 `InvalidArgument` |
+| `to_string(x)` | `(i32 / i64 / u8 / f64 / bool) -> string`；f64 固定 6 位 |
+| `str_escape(s)` / `str_unescape(s)` | `(string) -> string`；仅 `\n` `\t` `\r` `\"` `\\` 五种转义，非法转义抛 `InvalidArgument` |
+
+字符串一律按 **UTF-8 字节序列**处理：索引/切片单位为字节，非法 UTF-8 不校验；
+`str_split` / `str_bytes` / `str_from_bytes` 三个返回 `Vec` 的 API 待 wasm ABI 拍板，
+当前不可用。详见 `docs/STRING_API_DESIGN.md` 与 `LIB_DESIGN.md` §15.2.2。
 
 8 个 `math_*` 内建的参数与返回值一律 `f64`，与整数**不做隐式转换**（传 `i32` 报错）；
 调用按普通函数语法书写，纯计算、不抛异常。三后端语义一致：解释器用 Rust `f64` 方法，
