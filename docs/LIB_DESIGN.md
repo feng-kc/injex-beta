@@ -576,6 +576,26 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 拍板口径下三端一致；标量夹具 `tests/string_api_scalar.ix` 与完整夹具 `tests/string_api.ix`
 均纳入 `string_api_smoke.rs` 三后端对拍。
 
+#### 15.2.3 Vec 返回 ABI 拍板记录与 filetypes 约束
+
+4d4f914 的 `docs/VEC_WASM_ABI_DESIGN.md` 原标“待拍板”，现已全部拍板：
+
+| # | 决策项 | 最终结论 |
+| --- | --- | --- |
+| 1 | wasm Vec 返回 ABI | **方案 A：固定结果区 + 返回描述符指针**；宿主写 `{data_ptr,len,cap}`，import 只返回 `i32` 错误标志。 |
+| 2 | 结果区超限 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
+| 3 | `str_split` 单段超过 124 字节 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
+| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>124 字节）抛 `InvalidArgument`。 |
+| 5 | `Vec<u8>` 元素布局 | wasm/native 均按 4 字节槽承载 `u8`，低 8 位为字节值，不是 1 字节紧凑数组。 |
+
+**已知限制**：当前 string 槽内容上限为 124 字节，`str_split` 段数上限为 148 段
+（数据区 1996 个指针槽与字符串槽区 148 个槽取小者）。这是已知限制而非最终语义；
+将来“堆分配 string 轮”会解除这两项上限。`filetypes` 的 `.ix` 源码库解析器必须：
+
+- 采用递归下降，依赖 `str_split` / `str_find` / `str_slice` / `parse_*`；
+- 保持完整语义，不降级为 MIME 查表式缩水版；
+- 测试覆盖恰好压线的 124/125 字节分段与固定结果区容量边界，超限走抛错而非绕过。
+
 ### 15.3 protocol 分阶段
 
 - 第一阶段（本批）：纯数值序列化。`pack_i32!` / `pack_pair_i32!` 产出带 tag/length 头的

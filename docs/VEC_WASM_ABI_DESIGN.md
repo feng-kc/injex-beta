@@ -9,12 +9,13 @@
 ## 1. 背景与事实
 
 字符串 API 的 15 个标量 callee 已在解释器 / native / wasm+runtime 三端落地并对拍通过
-（`crates/injex-cli/tests/string_api_smoke.rs`）。剩余三个 API 因返回 `Vec` 而暂停：
+（`crates/injex-cli/tests/string_api_smoke.rs`）。下列三个 API 曾因返回 `Vec` 而暂停，
+现已按本文件拍板方案实现并对拍通过：
 
 | API | 签名 | 元素 |
 | --- | --- | --- |
 | `str_split(s, sep)` | `(string, string) -> Vec<string>` | 每个元素是独立 string 槽指针 |
-| `str_bytes(s)` | `(string) -> Vec<u8>` | 每元素 1 字节，恒等复制 |
+| `str_bytes(s)` | `(string) -> Vec<u8>` | wasm/native 均按 4 字节槽承载 `u8`，低 8 位为字节值 |
 | `str_from_bytes(b)` | `(Vec<u8>) -> string` | 入参是 Vec 描述符，不校验 UTF-8 |
 
 已核对的现状证据：
@@ -120,6 +121,11 @@ wasm 侧收到三元组后再 bump 分配 12 字节描述符存下来，得到�
 2. 超限抛 `InvalidArgument`，不静默截断。
 3. `str_split` 单段超过 124 字节抛 `InvalidArgument`。
 4. `str_from_bytes` 空 Vec 返回空串，超长走容量错误。
+5. `Vec<u8>` 元素按 **4 字节槽**承载（低 8 位为字节值），与 wasm 既有 `elem_size` 约定一致。
 
-> 实现顺序：先写 Vec 返回三端夹具，再改 import 与 host，最后补三端对拍；
-> 三端未全绿前 `tests/string_api.ix` 只作为解释器夹具，不得声称 wasm 已覆盖。
+**已知限制**：124 字节 string 槽上限与固定结果区段数上限（当前 148 段）是已知限制，
+不是最终语义；将来“堆分配 string 轮”会解除这两项上限。`filetypes` 解析器测试必须覆盖
+124/125 字节压线用例与容量边界，超限走抛错而非绕过。
+
+> 实现已完成：`tests/string_api.ix` 已作为解释器 / native / wasm 三端夹具纳入
+> `string_api_smoke.rs`，不再是“仅解释器夹具”。

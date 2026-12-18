@@ -165,3 +165,26 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
    `str_from_bytes` 已三端对拍，方案对比见 `docs/VEC_WASM_ABI_DESIGN.md`
 
 > 18 个 callee 已全部实施并三后端对拍通过。回来排期 `filetypes` 与文本级 protocol。
+
+## 5. 拍板记录：Vec 返回 ABI 与已知限制
+
+> 对应 4d4f914 的 `docs/VEC_WASM_ABI_DESIGN.md`。该文档原标“待拍板”，现全部拍板；
+> 本节是 `STRING_API_DESIGN.md` 侧的最终决策记录。
+
+| # | 决策项 | 最终结论 |
+| --- | --- | --- |
+| 1 | wasm Vec 返回 ABI | **方案 A：固定结果区 + 返回描述符指针**。宿主把 `{data_ptr, len, cap}` 写入固定结果槽，import 仍只返回 `i32` 错误标志；codegen 读该槽得到 Vec 值。 |
+| 2 | 结果区超限 | 抛可 catch 的 `InvalidArgument`，**不静默截断**。 |
+| 3 | `str_split` 单段超过 124 字节 | 抛可 catch 的 `InvalidArgument`，**不静默截断**。 |
+| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>124 字节）同样抛 `InvalidArgument`。 |
+| 5 | `Vec<u8>` 元素布局 | wasm 沿用既有 `elem_size` 约定：每元素占 **4 字节槽**，`u8` 零扩展为 `i32`，不是 1 字节紧凑数组；native 侧也是 4 字节槽。 |
+
+**已知限制（非最终形态）**：
+
+- 124 字节是 string 槽的当前内容上限；`str_split` 单段与 `str_from_bytes` 输入都按此上限
+  校验，超限一律抛错。三端均不提供静默截断路径。
+- `str_split` 的段数受固定结果区容量约束：数据区可容纳 1996 个 4 字节元素指针，
+  字符串槽区可容纳 148 个 128 字节槽，实际段数上限取二者较小值 **148 段**。
+- 这是**已知限制**，不是语言最终语义。将来“堆分配 string 轮”会把 string 改为可增长
+  堆对象，解除 124 字节分段上限与固定结果区段数上限；在此之前 `filetypes` 解析器
+  必须覆盖恰好压线的 124/125 字节用例与容量边界用例，超限路径走抛错，不得绕过。
