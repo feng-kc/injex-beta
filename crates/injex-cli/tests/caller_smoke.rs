@@ -145,6 +145,22 @@ fn caller_direct_chain_recursion_and_string_api_match_three_backends() {
     assert_three("direct", DIRECT_FIXTURE, DIRECT_EXPECTED);
 }
 
+const DIRECT_COMPARE_FIXTURE: &str = r#"fn A() {
+    if caller() == "main" { print("direct-eq"); }
+    if caller() != "B" { print("direct-ne"); }
+}
+fn main() {
+    A();
+}
+"#;
+
+const DIRECT_COMPARE_EXPECTED: &str = "direct-eq\ndirect-ne\n";
+
+#[test]
+fn caller_direct_comparison_syntax_matches_three_backends() {
+    assert_three("direct-cmp", DIRECT_COMPARE_FIXTURE, DIRECT_COMPARE_EXPECTED);
+}
+
 const LIB_FIXTURE: &str = r#"import "calllib";
 fn user() {
     calllib::probe();

@@ -1393,9 +1393,8 @@ fn lower_bin<'ctx>(
         let result = if op == BinOp::Eq {
             eq
         } else {
-            builder
-                .build_int_compare(IntPredicate::EQ, eq, zero, "str_ne")
-                .map_err(builder_err)?
+            // eq 是 i1，直接取反；不能再与 i32 零比较。
+            builder.build_not(eq, "str_ne").map_err(builder_err)?
         };
         return Ok(result.into());
     }
