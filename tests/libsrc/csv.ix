@@ -1,6 +1,6 @@
 // filetypes 阶段 1：csv .ix 源码库（递归下降，纯字符串 API）。
 //
-// 公开函数（扁平行主序，规避当前类型系统对 Vec<Vec<T>> 方法推断的缺口）：
+// 公开函数（扁平行主序为历史权宜形态；按拍板保持已发布签名。parser 缺口已修复，json 可用二维形态）：
 //   parse(s: string) -> Vec<string>               所有字段按行主序展开
 //   nrows(s: string) -> i32                       记录数
 //   field_at(s: string, row: i32, col: i32) -> string 按行列取字段

@@ -1,0 +1,8 @@
+// Vec<Vec<T>> 链式方法推断修复验收：rows.get(0).len() 与 rows.get(0).get(1)。
+// 三端输出必须逐字节一致。
+fn main() {
+    let rows: Vec<Vec<string> > = [["a", "bb"], ["ccc", "d"]];
+    print(rows.get(0).len());
+    print(rows.get(0).get(1));
+    print(rows.get(1).get(0));
+}

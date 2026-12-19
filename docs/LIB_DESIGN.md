@@ -537,10 +537,9 @@ runtime 语义。
 - **阶段 1 csv 已落地**：`tests/libsrc/csv.ix` 以递归下降实现 `parse/nrows/field_at/write`，
   公开 API 采用扁平行主序 `Vec<string>`，`write(fields, cols)` 按列数还原。
   `json/yaml/html/properties/ini` 按排期推进中。
-- **csv 已知形态限制（已登记）**：扁平行主序 `Vec<string>` 是为规避当前类型系统对
-  `Vec<Vec<T>>` 方法调用的推断缺口（见 §15.2.4）而采用的权宜形态，非最终 API。
-  待该缺口拍板并修复后，csv 可考虑改回二维 `Vec<Vec<string>>` 形态；在此之前不改动
-  已发布签名，避免破坏消费者。
+- **csv 已知形态限制（保留）**：扁平行主序 `Vec<string>` 最初用于规避 `Vec<Vec<T>>`
+  方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
+  保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。
 - 验收口径：`crates/injex-cli/tests/csv_source_lib_smoke.rs` 中，CSV 读写回环三端逐字节
   对拍；124/125 字节与 148/149 段边界在解释器/native 对拍并断言超限抛
   `InvalidArgument`；wasm 因下述编译期截断语义限制不参与超长字面量边界对拍。
@@ -633,7 +632,9 @@ csv 阶段的扁平行主序是为规避本缺口采用的权宜形态。json �
   `rows.get(0).len()` 归一化到外层 `.len()` 时，接收者 `Call("__vec_get")` 无法取得类型。
 - **后端已就绪**：IR 的 `lower_vec_call` 已从 `Vec<Vec<Str>>` 正确算出 `elem_ty=Vec<Str>`，
   wasm/native/解释器均已支持嵌套 Vec，缺口可收敛到 parser 单 crate。
-- **状态**：设计方案待用户拍板；拍板前 json 阶段不开工，filetypes 保持 csv 形态不动。
+- **状态**：用户已拍板方案 A 并已独立实施。`infer_type` 现可推断 `__vec_get` 的元素类型
+  与 `__vec_len` 的 `i32`；`rows.get(0).len()` / `rows.get(0).get(1)` 的 parser 单测与
+  三后端 smoke 均通过。csv 已发布扁平签名保持不变，json 阶段可开工。
 
 ### 15.3 protocol 分阶段
 

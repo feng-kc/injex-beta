@@ -1918,10 +1918,31 @@ fn infer_type(
         }
         ExprKind::MethodCall { object, name, .. } => {
             let base = infer_type(object, env, methods, fields)?;
+            // Vec 内置方法与 struct 方法走不同分派，这里只补返回类型推断。
+            if let Type::Vec(inner) = &base {
+                return match name.as_str() {
+                    "len" => Some(Type::I32),
+                    "get" => Some(inner.as_ref().clone()),
+                    _ => None,
+                };
+            }
             let tname = match base { Type::Named(n) => n, _ => return None };
             methods.get(&(tname, name.clone()))?.ret.clone()
         }
-        ExprKind::Call { name, .. } => {
+        ExprKind::Call { name, args } => {
+            // Vec 内置方法归一化后的调用名：__vec_get 返回元素类型，__vec_len 返回 i32。
+            // 链式如 rows.get(0).len() 在归一化时需要对内层 Call 推断出 Vec<...>。
+            match name.as_str() {
+                "__vec_len" => return Some(Type::I32),
+                "__vec_get" => {
+                    let receiver = args.first().and_then(|e| infer_type(e, env, methods, fields))?;
+                    if let Type::Vec(inner) = receiver {
+                        return Some(*inner);
+                    }
+                    return None;
+                }
+                _ => {}
+            }
             // 关联函数 / 修饰名：从方法表查返回类型。
             if let Some(info) = methods.values().find(|m| m.mangled == *name) {
                 return info.ret.clone();
@@ -2786,5 +2807,23 @@ mod tests {
         let tokens = Lexer::new("let = 1;").tokenize().unwrap();
         let err = Parser::new(tokens).parse_program().unwrap_err();
         assert_eq!(err.pos, Position::new(1, 5));
+    }
+
+    #[test]
+    fn nested_vec_chain_methods_infer_element_types() {
+        let src = r#"
+            fn main() {
+                let rows: Vec<Vec<string> > = [["a", "bb"], ["ccc", "d"]];
+                print(rows.get(0).len());
+                print(rows.get(0).get(1));
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let main = program.items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.name == "main" => Some(f),
+            _ => None,
+        }).unwrap();
+        assert_eq!(main.body.stmts.len(), 3, "链式 Vec 方法不应再报接收者类型错误");
     }
 }

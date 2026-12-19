@@ -14,6 +14,7 @@
 | ISSUE-7 | CI macOS 沙箱 runner 进程不可见，`host::list` 成功路径仅本地 Mac 可验 | **开放**（环境限制，非缺陷） |
 | ISSUE-8 | 节 3 `use` 真实装载后 `use symbiosis;` 被误当外部库 | **已修复**（v0.5-lib s4 后续修复） |
 | ISSUE-9 | `size_of()` 三后端不一致（IR/wasm 8 vs 原生物理 16） | **已修复**（自定义类型第一版，按现存 bug 记） |
+| ISSUE-10 | `Vec<Vec<T>>` 链式方法无法推断中间接收者类型 | **已修复**（filetypes 阶段 2 方案 A） |
 
 ---
 
@@ -252,6 +253,29 @@
 - 暂不支持 `Vec<f64>` 与 struct 的 f64 字段： parser / IR 给出明确诊断，避免扩大布局改造范围。
 - `math_*` 内建与 `maths.ixlib` 宏样板已提供（`tests/libsrc/maths.ix` 只导出宏，计算在编译器内建完成）；
   转译器对 C/Python 源语言浮点的支持仍属 TODO（Injex 本语言 f64 已支持，二者不要混淆）。
+
+---
+
+## ISSUE-10：`Vec<Vec<T>>` 链式方法无法推断中间接收者类型 ✅ 已修复（filetypes 阶段 2 方案 A）
+
+> 修复：parser `infer_type` 新增 `__vec_get` 返回元素类型、`__vec_len` 返回 `i32` 的推断，
+> 并补齐归一化前 Vec 方法的返回值推断；`rows.get(0).len()` 与 `rows.get(0).get(1)` 不再报
+> “无法确定方法调用 'len' 的接收者类型”。三后端 smoke 见
+> `crates/injex-cli/tests/nested_vec_chain_smoke.rs`。
+
+- **影响（修复前）**：`Vec<Vec<T>>` 只能用带类型标注的局部行变量或直接调用 `__vec_get`
+  绕过，无法写自然的链式表达式；json 的二维形态因此被阻塞。
+- **复现方式（修复前）**：
+  ```
+  fn main() {
+      let rows: Vec<Vec<string> > = [["a", "bb"]];
+      print(rows.get(0).len());
+  }
+  ```
+  解析期报“无法确定方法调用 'len' 的接收者类型”。
+- **修复范围**：仅 parser `infer_type` 单点；IR/wasm/native/解释器原本已支持嵌套 Vec 布局。
+  csv 公开签名按用户拍板保持扁平行主序，json 可用二维形态。
+- **状态**：已修复，独立提交并三端验收通过。
 
 ---
 
