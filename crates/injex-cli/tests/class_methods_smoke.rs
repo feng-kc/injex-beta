@@ -219,6 +219,33 @@ fn default_overloads_match_three_backends() {
     assert_three("overloads", OVERLOADS, "1\n2\n7\n");
 }
 
+const CTOR_THROW: &str = r#"
+struct P { v: i32 }
+impl P {
+    fn default(n: i32) {
+        if n < 0 {
+            throw InvalidArgument { message: "negative" };
+        }
+        self.v = n;
+    }
+}
+fn main() {
+    try {
+        let p: P = default(P, -1);
+        print(p.v);
+    } catch e: InvalidArgument {
+        print("caught:" + e.message);
+    }
+    let q: P = default(P, 5);
+    print(q.v);
+}
+"#;
+
+#[test]
+fn default_ctor_throw_and_catch_match_three_backends() {
+    assert_three("ctor-throw", CTOR_THROW, "caught:negative\n5\n");
+}
+
 const MIXED_FIELDS: &str = r#"
 class Mix { a: i32, b: string, c: i64, d: Vec<string> }
 fn main() {
@@ -261,5 +288,19 @@ fn default_ctor_overload_mismatch_lists_candidates() {
         "overload-mismatch",
         "struct P { v: i32 } impl P { fn default(n: i32) { self.v = n; } fn default(s: string) { self.v = 1; } } fn main() { let p: P = default(P, true); }",
         &["候选", "default(i32)", "default(string)"],
+    );
+}
+
+#[test]
+fn default_ctor_rejects_return_type_and_duplicate_signature() {
+    assert_check_fails(
+        "ctor-return-type",
+        "struct P { v: i32 } impl P { fn default() -> P { self.v = 1; } } fn main() {}",
+        &["返回类型"],
+    );
+    assert_check_fails(
+        "ctor-duplicate-signature",
+        "struct P { v: i32 } impl P { fn default() { self.v = 1; } fn default() { self.v = 2; } } fn main() {}",
+        &["签名重复"],
     );
 }
