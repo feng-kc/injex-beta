@@ -87,3 +87,15 @@ json（天然嵌套 object/array）无法用自然的二维形态表达，csv �
 - [x] 该缺口作为独立修复先提交（parser + 测试 + 文档），再开 json 阶段。
 
 > 三项均已拍板并实施验证；json 阶段的前置阻塞已解除。
+
+## 7. 还债轮复核（A-256 string 槽扩容之后）
+
+> 记录于还债轮第 3 项：确认方案 A 的修复与 item 1 的 wasm 内存地图重排无冲突。
+
+- **冲突面评估**：方案 A 仅改 parser `infer_type` 的返回类型推断，不生成新的 wasm 数据段、
+  不触碰 string 槽 / `CONCAT` / `IOV_BASE` / struct/Vec 地址区，因此与 A-256 内存地图重排无交集。
+- **实测复核**（`CARGO_TARGET_DIR=E:\injex-build\workspace-target`）：
+  - `cargo test -p injex-cli --test nested_vec_chain_smoke`：1 passed，解释器 / `-m pkg` /
+    native 三端输出逐字节一致（`2\nbb\nccc\n`）。
+  - parser 单测 `nested_vec_chain_methods_infer_element_types` 仍通过。
+- **结论**：ISSUE-10 保持“已修复”，无需改图、无需新增代码；本项以文档记录收官。
