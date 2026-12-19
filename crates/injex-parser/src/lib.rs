@@ -417,6 +417,8 @@ pub struct FnDecl {
     pub body: Block,
     /// 位置。
     pub pos: Position,
+    /// 是否为源码库的限定名包装函数：其 caller() 语义应转发给被包装函数。
+    pub caller_forwarding: bool,
 }
 
 /// 结构体字段定义。
@@ -1000,6 +1002,7 @@ impl Parser {
             ret,
             body,
             pos,
+            caller_forwarding: false,
         })
     }
 

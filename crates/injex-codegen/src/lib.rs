@@ -325,6 +325,12 @@ fn declare_str_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         size_ty.fn_type(&[i8ptr.into()], false),
         Some(Linkage::External),
     );
+    // 字符串 ==/!= 比较：C strcmp 返回 0 表示相等。
+    module.add_function(
+        "strcmp",
+        ctx.i32_type().fn_type(&[i8ptr.into(), i8ptr.into()], false),
+        Some(Linkage::External),
+    );
     module.add_function(
         "memcpy",
         i8ptr.fn_type(&[i8ptr.into(), i8ptr.into(), size_ty.into()], false),
@@ -1363,6 +1369,37 @@ fn lower_bin<'ctx>(
     values: &HashMap<VarId, BasicValueEnum<'ctx>>,
     string_ptrs: &HashMap<usize, PointerValue<'ctx>>,
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+    // 字符串比较：operand_ty=Str、结果 ty=Bool；strcmp 返回 0 表示相等。
+    // 必须在下面的 ty==Str 拼接分支与整数路径之前处理。
+    if operand_ty == IrType::Str && matches!(op, BinOp::Eq | BinOp::Ne) {
+        let l = lower_operand(ctx, lhs, values, string_ptrs)?.into_pointer_value();
+        let r = lower_operand(ctx, rhs, values, string_ptrs)?.into_pointer_value();
+        let strcmp = module
+            .get_function("strcmp")
+            .ok_or_else(|| CodegenError { message: "strcmp 未声明".to_owned() })?;
+        let call = builder
+            .build_call(strcmp, &[l.into(), r.into()], "strcmp")
+            .map_err(builder_err)?;
+        let cmp = match call.try_as_basic_value() {
+            ValueKind::Basic(v) => v.into_int_value(),
+            ValueKind::Instruction(_) => {
+                return Err(CodegenError { message: "strcmp 未返回结果".to_owned() })
+            }
+        };
+        let zero = ctx.i32_type().const_zero();
+        let eq = builder
+            .build_int_compare(IntPredicate::EQ, cmp, zero, "str_eq")
+            .map_err(builder_err)?;
+        let result = if op == BinOp::Eq {
+            eq
+        } else {
+            builder
+                .build_int_compare(IntPredicate::EQ, eq, zero, "str_ne")
+                .map_err(builder_err)?
+        };
+        return Ok(result.into());
+    }
+
     // 字符串 ABI 为 i8*，不能走下面的 into_int_value 整数路径。
     if ty == IrType::Str {
         if op != BinOp::Add {

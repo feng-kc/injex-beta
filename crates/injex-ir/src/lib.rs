@@ -489,6 +489,10 @@ pub struct Function {
     pub param_types: Vec<IrType>,
     /// 返回类型。
     pub ret: IrType,
+    /// 隐藏的 caller 参数值编号；`main` 无隐藏参数，入口 caller() 恒为空串。
+    pub caller_param: Option<VarId>,
+    /// 是否为源码库包装函数：caller() 值由调用者的调用者决定。
+    pub caller_forwarding: bool,
     /// 基本块序列，第 0 块为入口。
     pub blocks: Vec<BasicBlock>,
 }
@@ -758,6 +762,13 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         };
         sigs.insert(f.name.clone(), (params, ret));
     }
+    // 只为直接使用 caller() 的函数与转发包装函数注入真实调用者名；
+    // 其余调用统一注入空串，避免 wasm 静态字符串池被函数名挤爆。
+    let caller_users: HashSet<String> = effective
+        .iter()
+        .filter(|f| f.caller_forwarding || block_contains_caller(&f.body))
+        .map(|f| f.name.clone())
+        .collect();
 
     let mut strings: Vec<String> = Vec::new();
     // 异常类名率先写入字符串池，使 exception_name_string_ids 索引稳定
@@ -865,6 +876,10 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             current: 0,
             current_ret: IrType::Void,
             try_stack: Vec::new(),
+            current_fn: f.name.clone(),
+            current_caller_param: None,
+            current_forwarding: f.caller_forwarding,
+            caller_users: &caller_users,
         };
         functions.push(lowerer.lower_fn(f)?);
     }
@@ -903,6 +918,60 @@ fn effective_functions(program: &Program) -> Vec<FnDecl> {
         }
     }
     out
+}
+
+/// 函数体是否直接出现 `caller()`。用于只给真正需要 caller 的被调函数注入名字常量，
+/// 避免把每个用户函数名都塞进 wasm 静态字符串池（64 槽上限）。
+fn block_contains_caller(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_contains_caller)
+}
+
+fn stmt_contains_caller(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let(decl) => expr_contains_caller(&decl.init),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_caller),
+        Stmt::If { cond, then, otherwise, .. } => {
+            expr_contains_caller(cond)
+                || block_contains_caller(then)
+                || otherwise.as_ref().is_some_and(block_contains_caller)
+        }
+        Stmt::While { cond, body, .. } => expr_contains_caller(cond) || block_contains_caller(body),
+        Stmt::Throw { value, .. } => expr_contains_caller(value),
+        Stmt::Try { body, catches, .. } => {
+            block_contains_caller(body)
+                || catches.iter().any(|c| block_contains_caller(&c.body))
+        }
+        Stmt::Expr(expr) => expr_contains_caller(expr),
+    }
+}
+
+fn expr_contains_caller(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { name, args } => {
+            name == "caller" || args.iter().any(expr_contains_caller)
+        }
+        ExprKind::MethodCall { object, args, .. } => {
+            expr_contains_caller(object) || args.iter().any(expr_contains_caller)
+        }
+        ExprKind::StructLiteral { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_contains_caller(e))
+        }
+        ExprKind::FieldAccess { object, .. } => expr_contains_caller(object),
+        ExprKind::VecLiteral { items } => items.iter().any(expr_contains_caller),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_contains_caller(lhs) || expr_contains_caller(rhs)
+        }
+        ExprKind::Unary { operand, .. } => expr_contains_caller(operand),
+        ExprKind::IntLit(_)
+        | ExprKind::U8Lit(_)
+        | ExprKind::I64Lit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::CustomLit { .. }
+        | ExprKind::StrLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::Var(_)
+        | ExprKind::SizeOf(_) => false,
+    }
 }
 
 /// struct 字段类型解析：仅允许标量或已定义 struct（递归已在 parser 校验）。
@@ -1029,6 +1098,14 @@ struct FnLowerer<'a> {
     current_ret: IrType,
     /// 当前 try 上下文栈：(catch 分派块, try 结束块)。
     try_stack: Vec<(BlockId, BlockId)>,
+    /// 当前函数名：调用点静态注入的直接调用者名。
+    current_fn: String,
+    /// 当前函数的隐藏 caller 参数值编号；main 为 None。
+    current_caller_param: Option<VarId>,
+    /// 当前函数是否转发调用者名（源码库限定名包装函数）。
+    current_forwarding: bool,
+    /// 真正需要 caller 值的被调函数集合；其余调用注入空串以节省 wasm 字符串槽。
+    caller_users: &'a HashSet<String>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -1124,10 +1201,27 @@ impl<'a> FnLowerer<'a> {
             None => IrType::Void,
         };
         self.current_ret = ret.clone();
+        self.current_fn = f.name.clone();
+        self.current_forwarding = f.caller_forwarding;
+        self.current_caller_param = None;
 
         let mut param_ids = Vec::new();
         let mut param_names = Vec::new();
         let mut param_types = Vec::new();
+        // caller() 的隐藏参数：除入口 main 外，每个用户函数都接收直接调用者名。
+        // 它作为最后一个 IR 形参出现，源码层形参顺序与可见签名保持不变。
+        let caller_param = if f.name != "main" {
+            let value_id = self.next_id();
+            self.types.insert(value_id, IrType::Str);
+            let ptr = self.next_id();
+            self.types.insert(ptr, IrType::Str);
+            self.emit(Instr::Alloca { id: ptr, ty: IrType::Str });
+            self.emit(Instr::Store { ptr, val: Operand::Var(value_id) });
+            Some(value_id)
+        } else {
+            None
+        };
+        self.current_caller_param = caller_param;
         for p in &f.params {
             let ty = to_ir_type(&p.ty, self.structs, self.customs)?;
             param_types.push(ty.clone());
@@ -1143,6 +1237,11 @@ impl<'a> FnLowerer<'a> {
             self.locals.insert(p.name.clone(), ptr);
             param_ids.push(value_id);
             param_names.push(p.name.clone());
+        }
+        if let Some(value_id) = caller_param {
+            param_ids.push(value_id);
+            param_names.push("__injex_caller".to_owned());
+            param_types.push(IrType::Str);
         }
 
         self.lower_block(&f.body)?;
@@ -1166,6 +1265,8 @@ impl<'a> FnLowerer<'a> {
             param_ids,
             param_types,
             ret,
+            caller_param: self.current_caller_param,
+            caller_forwarding: self.current_forwarding,
             blocks: std::mem::take(&mut self.blocks),
         })
     }
@@ -1622,6 +1723,19 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Var(id))
             }
             ExprKind::Call { name, args } => {
+                // caller() 内建：直接返回调用点注入的隐藏参数值，不产生 Instr::Call。
+                if name == "caller" {
+                    if !args.is_empty() {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!("内建函数 'caller' 不接受参数，实际传入 {} 个", args.len()),
+                        });
+                    }
+                    return Ok(match self.current_caller_param {
+                        Some(id) => Operand::Var(id),
+                        None => Operand::Str(intern("", self.strings)),
+                    });
+                }
                 // math_* 内建：签名在此定型，优先于用户同名函数；纯计算不抛异常。
                 if let Some((param_types, ret)) = math_signature(name) {
                     if args.len() != param_types.len() {
@@ -1751,7 +1865,8 @@ impl<'a> FnLowerer<'a> {
                     return Ok(Operand::Var(id));
                 }
                 // symbiosis 宿主 API：签名在此定型，权限由后端/runtime 检查。
-                let (param_types, ret) = match symbiosis_signature(name, self.structs) {
+                let sym_sig = symbiosis_signature(name, self.structs);
+                let (param_types, ret) = match sym_sig.clone() {
                     Some(sig) => sig,
                     None => self
                         .sigs
@@ -1778,6 +1893,22 @@ impl<'a> FnLowerer<'a> {
                     let v = self.lower_expr_expected(arg, Some(expected))?;
                     let v = self.coerce_operand(v, expected.clone(), arg.pos)?;
                     vals.push(self.copy_if_struct(v));
+                }
+                // 用户函数（非入口 main）：实参求值完成后、调用指令前静态注入直接调用者名。
+                // 源码库包装函数转发其收到的名字，使库内 caller() 看到真正的用户调用者。
+                if sym_sig.is_none() && name != "main" {
+                    let caller = if self.current_forwarding {
+                        Operand::Var(
+                            self.current_caller_param
+                                .expect("转发包装函数必须持有 caller 隐藏参数"),
+                        )
+                    } else if self.caller_users.contains(name) {
+                        Operand::Str(intern(&self.current_fn, self.strings))
+                    } else {
+                        // 被调函数不使用 caller()：无需新增函数名常量。
+                        Operand::Str(intern("", self.strings))
+                    };
+                    vals.push(caller);
                 }
                 let id = if ret == IrType::Void {
                     None
@@ -2096,11 +2227,13 @@ pub fn math_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
 /// `str_find` 未命中返回 `-1` 而非抛异常。
 ///
 /// `to_string` 是重载函数（实参类型决定格式化方式），参数类型在 lowering 时按实参
-/// 推断，**不在此表内**；其余 13 个固定签名函数在此定型。
+/// 推断，**不在此表内**；其余 13 个固定签名函数在此定型。`caller()` 作为静态注入型
+/// 字符串 callee 一并登记，lowering 直接返回隐藏参数，不产生 `Instr::Call`、无错误路径。
 pub fn str_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
     let s = || IrType::Str;
     let i = || IrType::I32;
     let sig = match name {
+        "caller" => (vec![], s()),
         "strlen" => (vec![s()], i()),
         "str_at" => (vec![s(), i()], IrType::U8),
         "str_slice" => (vec![s(), i(), i()], s()),

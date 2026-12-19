@@ -1160,6 +1160,75 @@ fn lower_operand(
     Ok(())
 }
 
+/// 栈顶为 [lhs 槽, rhs 槽]：按现有 252B 字符串槽逐字节比较，压入 0/1（ne 时取反）。
+fn emit_str_eq(locals: &LocalMap, sink: &mut InstructionSink<'_>, ne: bool) {
+    sink.local_set(locals.tmp_cat_rhs);
+    sink.local_set(locals.tmp_cat_lhs);
+
+    // 先假定相等；长度不同直接置 0。
+    sink.i32_const(1);
+    sink.local_set(locals.tmp_cat_total);
+    sink.local_get(locals.tmp_cat_lhs);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.i32_load(memarg(2, 0));
+    sink.local_get(locals.tmp_cat_rhs);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.i32_load(memarg(2, 0));
+    sink.i32_ne();
+    sink.if_(BlockType::Empty);
+    sink.i32_const(0);
+    sink.local_set(locals.tmp_cat_total);
+    sink.end();
+
+    sink.local_get(locals.tmp_cat_lhs);
+    sink.i32_const(STR_LEN_OFFSET);
+    sink.i32_add();
+    sink.i32_load(memarg(2, 0));
+    sink.local_set(locals.tmp_cat_len);
+
+    sink.i32_const(0);
+    sink.local_set(locals.tmp_cat_i);
+    sink.block(BlockType::Empty);
+    sink.loop_(BlockType::Empty);
+    // total == 0 或 i >= len 时退出外层 block。
+    sink.local_get(locals.tmp_cat_total);
+    sink.i32_eqz();
+    sink.br_if(1);
+    sink.local_get(locals.tmp_cat_i);
+    sink.local_get(locals.tmp_cat_len);
+    sink.i32_ge_s();
+    sink.br_if(1);
+    // 逐字节比较；不等则 total=0 并退出。
+    sink.local_get(locals.tmp_cat_lhs);
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_add();
+    sink.i32_load8_u(memarg(0, 0));
+    sink.local_get(locals.tmp_cat_rhs);
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_add();
+    sink.i32_load8_u(memarg(0, 0));
+    sink.i32_ne();
+    sink.if_(BlockType::Empty);
+    sink.i32_const(0);
+    sink.local_set(locals.tmp_cat_total);
+    sink.br(1);
+    sink.end();
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_const(1);
+    sink.i32_add();
+    sink.local_set(locals.tmp_cat_i);
+    sink.br(0);
+    sink.end();
+    sink.end();
+
+    sink.local_get(locals.tmp_cat_total);
+    if ne {
+        sink.i32_eqz();
+    }
+}
+
 fn encode_instr(
     f: &IxFunction,
     instr: &Instr,
@@ -1179,6 +1248,13 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::Bin { id, op, lhs, rhs, ty, operand_ty } => {
+            if *operand_ty == IrType::Str && matches!(op, BinOp::Eq | BinOp::Ne) {
+                lower_operand(lhs, locals, sink)?;
+                lower_operand(rhs, locals, sink)?;
+                emit_str_eq(locals, sink, *op == BinOp::Ne);
+                sink.local_set(locals.get(*id)?);
+                return Ok(());
+            }
             if *ty == IrType::Str {
                 if *op != BinOp::Add {
                     return Err(err("字符串只支持 '+' 拼接"));

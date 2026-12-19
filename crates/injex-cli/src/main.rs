@@ -494,6 +494,7 @@ fn source_lib_wrapper(lib_name: &str, original: &FnDecl) -> FnDecl {
         ret: original.ret.clone(),
         body: Block { stmts },
         pos,
+        caller_forwarding: true,
     }
 }
 

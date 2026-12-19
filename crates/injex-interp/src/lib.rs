@@ -131,6 +131,12 @@ pub struct Interpreter {
     host: HostContext,
     /// 正在传播的 Injex 异常（与 THROW_MARKER 配合，避免改动所有 RuntimeError 构造点）。
     pending_throw: Option<Value>,
+    /// caller() 当前帧的直接调用者名；由调用点静态注入，不做运行时栈反射。
+    caller_name: String,
+    /// 当前执行函数名，供调用点注入直接调用者名。
+    current_fn: String,
+    /// 当前函数是否为源码库包装函数：调用点应转发其收到的 caller 名。
+    current_forwarding: bool,
 }
 
 impl Interpreter {
@@ -197,6 +203,9 @@ impl Interpreter {
             output: Vec::new(),
             host: HostContext::new(permissions),
             pending_throw: None,
+            caller_name: String::new(),
+            current_fn: String::new(),
+            current_forwarding: false,
         };
         for item in &program.items {
             if let Item::Var(v) = item {
@@ -216,6 +225,8 @@ impl Interpreter {
             pos: Position::default(),
             message: "缺少入口函数 fn main()".to_owned(),
         })?;
+        // 顶层入口没有调用者：caller() 在 main 中恒为空串。
+        self.caller_name.clear();
         match self.call_user(&main, Vec::new()) {
             Ok(_) => Ok(self.output.clone()),
             Err(err) if err.message == THROW_MARKER => {
@@ -378,7 +389,12 @@ impl Interpreter {
         for (p, v) in f.params.iter().zip(args) {
             self.globals.insert(p.name.clone(), v);
         }
+        let saved_fn = std::mem::replace(&mut self.current_fn, f.name.clone());
+        let saved_forwarding =
+            std::mem::replace(&mut self.current_forwarding, f.caller_forwarding);
         let flow = self.exec_block(&f.body);
+        self.current_fn = saved_fn;
+        self.current_forwarding = saved_forwarding;
         self.globals = saved_globals;
         self.const_globals = saved_consts;
         match flow {
@@ -815,6 +831,16 @@ impl Interpreter {
                 for arg in args {
                     values.push(self.eval(arg)?);
                 }
+                // caller() 读取调用点注入的直接调用者名；无异常路径。
+                if name == "caller" {
+                    if !values.is_empty() {
+                        return Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!("内建函数 'caller' 不接受参数，实际传入 {} 个", values.len()),
+                        });
+                    }
+                    return Ok(Value::Str(self.caller_name.clone()));
+                }
                 // Vec 内置方法（parser 归一化为 __vec_* 调用）。
                 if name.starts_with("__vec_") {
                     let base = values.first().ok_or_else(|| RuntimeError {
@@ -985,7 +1011,18 @@ impl Interpreter {
                         other => other,
                     });
                 }
-                self.call_user(&f, checked)
+                // 与 IR/native/wasm 一致：调用点静态注入直接调用者名；源码库包装函数转发。
+                let injected = if name == "main" {
+                    String::new()
+                } else if self.current_forwarding {
+                    self.caller_name.clone()
+                } else {
+                    self.current_fn.clone()
+                };
+                let saved_caller = std::mem::replace(&mut self.caller_name, injected);
+                let result = self.call_user(&f, checked);
+                self.caller_name = saved_caller;
+                result
             }
         }
     }
