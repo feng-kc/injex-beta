@@ -16,6 +16,7 @@
 | ISSUE-9 | `size_of()` 三后端不一致（IR/wasm 8 vs 原生物理 16） | **已修复**（自定义类型第一版，按现存 bug 记） |
 | ISSUE-10 | `Vec<Vec<T>>` 链式方法无法推断中间接收者类型 | **已修复**（filetypes 阶段 2 方案 A） |
 | ISSUE-11 | wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 | **已修复**（filetypes 阶段 3） |
+| ISSUE-12 | json 源码库畸形输入降级为 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（已知限制，filetypes 阶段 3） |
 
 ---
 
@@ -305,7 +306,32 @@
   ```
 - **修复范围**：仅 wasm codegen 的字符串写入路径与堆布局常量；IR/解释器/native 本就正确。
   语义不变，纯属修正 wasm 后端遗漏的值语义复制。
-- **状态**：已修复，json 三端验收与全工作区回归（含 csv/ini/properties/string/vec）通过。
+- **影响面闭环**：修复后对 string / csv / ini / properties 四阶段三端对拍全部复跑确认通过
+  （连同 json、vec、nested_vec 等既有三端测试），确认写入路径改动未波及既有源码库；
+  全工作区 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 均绿。
+- **状态**：已修复，json 三端验收与全工作区回归通过。
+- **内存地图**：本次 `STR_HEAP` 迁址与 `MEMORY_PAGES` 5→16 已登记到
+  [`WASM_MEMORY_LAYOUT.md`](WASM_MEMORY_LAYOUT.md)，后续内存分配以该地图为准。
+
+---
+
+## ISSUE-12：json 源码库畸形输入降级为 `InvalidArgument`（已知限制）
+
+> 状态：**开放 / 已知限制**，非崩溃、非静默错误。三端行为一致，可 `catch`。
+
+- **触发条件**：`json::parse` / `json::write` 遇到语法不符的输入（如 `{ "a": }`、
+  字符串未闭合、非法 `\uXXXX`、对象中缺冒号、数组/对象未闭合、尾部有多余字符等）。
+- **当前行为**：`tests/libsrc/json.ix` 的 `js_fail(tag)` 用 `parse_i32(tag)` 对非数字 tag
+  抛 `InvalidArgument`，作为"无条件抛可 catch 异常"的实现技巧。因此畸形输入会抛
+  `InvalidArgument`，调用方可 `catch e: InvalidArgument` 捕获。三端（解释器 / native /
+  wasm+runtime）实测一致（夹具：`{ "a": }` 三端均输出 `caught-invalid-argument`）。
+- **限制（未达标部分）**：异常消息是 `parse_i32 无法解析: <内部tag>`（如
+  `expect-mismatch`、`string-eof`、`object-loop`），不是面向用户的 JSON 语法诊断
+  （缺少出错位置、期望 token 说明）。这是显式栈迭代解析器为规避解释器递归局部槽冲突
+  而采用的降级路径。
+- **影响**：功能上可 catch、不崩溃、不静默吞错；仅有诊断质量债务。正常输入不受影响。
+- **后续方向**：待 Injex 支持自定义异常消息构造 / 库内 `throw` 后，把 tag 换成带位置的
+  JSON 语法错误；本期（filetypes 阶段 3）不实施，避免语法膨胀。
 
 ---
 

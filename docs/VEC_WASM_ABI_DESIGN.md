@@ -1,5 +1,9 @@
 # Vec 在 wasm ABI 的返回布局（已拍板）
 
+> **全局线性内存地图**（各区边界、124 字节槽、固定结果区、`STR_HEAP`、轮转池、空闲带）
+> 见 [`WASM_MEMORY_LAYOUT.md`](WASM_MEMORY_LAYOUT.md)，后续 closure/read 等分配内存以该地图为准。
+> 本文件只讲 Vec 返回布局，不重复全局地址表。
+
 > 状态：任务 #187 方案对比已完成，用户四项拍板均取推荐：
 > **方案 A（固定结果区 + 返回描述符指针）**、超限抛 `InvalidArgument`、
 > `str_split` 单段超 124 字节抛 `InvalidArgument`、`str_from_bytes` 空 Vec 返回空串。
