@@ -29,7 +29,7 @@ impl fmt::Display for ParseError {
 }
 
 /// 类型标注。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     /// 32 位有符号整数。
     I32,
@@ -547,7 +547,7 @@ impl Parser {
         macros::reset_traces();
         let mut parsed = Vec::new();
         while !self.check(&TokenKind::Eof) {
-            parsed.push(self.parse_item()?);
+            parsed.extend(self.parse_items()?);
         }
 
         // 本地宏先收集并检查重复（同名本地宏重复定义直接拒绝）。
@@ -585,6 +585,7 @@ impl Parser {
         macros::expand_program(&mut program, &defs)?;
         let validated = (|| -> Result<(), ParseError> {
             prepare_inheritance(&mut program.items)?;
+            prepare_default_ctors(&mut program.items)?;
             validate_program(&program)?;
             normalize_calls(&mut program)?;
             validate_throw_types(&program)?;
@@ -652,7 +653,8 @@ impl Parser {
         }
     }
 
-    fn parse_item(&mut self) -> Result<Item, ParseError> {
+    /// 解析一个顶层单元。内联方法的 struct/class 会展开成 `StructDef` + `ImplBlock` 两项。
+    fn parse_items(&mut self) -> Result<Vec<Item>, ParseError> {
         let pos = self.peek_pos();
         let is_macro_rules = matches!(self.peek(), TokenKind::Ident(name) if name == "macro_rules")
             && matches!(
@@ -660,7 +662,7 @@ impl Parser {
                 Some(TokenKind::Bang)
             );
         if is_macro_rules {
-            return Ok(Item::Macro(self.parse_macro_def()?));
+            return Ok(vec![Item::Macro(self.parse_macro_def()?)]);
         }
         match self.peek() {
             // `use` 已废弃（模块系统第一版，零过渡）：直接报确定性错误并提示 import 形态。
@@ -668,17 +670,28 @@ impl Parser {
                 pos: self.peek_pos(),
                 message: "use 已废弃，请改用 import \"模块名\";（如 import \"std\";）".to_owned(),
             }),
-            TokenKind::Import => Ok(Item::Import(self.parse_import()?)),
-            TokenKind::Permission => Ok(Item::Permission(self.parse_permission_def()?)),
-            TokenKind::KwType => Ok(Item::TypeDecl(self.parse_type_decl()?)),
-            TokenKind::Struct | TokenKind::Class => Ok(Item::Struct(self.parse_struct_def()?)),
-            TokenKind::Impl => Ok(Item::Impl(self.parse_impl_block()?)),
+            TokenKind::Import => Ok(vec![Item::Import(self.parse_import()?)]),
+            TokenKind::Permission => Ok(vec![Item::Permission(self.parse_permission_def()?)]),
+            TokenKind::KwType => Ok(vec![Item::TypeDecl(self.parse_type_decl()?)]),
+            TokenKind::Struct | TokenKind::Class => {
+                let (def, methods) = self.parse_struct_def_with_methods()?;
+                let mut out = vec![Item::Struct(def.clone())];
+                if !methods.is_empty() {
+                    out.push(Item::Impl(ImplBlock {
+                        type_name: def.name,
+                        methods,
+                        pos: def.pos,
+                    }));
+                }
+                Ok(out)
+            }
+            TokenKind::Impl => Ok(vec![Item::Impl(self.parse_impl_block()?)]),
             TokenKind::Let | TokenKind::KwConst => {
                 let decl = self.parse_var_decl()?;
                 self.expect(&TokenKind::Semicolon)?;
-                Ok(Item::Var(decl))
+                Ok(vec![Item::Var(decl)])
             }
-            TokenKind::Fn => Ok(Item::Fn(self.parse_fn_decl()?)),
+            TokenKind::Fn => Ok(vec![Item::Fn(self.parse_fn_decl()?)]),
             other => Err(ParseError {
                 pos,
                 message: format!(
@@ -827,7 +840,9 @@ impl Parser {
         Ok(out)
     }
 
-    fn parse_struct_def(&mut self) -> Result<StructDef, ParseError> {
+    /// 解析 struct / class 定义，并把声明体内的内联 `fn` 一并取出。
+    /// 字段必须写在方法之前；返回的两项在 `parse_items` 中归一化为 `StructDef` + `ImplBlock`。
+    fn parse_struct_def_with_methods(&mut self) -> Result<(StructDef, Vec<FnDecl>), ParseError> {
         let pos = self.peek_pos();
         self.bump(); // struct / class
         let (name, _) = self.expect_ident()?;
@@ -839,24 +854,50 @@ impl Parser {
         };
         self.expect(&TokenKind::LBrace)?;
         let mut fields: Vec<StructField> = Vec::new();
+        let mut methods: Vec<FnDecl> = Vec::new();
+        let mut seen_method = false;
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            if self.check(&TokenKind::Fn) {
+                seen_method = true;
+                methods.push(self.parse_fn_decl()?);
+                continue;
+            }
+            if seen_method {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("struct '{}' 的字段必须写在方法之前", name),
+                });
+            }
             let fpos = self.peek_pos();
             let (fname, _) = self.expect_ident()?;
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
             fields.push(StructField {
-                name: fname,
+                name: fname.clone(),
                 ty,
                 pos: fpos,
             });
-            if !self.eat(&TokenKind::Comma) {
-                break;
+            if !self.eat(&TokenKind::Comma)
+                && !self.check(&TokenKind::RBrace)
+                && !self.check(&TokenKind::Fn)
+            {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!(
+                        "字段 '{}' 后需要 ','、下一个字段或方法声明，发现 {}",
+                        fname,
+                        self.peek()
+                    ),
+                });
             }
         }
         self.expect(&TokenKind::RBrace)?;
         // 结构体定义是语句，允许可选分号。
         self.eat(&TokenKind::Semicolon);
-        Ok(StructDef { name, fields, pos, opaque: false, parent, is_error: false })
+        Ok((
+            StructDef { name, fields, pos, opaque: false, parent, is_error: false },
+            methods,
+        ))
     }
 
     fn parse_impl_block(&mut self) -> Result<ImplBlock, ParseError> {
@@ -1421,6 +1462,310 @@ fn check_vec_elem(
     }
 }
 
+/// 归一化后的 default 构造函数信息。
+#[derive(Debug, Clone)]
+struct DefaultCtorInfo {
+    /// 内部修饰名，直接作为 IR 函数名（如 `__impl_Config_default$1`）。
+    mangled: String,
+    /// 参数类型序列（不含 `default(X, ...)` 的类型名首参）。
+    param_types: Vec<Type>,
+    /// 面向诊断的可读签名（如 `default(i32, string)`）。
+    signature: String,
+}
+
+/// 从归一化后的程序收集每个类型的 default 构造函数。
+fn collect_default_ctors(program: &Program) -> HashMap<String, Vec<DefaultCtorInfo>> {
+    let mut out: HashMap<String, Vec<DefaultCtorInfo>> = HashMap::new();
+    for item in &program.items {
+        if let Item::Impl(block) = item {
+            for m in &block.methods {
+                let Some(suffix) = m.name.strip_prefix("default$") else { continue };
+                if suffix.parse::<usize>().is_err() {
+                    continue;
+                }
+                let param_types: Vec<Type> = m.params.iter().map(|p| p.ty.clone()).collect();
+                let signature = format!(
+                    "default({})",
+                    param_types
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                out.entry(block.type_name.clone()).or_default().push(DefaultCtorInfo {
+                    mangled: mangle_method(&block.type_name, &m.name),
+                    param_types,
+                    signature,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 校验并脱糖 `fn default(...)` 构造函数。
+/// 必须在 `prepare_inheritance` 之后运行：异常类的 `message` 字段此时才已平铺进字段表。
+fn prepare_default_ctors(items: &mut [Item]) -> Result<(), ParseError> {
+    let fields_by_type: HashMap<String, Vec<String>> = items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Struct(def) => Some((
+                def.name.clone(),
+                def.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+            )),
+            _ => None,
+        })
+        .collect();
+
+    /// 识别函数体顶层的 `self.field = expr;`，取出字段名与右值。
+    fn field_assignment(stmt: &Stmt) -> Option<(&str, Expr)> {
+        if let Stmt::Expr(expr) = stmt {
+            if let ExprKind::Binary { op: BinOp::Assign, lhs, rhs } = &expr.kind {
+                if let ExprKind::FieldAccess { object, field } = &lhs.kind {
+                    if let ExprKind::Var(name) = &object.kind {
+                        if name == "self" {
+                            return Some((field.as_str(), (**rhs).clone()));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn stmt_pos(stmt: &Stmt) -> Position {
+        match stmt {
+            Stmt::Let(d) => d.pos,
+            Stmt::Return { pos, .. }
+            | Stmt::If { pos, .. }
+            | Stmt::While { pos, .. }
+            | Stmt::Throw { pos, .. }
+            | Stmt::Try { pos, .. } => *pos,
+            Stmt::Expr(e) => e.pos,
+        }
+    }
+
+    /// 构造体中禁止读取 self / 构造自身类型 / 调用自身 default。
+    fn check_expr(expr: &Expr, type_name: &str) -> Result<(), ParseError> {
+        match &expr.kind {
+            ExprKind::Var(n) if n == "self" => {
+                return Err(ParseError {
+                    pos: expr.pos,
+                    message: "default 构造函数中不能读取 self（只能写顶层 self.field = expr;）".to_owned(),
+                });
+            }
+            ExprKind::StructLiteral { name, fields } => {
+                if name == type_name {
+                    return Err(ParseError {
+                        pos: expr.pos,
+                        message: format!("default 构造函数 '{}' 中不能构造自身类型", type_name),
+                    });
+                }
+                for (_, e) in fields {
+                    check_expr(e, type_name)?;
+                }
+            }
+            ExprKind::Call { name, args } => {
+                if name == "default" {
+                    if let Some(Expr { kind: ExprKind::Var(t), .. }) = args.first() {
+                        if t == type_name {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!(
+                                    "default 构造函数 '{}' 中不能调用自身 default 构造函数",
+                                    type_name
+                                ),
+                            });
+                        }
+                    }
+                }
+                for a in args {
+                    check_expr(a, type_name)?;
+                }
+            }
+            ExprKind::MethodCall { object, args, .. } => {
+                check_expr(object, type_name)?;
+                for a in args {
+                    check_expr(a, type_name)?;
+                }
+            }
+            ExprKind::FieldAccess { object, .. } => check_expr(object, type_name)?,
+            ExprKind::VecLiteral { items } => {
+                for e in items {
+                    check_expr(e, type_name)?;
+                }
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                check_expr(lhs, type_name)?;
+                check_expr(rhs, type_name)?;
+            }
+            ExprKind::Unary { operand, .. } => check_expr(operand, type_name)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check_nested_block(block: &Block, type_name: &str) -> Result<(), ParseError> {
+        for stmt in &block.stmts {
+            if field_assignment(stmt).is_some() {
+                return Err(ParseError {
+                    pos: stmt_pos(stmt),
+                    message: "default 构造函数中的字段赋值必须写在函数体顶层".to_owned(),
+                });
+            }
+            check_stmt(stmt, type_name)?;
+        }
+        Ok(())
+    }
+
+    fn check_stmt(stmt: &Stmt, type_name: &str) -> Result<(), ParseError> {
+        match stmt {
+            Stmt::Let(d) => check_expr(&d.init, type_name),
+            Stmt::Return { value: Some(e), .. } => check_expr(e, type_name),
+            Stmt::Return { value: None, .. } => Ok(()),
+            Stmt::If { cond, then, otherwise, .. } => {
+                check_expr(cond, type_name)?;
+                check_nested_block(then, type_name)?;
+                if let Some(other) = otherwise {
+                    check_nested_block(other, type_name)?;
+                }
+                Ok(())
+            }
+            Stmt::While { cond, body, .. } => {
+                check_expr(cond, type_name)?;
+                check_nested_block(body, type_name)
+            }
+            Stmt::Throw { value, .. } => check_expr(value, type_name),
+            Stmt::Try { body, catches, .. } => {
+                check_nested_block(body, type_name)?;
+                for c in catches {
+                    check_nested_block(&c.body, type_name)?;
+                }
+                Ok(())
+            }
+            Stmt::Expr(e) => check_expr(e, type_name),
+        }
+    }
+
+    for item in items.iter_mut() {
+        let Item::Impl(block) = item else { continue };
+        let defaults: Vec<usize> = block
+            .methods
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.name == "default").then_some(i))
+            .collect();
+        if defaults.is_empty() {
+            continue;
+        }
+
+        // 重载签名必须按参数类型区分；重复签名直接拒绝。
+        let mut signatures: HashMap<Vec<Type>, Position> = HashMap::new();
+        for &i in &defaults {
+            let m = &block.methods[i];
+            let types: Vec<Type> = m.params.iter().map(|p| p.ty.clone()).collect();
+            if signatures.insert(types, m.pos).is_some() {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: format!(
+                        "struct '{}' 的 default 构造函数参数签名重复",
+                        block.type_name
+                    ),
+                });
+            }
+        }
+
+        for (ord, &i) in defaults.iter().enumerate() {
+            let m = &mut block.methods[i];
+            if m.params.iter().any(|p| p.ty == Type::SelfType || p.name == "self") {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: "default 构造函数不能有 self 参数".to_owned(),
+                });
+            }
+            if m.ret.is_some() {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: "default 构造函数不能有返回类型".to_owned(),
+                });
+            }
+            if m.body.stmts.iter().any(|s| matches!(s, Stmt::Return { value: Some(_), .. })) {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: "default 构造函数不能返回值".to_owned(),
+                });
+            }
+            let expected = fields_by_type.get(&block.type_name).ok_or_else(|| ParseError {
+                pos: m.pos,
+                message: format!("struct '{}' 未定义，无法校验 default 构造函数", block.type_name),
+            })?;
+
+            let mut assigned: HashMap<String, Expr> = HashMap::new();
+            let mut kept: Vec<Stmt> = Vec::new();
+            for stmt in m.body.stmts.drain(..) {
+                if let Some((field, value)) = field_assignment(&stmt) {
+                    check_expr(&value, &block.type_name)?;
+                    if assigned.insert(field.to_owned(), value).is_some() {
+                        return Err(ParseError {
+                            pos: stmt_pos(&stmt),
+                            message: format!("default 构造函数中字段 '{}' 被重复赋值", field),
+                        });
+                    }
+                    continue;
+                }
+                check_stmt(&stmt, &block.type_name)?;
+                kept.push(stmt);
+            }
+
+            let missing: Vec<String> = expected
+                .iter()
+                .filter(|f| !assigned.contains_key(*f))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: format!(
+                        "default 构造函数必须给所有字段赋值，缺少：{}",
+                        missing.join(", ")
+                    ),
+                });
+            }
+            let extra: Vec<String> = assigned
+                .keys()
+                .filter(|k| !expected.contains(k))
+                .cloned()
+                .collect();
+            if !extra.is_empty() {
+                return Err(ParseError {
+                    pos: m.pos,
+                    message: format!(
+                        "struct '{}' 无字段 '{}'（default 构造函数）",
+                        block.type_name,
+                        extra.join(", ")
+                    ),
+                });
+            }
+
+            let fields: Vec<(String, Expr)> = expected
+                .iter()
+                .map(|f| (f.clone(), assigned.remove(f).unwrap()))
+                .collect();
+            kept.push(Stmt::Return {
+                value: Some(Expr {
+                    kind: ExprKind::StructLiteral { name: block.type_name.clone(), fields },
+                    pos: m.pos,
+                }),
+                pos: m.pos,
+            });
+            m.body = Block { stmts: kept };
+            m.name = format!("default${}", ord + 1);
+            m.ret = Some(Type::Named(block.type_name.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// 处理异常类单继承：把 Error 的 `message` 字段平铺到子类字段表，并标记 `is_error`。
 /// 本阶段只允许直接继承 `Error`。
 fn prepare_inheritance(items: &mut [Item]) -> Result<(), ParseError> {
@@ -1800,6 +2145,16 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// 调用归一化所需的只读上下文，避免 norm_expr / norm_block 参数过长。
+struct NormCtx<'a> {
+    methods: &'a HashMap<(String, String), MethodInfo>,
+    fields: &'a HashMap<String, HashMap<String, Type>>,
+    structs: &'a std::collections::HashSet<String>,
+    fmt_methods: &'a std::collections::HashSet<String>,
+    custom_scalar_names: &'a std::collections::HashSet<String>,
+    defaults: &'a HashMap<String, Vec<DefaultCtorInfo>>,
+}
+
 /// 方法信息（用于调用归一化与语义校验）。
 #[derive(Debug, Clone)]
 struct MethodInfo {
@@ -1844,8 +2199,10 @@ pub fn collect_macro_defs(tokens: &[Token]) -> Result<Vec<MacroDef>, ParseError>
     let mut parser = Parser::new(tokens.to_vec());
     let mut out = Vec::new();
     while !parser.check(&TokenKind::Eof) {
-        if let Item::Macro(def) = parser.parse_item()? {
-            out.push(def);
+        for item in parser.parse_items()? {
+            if let Item::Macro(def) = item {
+                out.push(def);
+            }
         }
     }
     Ok(out)
@@ -2069,6 +2426,8 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
 
     let methods = collect_methods(program);
     let struct_fields = collect_struct_fields(program);
+    // default 构造函数表由 prepare_default_ctors 归一化后得到。
+    let defaults = collect_default_ctors(program);
     // 运算符 dispatch 覆盖自定义类型类别：struct ∪ 自创标量（candidate A 的类型类别谓词）。
     let mut custom_type_names: std::collections::HashSet<String> =
         struct_fields.keys().cloned().collect();
@@ -2132,20 +2491,22 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     fn norm_expr(
         expr: &mut Expr,
         env: &HashMap<String, Type>,
-        methods: &HashMap<(String, String), MethodInfo>,
-        fields: &HashMap<String, HashMap<String, Type>>,
-        structs: &std::collections::HashSet<String>,
-        fmt_methods: &std::collections::HashSet<String>,
-        custom_scalar_names: &std::collections::HashSet<String>,
+        ctx: &NormCtx<'_>,
     ) -> Result<(), ParseError> {
+        let methods = ctx.methods;
+        let fields = ctx.fields;
+        let structs = ctx.structs;
+        let fmt_methods = ctx.fmt_methods;
+        let custom_scalar_names = ctx.custom_scalar_names;
+        let defaults = ctx.defaults;
         // 白名单运算符脱糖：左侧为自定义类型（struct ∪ 自创标量）时映射为同名方法调用（a1）。
         // 脱糖发生在 parser 归一化阶段，IR / 解释器看到的仍是普通 Call（修饰名自由函数）。
         if let ExprKind::Binary { op, lhs, rhs } = &expr.kind {
             if let Some(operator) = operator_for_binop(*op) {
                 let mut object = (**lhs).clone();
                 let mut arg = (**rhs).clone();
-                norm_expr(&mut object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
-                norm_expr(&mut arg, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(&mut object, env, ctx)?;
+                norm_expr(&mut arg, env, ctx)?;
                 let lhs_ty = infer_type(&object, env, methods, fields);
                 let rhs_ty = infer_type(&arg, env, methods, fields);
                 let is_custom_type = |ty: &Option<Type>| {
@@ -2170,7 +2531,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         args: vec![arg],
                         op: Some(operator),
                     };
-                    return norm_expr(expr, env, methods, fields, structs, fmt_methods, custom_scalar_names);
+                    return norm_expr(expr, env, ctx);
                 }
                 if is_custom_type(&rhs_ty) {
                     return Err(ParseError {
@@ -2196,7 +2557,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         if let ExprKind::Unary { op, operand } = &expr.kind {
             if let Some(operator) = operator_for_unop(*op) {
                 let mut object = (**operand).clone();
-                norm_expr(&mut object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(&mut object, env, ctx)?;
                 let ty = infer_type(&object, env, methods, fields);
                 if !matches!(&ty, Some(Type::Named(n)) if structs.contains(n)) {
                     expr.kind = ExprKind::Unary {
@@ -2222,16 +2583,16 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         args: Vec::new(),
                         op: Some(operator),
                     };
-                    return norm_expr(expr, env, methods, fields, structs, fmt_methods, custom_scalar_names);
+                    return norm_expr(expr, env, ctx);
                 }
             }
         }
         match &mut expr.kind {
             ExprKind::MethodCall { object, name, args, op } => {
                 let origin = *op;
-                norm_expr(object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(object, env, ctx)?;
                 for a in args.iter_mut() {
-                    norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(a, env, ctx)?;
                 }
                 let receiver = infer_type(object, env, methods, fields).ok_or_else(|| ParseError {
                     pos: expr.pos,
@@ -2301,6 +2662,12 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         return Err(ParseError { pos: expr.pos, message });
                     }
                 };
+                if name == "default" && defaults.contains_key(&ty_name) {
+                    return Err(ParseError {
+                        pos: expr.pos,
+                        message: format!("构造函数须用 default({}, ...) 调用，不能用 '.'", ty_name),
+                    });
+                }
                 let info = methods.get(&(ty_name.clone(), name.clone())).ok_or_else(|| {
                     let message = match origin {
                         Some(op) => format!(
@@ -2327,7 +2694,74 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             }
             ExprKind::Call { name, args } => {
                 for a in args.iter_mut() {
-                    norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(a, env, ctx)?;
+                }
+                // `default(X, args...)`：类型名首参不参与运行期传参，按剩余实参静态类型精确重载决议。
+                if name == "default" {
+                    if let Some(Expr { kind: ExprKind::Var(ty_name), .. }) = args.first() {
+                        let arg_types: Vec<Option<Type>> = args[1..]
+                            .iter()
+                            .map(|a| infer_type(a, env, methods, fields))
+                            .collect();
+                        let shown_args = arg_types
+                            .iter()
+                            .map(|t| t.as_ref().map(|x| x.to_string()).unwrap_or_else(|| "?".to_owned()))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if let Some(candidates) = defaults.get(ty_name) {
+                            let mut matched: Option<&DefaultCtorInfo> = None;
+                            let mut ambiguous = false;
+                            for c in candidates {
+                                if c.param_types.len() != arg_types.len() {
+                                    continue;
+                                }
+                                if c.param_types
+                                    .iter()
+                                    .zip(arg_types.iter())
+                                    .all(|(p, a)| a.as_ref() == Some(p))
+                                {
+                                    if matched.is_some() {
+                                        ambiguous = true;
+                                    }
+                                    matched = Some(c);
+                                }
+                            }
+                            let candidate_list = candidates
+                                .iter()
+                                .map(|c| c.signature.clone())
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            if ambiguous {
+                                return Err(ParseError {
+                                    pos: expr.pos,
+                                    message: format!(
+                                        "default({}, {}) 匹配多个构造函数；候选：{}",
+                                        ty_name, shown_args, candidate_list
+                                    ),
+                                });
+                            }
+                            let Some(chosen) = matched else {
+                                return Err(ParseError {
+                                    pos: expr.pos,
+                                    message: format!(
+                                        "default({}, {}) 无匹配构造函数；候选：{}",
+                                        ty_name, shown_args, candidate_list
+                                    ),
+                                });
+                            };
+                            let callee = chosen.mangled.clone();
+                            let rest = args[1..].to_vec();
+                            *name = callee;
+                            *args = rest;
+                            return Ok(());
+                        }
+                        if structs.contains(ty_name) {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!("类型 '{}' 没有 default 构造函数", ty_name),
+                            });
+                        }
+                    }
                 }
                 if name == "print" {
                     // `__fmt__`：有显式方法则脱糖为字符串调用；struct 无方法走 IR/解释器默认格式；
@@ -2346,7 +2780,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                     },
                                     pos: print_pos,
                                 };
-                                norm_expr(a, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                                norm_expr(a, env, ctx)?;
                             } else if custom_scalar_names.contains(&ty) {
                                 return Err(ParseError {
                                     pos: print_pos,
@@ -2361,6 +2795,12 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 }
                 if let Some((ty_name, method)) = name.split_once("::") {
                     if structs.contains(ty_name) {
+                        if method == "default" && defaults.contains_key(ty_name) {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!("构造函数须用 default({}, ...) 调用，不能用 '::'", ty_name),
+                            });
+                        }
                         let info = methods.get(&(ty_name.to_owned(), method.to_owned())).ok_or_else(|| {
                             ParseError {
                                 pos: expr.pos,
@@ -2380,20 +2820,20 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             }
             ExprKind::FieldAccess { object, .. }
             | ExprKind::Unary { operand: object, .. } => {
-                norm_expr(object, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(object, env, ctx)?;
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                norm_expr(lhs, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
-                norm_expr(rhs, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                norm_expr(lhs, env, ctx)?;
+                norm_expr(rhs, env, ctx)?;
             }
             ExprKind::StructLiteral { fields: inits, .. } => {
                 for (_, v) in inits.iter_mut() {
-                    norm_expr(v, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(v, env, ctx)?;
                 }
             }
             ExprKind::VecLiteral { items } => {
                 for v in items.iter_mut() {
-                    norm_expr(v, env, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(v, env, ctx)?;
                 }
             }
             _ => {}
@@ -2404,47 +2844,51 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     fn norm_block(
         block: &mut Block,
         env: &HashMap<String, Type>,
-        methods: &HashMap<(String, String), MethodInfo>,
-        fields: &HashMap<String, HashMap<String, Type>>,
-        structs: &std::collections::HashSet<String>,
-        fmt_methods: &std::collections::HashSet<String>,
-        custom_scalar_names: &std::collections::HashSet<String>,
+        ctx: &NormCtx<'_>,
     ) -> Result<(), ParseError> {
         let mut local = env.clone();
         for stmt in &mut block.stmts {
             match stmt {
                 Stmt::Let(decl) => {
-                    norm_expr(&mut decl.init, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(&mut decl.init, &local, ctx)?;
                     local.insert(decl.name.clone(), decl.ty.clone());
                 }
-                Stmt::Return { value: Some(e), .. } => norm_expr(e, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
+                Stmt::Return { value: Some(e), .. } => norm_expr(e, &local, ctx)?,
                 Stmt::If { cond, then, otherwise, .. } => {
-                    norm_expr(cond, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
-                    norm_block(then, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(cond, &local, ctx)?;
+                    norm_block(then, &local, ctx)?;
                     if let Some(o) = otherwise {
-                        norm_block(o, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                        norm_block(o, &local, ctx)?;
                     }
                 }
                 Stmt::While { cond, body, .. } => {
-                    norm_expr(cond, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
-                    norm_block(body, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_expr(cond, &local, ctx)?;
+                    norm_block(body, &local, ctx)?;
                 }
-                Stmt::Throw { value, .. } => norm_expr(value, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
+                Stmt::Throw { value, .. } => norm_expr(value, &local, ctx)?,
                 Stmt::Try { body, catches, .. } => {
-                    norm_block(body, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                    norm_block(body, &local, ctx)?;
                     for c in catches {
                         let mut cenv = local.clone();
                         cenv.insert(c.var.clone(), c.ty.clone());
-                        norm_block(&mut c.body, &cenv, methods, fields, structs, fmt_methods, custom_scalar_names)?;
+                        norm_block(&mut c.body, &cenv, ctx)?;
                     }
                 }
-                Stmt::Expr(e) => norm_expr(e, &local, methods, fields, structs, fmt_methods, custom_scalar_names)?,
+                Stmt::Expr(e) => norm_expr(e, &local, ctx)?,
                 _ => {}
             }
         }
         Ok(())
     }
 
+    let ctx = NormCtx {
+        methods: &methods,
+        fields: &struct_fields,
+        structs: &custom_type_names,
+        fmt_methods: &fmt_methods,
+        custom_scalar_names: &custom_scalar_names,
+        defaults: &defaults,
+    };
     let empty = HashMap::new();
     for item in &mut program.items {
         match item {
@@ -2453,7 +2897,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 for p in &f.params {
                     env.insert(p.name.clone(), p.ty.clone());
                 }
-                norm_block(&mut f.body, &env, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?;
+                norm_block(&mut f.body, &env, &ctx)?;
             }
             Item::Impl(block) => {
                 for m in &mut block.methods {
@@ -2466,10 +2910,10 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         };
                         env.insert(p.name.clone(), ty);
                     }
-                    norm_block(&mut m.body, &env, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?;
+                    norm_block(&mut m.body, &env, &ctx)?;
                 }
             }
-            Item::Var(v) => norm_expr(&mut v.init, &empty, &methods, &struct_fields, &custom_type_names, &fmt_methods, &custom_scalar_names)?,
+            Item::Var(v) => norm_expr(&mut v.init, &empty, &ctx)?,
             _ => {}
         }
     }
@@ -2828,5 +3272,135 @@ mod tests {
             _ => None,
         }).unwrap();
         assert_eq!(main.body.stmts.len(), 3, "链式 Vec 方法不应再报接收者类型错误");
+    }
+
+    #[test]
+    fn inline_methods_and_default_desugar_to_struct_and_impl() {
+        let src = r#"
+            class Point {
+                x: i32,
+                y: i32,
+                fn sum(self) -> i32 { return self.x + self.y; }
+                fn default(x: i32, y: i32) {
+                    self.x = x;
+                    self.y = y;
+                }
+            }
+            fn main() {
+                let p: Point = default(Point, 1, 2);
+                print(p.sum());
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let text = format!("{:?}", program);
+        assert!(text.contains("__impl_Point_sum"), "内联方法应归一化为 impl 方法: {}", text);
+        assert!(text.contains("__impl_Point_default$1"), "default 应带签名序号: {}", text);
+        let ctor = program.items.iter().find_map(|it| match it {
+            Item::Impl(b) if b.type_name == "Point" => b.methods.iter().find(|m| m.name == "default$1"),
+            _ => None,
+        }).unwrap();
+        assert_eq!(ctor.ret, Some(Type::Named("Point".to_owned())));
+        assert!(matches!(
+            ctor.body.stmts.last(),
+            Some(Stmt::Return { value: Some(Expr { kind: ExprKind::StructLiteral { .. }, .. }), .. })
+        ), "构造体末尾应补 struct 字面量 return");
+    }
+
+    #[test]
+    fn default_ctor_rejects_missing_field() {
+        let src = "struct P { x: i32, y: i32 } impl P { fn default(x: i32) { self.x = x; } } fn main() {}";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("缺少") && err.message.contains("y"), "{}", err.message);
+    }
+
+    #[test]
+    fn default_ctor_rejects_self_construction_and_self_read() {
+        let cases = [
+            "struct P { x: i32 } impl P { fn default() { let p: P = P { x: 1 }; self.x = p.x; } } fn main() {}",
+            "struct P { x: i32 } impl P { fn default() { let p: P = default(P, 1); self.x = 1; } } fn main() {}",
+            "struct P { x: i32, y: i32 } impl P { fn default() { self.x = 1; self.y = self.x; } } fn main() {}",
+            "struct P { x: i32 } impl P { fn default() { if true { self.x = 1; } } } fn main() {}",
+        ];
+        for src in cases {
+            let tokens = Lexer::new(src).tokenize().unwrap();
+            assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
+        }
+    }
+
+    #[test]
+    fn default_ctor_overloads_resolve_by_exact_type() {
+        let src = r#"
+            struct P { v: i32 }
+            impl P {
+                fn default(n: i32) { self.v = n; }
+                fn default(s: string) { self.v = 2; }
+                fn default(n: i64) { self.v = 7; }
+            }
+            fn main() {
+                let a: P = default(P, 1);
+                let b: P = default(P, "abc");
+                let c: P = default(P, 9i64);
+                print(a.v + b.v + c.v);
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let text = format!("{:?}", program);
+        for n in 1..=3 {
+            assert!(
+                text.contains(&format!("__impl_P_default${}", n)),
+                "应生成 default${} 修饰名: {}",
+                n,
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn default_ctor_overload_errors_list_candidates() {
+        let src = r#"
+            struct P { v: i32 }
+            impl P {
+                fn default(n: i32) { self.v = n; }
+                fn default(s: string) { self.v = 1; }
+            }
+            fn main() { let p: P = default(P, true); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("候选"), "错误应列候选签名: {}", err.message);
+        assert!(err.message.contains("default(i32)"), "{}", err.message);
+        assert!(err.message.contains("default(string)"), "{}", err.message);
+    }
+
+    #[test]
+    fn default_ctor_error_class_assigns_flattened_message() {
+        let src = r#"
+            class Boom : Error {
+                code: i32,
+                fn default(code: i32) {
+                    self.message = "boom";
+                    self.code = code;
+                }
+            }
+            fn main() {
+                try {
+                    throw default(Boom, 7);
+                } catch e: Boom {
+                    print(e.message + ":" + to_string(e.code));
+                }
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let def = program.items.iter().find_map(|it| match it {
+            Item::Struct(d) if d.name == "Boom" => Some(d),
+            _ => None,
+        }).unwrap();
+        assert_eq!(def.fields.len(), 2, "异常类字段含平铺 message");
+        let text = format!("{:?}", program);
+        assert!(text.contains("__impl_Boom_default$1"), "{}", text);
     }
 }
