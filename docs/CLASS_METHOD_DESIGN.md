@@ -86,7 +86,9 @@ impl Point { fn sum(self) -> i32 { ... } }
 - 混合字段对拍暴露的既有缝隙已按独立 `fix` commit 修复：`wasm::StructNew` 原按
   `字段数 * 4` 分配且所有字段走 `i32.store`，含 `i64` 字段时 wasm 校验失败；现改用 IR
   规范 `StructInfo.size` 分配，并按字段 IR 类型选择 `i32.store` / `i64.store`，与
-  `StructCopy` 一致。详见 `KNOWN_ISSUES.md` ISSUE-20。
+  `StructCopy` 一致。后续 plain struct 直接断言又暴露 `FieldStore` 对 `i64` 写入同样误用
+  `i32.store`，已通过给 `FieldStore` 携带字段类型修复。详见 `KNOWN_ISSUES.md` ISSUE-20、
+  ISSUE-21。
 - `docs/WASM_MEMORY_LAYOUT.md` 的 struct 区与 `ERR_MATCH_BITS` 地址表本轮不动，只补注
   “class 方法轮未改布局”。
 

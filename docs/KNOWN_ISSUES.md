@@ -25,6 +25,7 @@
 | ISSUE-18 | 函数重载仅 `default` 构造函数支持；普通 impl 方法与自由函数重载未支持 | **开放**（有意收窄，class 轮只落 default 重载） |
 | ISSUE-19 | `default` 构造函数体只接受函数体顶层的 `self.field = expr;`；嵌套条件赋值未支持 | **开放**（有意收窄，class 轮登记；诊断明确拒绝，不静默忽略） |
 | ISSUE-20 | wasm `StructNew` 按字段数×4 分配且全用 `i32.store`，含 `i64` 字段时 wasm 校验失败 | **已修复**（class 轮混合字段对拍暴露，独立 fix commit） |
+| ISSUE-21 | wasm `FieldStore` 对 `i64` 字段写入用 `i32.store`，plain struct 字段赋值校验失败 | **已修复**（ISSUE-20 后续直接断言暴露，独立 fix commit） |
 
 ---
 
@@ -521,6 +522,20 @@
   选择 `i64.store`（memarg 对齐 3），其余保持 `i32.store`。
 - **验收**：`class_methods_smoke.rs` 的 `mixed_fields_class_layout_matches_three_backends`
   含 `i32 / string / i64 / Vec<string>` 与 `size_of()`，三端逐字节对拍通过。
+- **状态**：已修复，独立提交。
+
+---
+
+## ISSUE-21：wasm `FieldStore` 对 `i64` 字段用 `i32.store` ✅ 已修复（ISSUE-20 后续直接断言）
+
+- **复现**：`struct Wide { a: i32, b: i64, c: string }` + `w.b = 9i64;`，仅 `-m pkg` 报
+  `type mismatch: expected i32, found i64`；plain struct（无 class/default）同样复现。
+- **根因**：`Instr::FieldStore` 原不携带字段类型，wasm codegen 无条件 `i32.store`；
+  IR lowering 处已知 `fty` 但未向下传递。
+- **修复**：`FieldStore` 增加 `ty: IrType`，lowering 从字段描述写入；wasm codegen 按
+  `IrType::I64` 选择 `i64.store`（memarg 对齐 3），其余保持 `i32.store`；native codegen 忽略该字段。
+- **验收**：`sizeof_smoke.rs::plain_struct_with_i64_field_sizeof_and_field_io_match_three_backends`
+  对 plain struct 的 `size_of()` + i64 字段读/写做三端直接断言，不再只靠 class 混合用例间接覆盖。
 - **状态**：已修复，独立提交。
 
 ---
