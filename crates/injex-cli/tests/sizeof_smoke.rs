@@ -10,6 +10,10 @@ use std::process::{Command, Output};
 
 const SOURCE: &str = "struct S { p: string, x: i32 }\nfn main() { print(size_of(S)); }\n";
 
+/// 不涉 class 的 plain struct + i64 字段：size_of 与字段读写的三端直接断言。
+/// 曾暴露 wasm `StructNew` / `FieldStore` 对 i64 字段误用 `i32.store`（ISSUE-20 / 21）。
+const WIDE_SOURCE: &str = "struct Wide { a: i32, b: i64, c: string }\nfn main() { print(size_of(Wide)); let w: Wide = Wide { a: 1, b: 2i64, c: \"x\" }; print(w.a); print(w.b); print(w.c); w.b = 9i64; print(w.b); }\n";
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("injex-sizeof-{}-{}", tag, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -17,9 +21,9 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn source(dir: &Path) -> PathBuf {
+fn source(dir: &Path, text: &str) -> PathBuf {
     let file = dir.join("case.ix");
-    fs::write(&file, SOURCE).unwrap();
+    fs::write(&file, text).unwrap();
     file
 }
 
@@ -53,13 +57,11 @@ fn native_build_mode() -> &'static str {
     }
 }
 
-#[test]
-fn size_of_is_identical_across_interpreter_native_and_package() {
-    let dir = temp_dir("three_way");
-    let src = source(&dir);
+fn run_three(tag: &str, text: &str) -> (String, String, String) {
+    let dir = temp_dir(tag);
+    let src = source(&dir, text);
 
     let interpreted = assert_ok(&cli(&["run", src.to_str().unwrap()]), "injex run");
-    assert_eq!(interpreted.trim(), "8", "解释器 size_of 错误: {}", interpreted);
 
     let exe = dir.join(format!("case{}", std::env::consts::EXE_SUFFIX));
     assert_ok(
@@ -68,7 +70,6 @@ fn size_of_is_identical_across_interpreter_native_and_package() {
     );
     let native = Command::new(&exe).output().expect("运行原生产物应成功");
     let native_out = assert_ok(&native, "原生产物");
-    assert_eq!(native_out.trim(), "8", "原生 size_of 错误: {}", native_out);
 
     let pkg = dir.join("case.injx");
     assert_ok(
@@ -80,5 +81,28 @@ fn size_of_is_identical_across_interpreter_native_and_package() {
         .output()
         .expect("运行 injex-runtime 应成功");
     let package_out = assert_ok(&package, "injx 包");
-    assert_eq!(package_out.trim(), "8", "WASM 包 size_of 错误: {}", package_out);
+
+    (
+        interpreted.replace("\r\n", "\n"),
+        native_out.replace("\r\n", "\n"),
+        package_out.replace("\r\n", "\n"),
+    )
+}
+
+#[test]
+fn size_of_is_identical_across_interpreter_native_and_package() {
+    let (interp, native, wasm) = run_three("three_way", SOURCE);
+    assert_eq!(interp.trim(), "8", "解释器 size_of 错误: {}", interp);
+    assert_eq!(native.trim(), "8", "原生 size_of 错误: {}", native);
+    assert_eq!(wasm.trim(), "8", "WASM 包 size_of 错误: {}", wasm);
+}
+
+/// plain struct（无 class / default）含 i64 字段：size_of + 字段读写三端逐字节对拍。
+#[test]
+fn plain_struct_with_i64_field_sizeof_and_field_io_match_three_backends() {
+    let expected = "24\n1\n2\nx\n9\n";
+    let (interp, native, wasm) = run_three("wide_i64", WIDE_SOURCE);
+    assert_eq!(interp, expected, "解释器输出错误: {}", interp);
+    assert_eq!(native, expected, "native 输出错误: {}", native);
+    assert_eq!(wasm, expected, "wasm 输出错误: {}", wasm);
 }
