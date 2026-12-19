@@ -2,12 +2,12 @@
 //!
 //! 覆盖：
 //! 1. 递归下降解析（引号字段、"" 转义、CRLF）与 write 回环 —— 三端逐字节对拍；
-//! 2. 124/125 字节字段边界与固定结果区 148/149 段边界 —— 解释器/native 对拍，
+//! 2. 252/253 字节字段边界与固定结果区 74/75 段边界 —— 三端对拍，
 //!    超限走可 catch 的 `InvalidArgument`，不静默截断。
 //!
-//! wasm 说明：`124 字节 string 槽` 是 `docs/STRING_API_DESIGN.md` 已登记的已知限制；
-//! wasm 编译期把超长字符串字面量截断到 124 字节，故 125 字节/149 段的“超限抛错”
-//! 在 wasm 上无法由 `.ix` 字面量触发，待“堆分配 string 轮”解除。该项不参与三端对拍。
+//! 旧 295/297B 分段字面量已被 74/75 段（147/149B）夹具取代；295/297B 字面量
+//! 本身超过 252B 槽，wasm 侧会在函数入口抛 `InvalidArgument`，解释器/native 仍
+//! 按长字面量继续运行，该差异见 `string_api_smoke.rs::long_literal_wasm_diff`。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -171,37 +171,42 @@ fn csv_source_lib_functional_three_backends() {
 }
 
 fn write_boundary_fixture(dir: &Path) -> PathBuf {
-    let f124 = "a".repeat(124);
-    let f125 = "b".repeat(125);
-    // 148 段正好压线；149 段越界。用逐行单字段，避免整行超过 124 字节的字符串槽限制。
-    let seg148 = (0..148).map(|_| "x").collect::<Vec<_>>().join("\\n");
-    let seg149 = (0..149).map(|_| "y").collect::<Vec<_>>().join("\\n");
+    let f252 = "a".repeat(252);
+    // 74 段正好压线；75 段越界。用逐行单字段，避免整行超过 252 字节的字符串槽限制。
+    let seg74 = (0..74).map(|_| "x").collect::<Vec<_>>().join("\\n");
+    let seg75 = (0..75).map(|_| "y").collect::<Vec<_>>().join("\\n");
 
     let src = format!(
         r#"fn main() {{
     try {{
-        let x: Vec<string> = str_split("{f124}", ",");
-        print("at124", x.len());
+        let x: Vec<string> = str_split("{f252}", ",");
+        print("at252", x.len());
     }} catch e: InvalidArgument {{
-        print("at124", "caught-limit");
+        print("at252", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{f125}", ",");
-        print("at125", x.len());
+        let v: Vec<u8> = [];
+        let i: i32 = 0;
+        while i < 253 {{
+            v.push(i32_to_u8(98));
+            i = i + 1;
+        }}
+        let x: Vec<string> = str_split(str_from_bytes(v), ",");
+        print("at253", x.len());
     }} catch e: InvalidArgument {{
-        print("at125", "caught-limit");
+        print("at253", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{seg148}", "\n");
-        print("seg148", x.len());
+        let x: Vec<string> = str_split("{seg74}", "\n");
+        print("seg74", x.len());
     }} catch e: InvalidArgument {{
-        print("seg148", "caught-limit");
+        print("seg74", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{seg149}", "\n");
-        print("seg149", x.len());
+        let x: Vec<string> = str_split("{seg75}", "\n");
+        print("seg75", x.len());
     }} catch e: InvalidArgument {{
-        print("seg149", "caught-limit");
+        print("seg75", "caught-limit");
     }}
     print("done");
 }}
@@ -212,14 +217,14 @@ fn write_boundary_fixture(dir: &Path) -> PathBuf {
     file
 }
 
-const BOUNDARY_EXPECTED: &str = "at124 1\n\
-                                 at125 caught-limit\n\
-                                 seg148 148\n\
-                                 seg149 caught-limit\n\
+const BOUNDARY_EXPECTED: &str = "at252 1\n\
+                                 at253 caught-limit\n\
+                                 seg74 74\n\
+                                 seg75 caught-limit\n\
                                  done\n";
 
 #[test]
-fn csv_boundaries_interp_native() {
+fn csv_boundaries_three_backends() {
     let work = temp_dir("boundary");
     let fixture = write_boundary_fixture(&work);
     let fixture = fixture.to_str().unwrap();
@@ -230,6 +235,32 @@ fn csv_boundaries_interp_native() {
         BOUNDARY_EXPECTED,
         "解释器边界输出错误: {}",
         interp
+    );
+
+    let pkg = work.join("csv_boundary.injx");
+    ok(
+        &run_cli(&[
+            "build",
+            fixture,
+            "-m",
+            "pkg",
+            "-o",
+            pkg.to_str().unwrap(),
+        ]),
+        "build -m pkg（csv 边界）",
+    );
+    let wasm = ok(
+        &Command::new(runtime_bin())
+            .arg(&pkg)
+            .output()
+            .expect("injx 包应可运行"),
+        "injx 包（csv 边界）",
+    );
+    assert_eq!(
+        norm(&wasm),
+        norm(&interp),
+        "wasm 边界输出与解释器不一致: {}",
+        wasm
     );
 
     let exe = work.join(format!("csv_boundary{}", std::env::consts::EXE_SUFFIX));

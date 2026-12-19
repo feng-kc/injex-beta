@@ -118,12 +118,12 @@ use symbiosis;
 | `parse_i32(s)` / `parse_i64(s)` / `parse_f64(s)` | `(string) -> i32` / `i64` / `f64`；拒首尾空白，失败抛 `InvalidArgument` |
 | `to_string(x)` | `(i32 / i64 / u8 / f64 / bool) -> string`；f64 固定 6 位 |
 | `str_escape(s)` / `str_unescape(s)` | `(string) -> string`；仅 `\n` `\t` `\r` `\"` `\\` 五种转义，非法转义抛 `InvalidArgument` |
-| `str_split(s, sep)` | `(string, string) -> Vec<string>`；空分隔符 / 单段超 124 字节抛 `InvalidArgument` |
+| `str_split(s, sep)` | `(string, string) -> Vec<string>`；空分隔符 / 单段超 252 字节抛 `InvalidArgument` |
 | `str_bytes(s)` | `(string) -> Vec<u8>`，按字节恒等复制 |
 | `str_from_bytes(b)` | `(Vec<u8>) -> string`；不校验 UTF-8，空 Vec 返回空串 |
 
 字符串一律按 **UTF-8 字节序列**处理：索引/切片单位为字节，非法 UTF-8 不校验。
-Vec 返回 ABI 与 124 字节分段上限见 `docs/VEC_WASM_ABI_DESIGN.md`；完整 API 状态见
+Vec 返回 ABI 与 252 字节分段上限见 `docs/VEC_WASM_ABI_DESIGN.md`；完整 API 状态见
 `docs/STRING_API_DESIGN.md` 与 `LIB_DESIGN.md` §15.2.2。
 
 8 个 `math_*` 内建的参数与返回值一律 `f64`，与整数**不做隐式转换**（传 `i32` 报错）；

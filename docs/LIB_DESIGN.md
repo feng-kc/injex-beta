@@ -537,7 +537,7 @@ runtime 语义。
 - **阶段 1 csv 已落地**：`tests/libsrc/csv.ix` 以递归下降实现 `parse/nrows/field_at/write`，
   公开 API 采用扁平行主序 `Vec<string>`，`write(fields, cols)` 按列数还原。
 - **阶段 2 ini/properties 已落地**：`tests/libsrc/ini.ix`、`tests/libsrc/properties.ix`
-  覆盖重复 key（后者覆盖前者）、空值、值内含 `=`/`:`、注释与 124/148 边界；三端
+  覆盖重复 key（后者覆盖前者）、空值、值内含 `=`/`:`、注释与 252/74 边界；三端
   smoke 见 `crates/injex-cli/tests/ini_properties_source_lib_smoke.rs`。该阶段同时修复
   wasm 字符串内建结果槽别名（结果复制到轮转池）。
 - **阶段 3 json 已落地**：`tests/libsrc/json.ix` 以显式栈迭代解析实现 `parse/lookup/write`，
@@ -580,7 +580,7 @@ runtime 语义。
     `kind=s@comment`、`kind=s@decl`，保留以保 write 回环。
   - **有意收窄**：DOCTYPE 内部子集、命名空间展开、HTML 裸 void 标签（`<br>` 无 `/`）、
     无引号属性值——本期不覆盖，避免语法膨胀。
-  - **还债轮输入清单（html/xml 收官后启动，本轮不动）**：ISSUE-14 帧隔离、124 字节槽、
+  - **还债轮输入清单（html/xml 收官后启动，本轮不动）**：ISSUE-14 帧隔离、252 字节槽、
     `Vec<Vec<T>>` 缺口、`js_fail` 降级路径、wasm 内存地图边界复核。
 - **阶段 6 html/xml 已落地，filetypes 收官**：`tests/libsrc/html.ix` 以字符扫描直出扁平
   token 行实现 `parse/lookup/attr/write`；属性以 `s@attr` 编进主序、元素 `e{/e}/e/`、
@@ -592,8 +592,8 @@ runtime 语义。
   方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
   保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。
 - 验收口径：`crates/injex-cli/tests/csv_source_lib_smoke.rs` 中，CSV 读写回环三端逐字节
-  对拍；124/125 字节与 148/149 段边界在解释器/native 对拍并断言超限抛
-  `InvalidArgument`；wasm 因下述编译期截断语义限制不参与超长字面量边界对拍。
+  对拍；252/253 字节与 74/75 段边界三端对拍并断言超限抛 `InvalidArgument`；
+  超长字面量的 wasm 差异见 §15.2.3。
 
 #### 15.2.1 字符串 API 需求清单（已拍板，全部实施）
 
@@ -625,12 +625,12 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 | 2 | `str_at(s, i)` | `u8` | 已实施，越界抛 `InvalidArgument` |
 | 3 | `str_slice(s, a, b)` | `string` | 已实施，按字节 `[a,b)` |
 | 4 | `str_find(s, sub)` | `i32` | 已实施，未命中 `-1` |
-| 5 | `str_split(s, sep)` | `Vec<string>` | 已实施；空分隔符 / 单段超 124 字节抛 `InvalidArgument` |
+| 5 | `str_split(s, sep)` | `Vec<string>` | 已实施；空分隔符 / 单段超 252 字节抛 `InvalidArgument` |
 | 6 | `str_trim(s)` | `string` | 已实施，仅 ASCII 空白 |
 | 7 | `parse_i32(s)` / `parse_i64(s)` / `parse_f64(s)` | `i32` / `i64` / `f64` | 已实施，拒首尾空白，失败抛异常 |
 | 8 | `to_string(x)`（i32/i64/u8/f64/bool 五重载） | `string` | 已实施，f64 固定 6 位与 `print` 对齐 |
 | 9 | `str_escape(s)` / `str_unescape(s)` | `string` | 已实施，仅现有 5 种转义 |
-| 10 | `str_bytes(s)` / `str_from_bytes(b)` | `Vec<u8>` / `string` | 已实施；空 Vec 返回空串，超 124 字节抛 `InvalidArgument` |
+| 10 | `str_bytes(s)` / `str_from_bytes(b)` | `Vec<u8>` / `string` | 已实施；空 Vec 返回空串，超 252 字节抛 `InvalidArgument` |
 
 10 类共 18 个具体 callee（上表 15 个标量名，加 `str_split` / `str_bytes` /
 `str_from_bytes`）已在 `docs/STRING_API_DESIGN.md` 与 `docs/VEC_WASM_ABI_DESIGN.md`
@@ -645,34 +645,29 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 | --- | --- | --- |
 | 1 | wasm Vec 返回 ABI | **方案 A：固定结果区 + 返回描述符指针**；宿主写 `{data_ptr,len,cap}`，import 只返回 `i32` 错误标志。 |
 | 2 | 结果区超限 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
-| 3 | `str_split` 单段超过 124 字节 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
-| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>124 字节）抛 `InvalidArgument`。 |
+| 3 | `str_split` 单段超过 252 字节 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
+| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>252 字节）抛 `InvalidArgument`。 |
 | 5 | `Vec<u8>` 元素布局 | wasm/native 均按 4 字节槽承载 `u8`，低 8 位为字节值，不是 1 字节紧凑数组。 |
 | 6 | `Vec<T>.get(i)` 越界 | 抛可 catch 的 `InvalidArgument`，含负数下标；解释器/native/wasm 三端一致。 |
 
-**已知限制**：当前 string 槽内容上限为 124 字节，`str_split` 段数上限为 148 段
-（数据区 1996 个指针槽与字符串槽区 148 个槽取小者）。这是已知限制而非最终语义；
-将来“堆分配 string 轮”会解除这两项上限。`filetypes` 的 `.ix` 源码库解析器必须：
+**已知限制**：string 槽内容上限为 252 字节（槽 256B），`str_split` 段数上限为 74 段
+（`STR_VEC_STRING` 区 74 个 256B 槽）。该限制来自还债轮第①项；B-bump / B-free-list
+动态分配永久不支持，将来若需无上限 string 另立独立轮。`filetypes` 的 `.ix` 源码库解析器必须：
 
 - 采用递归下降，依赖 `str_split` / `str_find` / `str_slice` / `parse_*`；
 - 保持完整语义，不降级为 MIME 查表式缩水版；
-- 测试覆盖恰好压线的 124/125 字节分段与固定结果区容量边界，超限走抛错而非绕过。
+- 测试覆盖恰好压线的 252/253 字节分段与 74/75 段固定结果区边界，超限走抛错而非绕过。
 
-##### 已知语义挂账：wasm 超长字符串字面量编译期截断
+##### 已知语义差异：wasm 超长字符串字面量
 
-这是与“124 字节 string 槽上限”并列的**语义分叉限制**，已在用户拍板中从“测试覆盖缺口”
-升格为正式挂账（挂账名：**wasm 超长字符串字面量编译期截断**）：
+> 还债轮第①项后，wasm 不再静默截断超长字面量；差异从“静默截断”改为“wasm 抛错”。
 
-- **现象**：同一个程序，若 `string` 字面量超过 124 字节，解释器与 native 后端在运行时
-  抛可 catch 的 `InvalidArgument`；wasm 后端在**编译期**把该字面量静默截断到 124 字节，
-  既不抛错也不告警。于是同一源码在三后端产生不同行为——这是语义分叉，不是单纯的测试缺口。
-- **根因**：`crates/injex-codegen/src/wasm.rs` 写静态字符串槽时用 `vec![0u8; 128]` 定长缓冲，
-  超长内容被截断；host 侧 `str_host` 的越界校验只覆盖运行时构造的 string（如 `str_split`
-  单段、`str_from_bytes` 输入），覆盖不到编译期已截断的字面量。
-- **影响**：`filetypes` 各阶段无法用 `.ix` 字面量在 wasm 上触发“超长抛错”路径，只能把
-  124/125 与 148/149 边界对拍限定在解释器/native；wasm 侧按截断后的值继续运行。
-- **解除条件**：与 124 字节槽限制一并，在“堆分配 string 轮”把 string 改为可增长堆对象后
-  统一解除；解除前所有 filetypes 解析器必须把该差异写入各自验收口径，不得静默择一。
+- **现象**：`string` 字面量超过 252 字节时，解释器与 native 后端仍按长字面量继续运行；
+  wasm 后端在含该字面量的函数入口抛 `InvalidArgument`（不可由同函数 `catch` 捕获）。
+- **复现**：`string_api_smoke.rs::long_literal_wasm_diff` 用 295/297B 字面量断言
+  解释器/native 输出长度、wasm 运行时非零退出且 stderr 含 `InvalidArgument`。
+- **运行时构造的字符串**：`str_from_bytes` / `str_split` / 拼接 / 内建结果超过 252B
+  时三端统一抛可 catch 的 `InvalidArgument`，不做字面量式差异放行。
 
 #### 15.2.4 Vec\<Vec\<T\>\> 方法推断缺口（json 开工前置拍板）
 

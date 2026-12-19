@@ -15,6 +15,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
+/// string 槽内容上限（字节）。wasm 槽总大小 = `MAX_STR_SLOT + 4`。
+///
+/// 三个后端与 runtime 共用该权威值；超出该长度的字符串值必须抛
+/// 可 catch 的 `InvalidArgument`，不得静默截断。
+pub const MAX_STR_SLOT: usize = 252;
+
+/// `str_split` 固定结果区的 `Vec<string>` 槽数上限。
+pub const MAX_STR_VEC_SEGMENTS: usize = 74;
+
 /// 内置权限类 ID（prelude 权限类在 Rust 侧的表示）。
 ///
 /// 三个内置类分别对应 manifest.toml 的 `[permissions]` 字段；本阶段语法形式

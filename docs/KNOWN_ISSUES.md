@@ -19,6 +19,7 @@
 | ISSUE-12 | json 源码库畸形输入降级为 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（已知限制，filetypes 阶段 3） |
 | ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
 | ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **已修复**（还债轮 1） |
+| ISSUE-15 | wasm string 槽内容上限 124B，超长字面量静默截断 | **已修复**（还债轮 2，上限 252B） |
 
 ---
 
@@ -382,6 +383,32 @@
     与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿。
 - **对 closure/function-value 轮的意义**：真正的帧隔离已就位，闭包捕获变量可绑定到各自调用帧，
   本项不再是该轮前置阻塞。
+
+---
+
+## ISSUE-15：wasm string 槽上限 124B ✅ 已修复（还债轮 2）
+
+> 状态：**已修复**。上限提升到 **252B**（槽 256B），不再是 124B 静默截断。
+> B-bump / B-free-list 动态分配方案永久不支持，若将来需要无上限 string 另立独立轮。
+
+- **修复前**：`MAX_STR_SLOT` 四个落点各自硬编码 124；wasm 静态字面量与拼接结果静默截断，
+  解释器/native 对超长值不设统一上限；`Vec<string>` 固定结果区 148 段。
+- **修复**：
+  - 在 `injex-std` 收敛 `MAX_STR_SLOT = 252` 与 `MAX_STR_VEC_SEGMENTS = 74`，
+    codegen(wasm/native)、runtime、interp 全部引用该单一常量。
+  - wasm 槽 128→256B；CONCAT 迁到 16388；内建池 60256~68448；struct/Vec 区上移约 4KB；
+    `STR_VEC_STRING` 148→74 槽；`STR_HEAP_END` 顶到 16 页末尾 1048576。
+  - `STR_HEAP` 每次 bump 前检查 `SP + 256 <= STR_HEAP_END`，否则抛可 catch 的 `InvalidArgument`。
+  - 用户可见字符串结果（内建 / host API）超过 252B 抛可 catch 的 `InvalidArgument`，不截断。
+  - 内存地图与实测水位（峰值 417 槽 / 106,752B，余 2116 槽）写入
+    `docs/WASM_MEMORY_LAYOUT.md`。
+- **回归证据**：
+  - `string_api_smoke.rs::string_slot_256_bounds_three_backends`：125B、250B 三端通过，
+    253B 三端均捕获 `InvalidArgument`。
+  - `csv/json/ini_properties` 边界夹具改为 252/253B 与 74/75 段并三端对拍。
+  - `string_api_smoke.rs::long_literal_wasm_diff`：295/297B 字面量解释器/native 通过，
+    wasm 在函数入口抛 `InvalidArgument`，差异已登记。
+- **保留限制**：252B 仍是固定上限；无上限字符串要求动态分配，本轮按拍板不实施。
 
 ---
 

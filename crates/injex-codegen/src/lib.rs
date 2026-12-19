@@ -51,6 +51,7 @@ use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 use injex_ir::{
     BinOp, BlockId, Instr, IrType, Module as IxModule, Operand, StructInfo, Terminator, UnOp, VarId,
 };
+use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
 
 /// 代码生成错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2328,7 +2329,7 @@ fn define_str_builtins<'ctx>(
         let len = builder.build_load(i32ty, len_slot, "vec_len_val").map_err(builder_err)?.into_int_value();
         let len64 = builder.build_int_z_extend(len, i64ty, "len64").map_err(builder_err)?;
         let too_long = builder
-            .build_int_compare(IntPredicate::UGT, len64, i64ty.const_int(124, false), "too_long")
+            .build_int_compare(IntPredicate::UGT, len64, i64ty.const_int(MAX_STR_SLOT as u64, false), "too_long")
             .map_err(builder_err)?;
         let ok_bb = ctx.append_basic_block(f, "from_bytes_ok");
         let fail_bb = ctx.append_basic_block(f, "from_bytes_fail");
@@ -2410,7 +2411,7 @@ fn define_str_builtins<'ctx>(
         let count_over = builder.build_int_compare(
             IntPredicate::UGT,
             count,
-            i64ty.const_int(148, false),
+            i64ty.const_int(MAX_STR_VEC_SEGMENTS as u64, false),
             "count_over",
         ).map_err(builder_err)?;
         builder.build_conditional_branch(count_over, too_many, fill_ok).map_err(builder_err)?;
@@ -2438,7 +2439,7 @@ fn define_str_builtins<'ctx>(
         let found_int = builder.build_ptr_to_int(found, i64ty, "found_int").map_err(builder_err)?;
         let start_int = builder.build_ptr_to_int(start, i64ty, "start_int").map_err(builder_err)?;
         let part_len = builder.build_int_sub(found_int, start_int, "part_len").map_err(builder_err)?;
-        let over = builder.build_int_compare(IntPredicate::UGT, part_len, i64ty.const_int(124, false), "part_over").map_err(builder_err)?;
+        let over = builder.build_int_compare(IntPredicate::UGT, part_len, i64ty.const_int(MAX_STR_SLOT as u64, false), "part_over").map_err(builder_err)?;
         builder.build_conditional_branch(over, too_long, emit_part_ok).map_err(builder_err)?;
         builder.position_at_end(emit_part_ok);
         let slot = make_native_string(start, part_len, "part_slot")?;
@@ -2455,7 +2456,7 @@ fn define_str_builtins<'ctx>(
         builder.position_at_end(tail);
         let last = builder.build_load(i8ptr, start_p, "last").map_err(builder_err)?.into_pointer_value();
         let last_len = str_len(last)?;
-        let tail_over = builder.build_int_compare(IntPredicate::UGT, last_len, i64ty.const_int(124, false), "tail_over").map_err(builder_err)?;
+        let tail_over = builder.build_int_compare(IntPredicate::UGT, last_len, i64ty.const_int(MAX_STR_SLOT as u64, false), "tail_over").map_err(builder_err)?;
         builder.build_conditional_branch(tail_over, too_long, tail_ok).map_err(builder_err)?;
         builder.position_at_end(tail_ok);
         let last_slot = make_native_string(last, last_len, "tail_slot")?;

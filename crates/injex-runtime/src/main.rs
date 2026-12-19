@@ -24,10 +24,13 @@ use injex_std::{
 
 mod str_host;
 
+use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
+
 const MANIFEST_NAME: &str = "manifest.toml";
 const WASM_NAME: &str = "code/main.wasm";
 /// 与 codegen 约定一致：symbiosis 字符串槽的内容容量（长度字段偏移）。
-const STR_LEN_OFFSET: i32 = 124;
+const STR_LEN_OFFSET: i32 = MAX_STR_SLOT as i32;
+const STR_SLOT_SIZE: usize = MAX_STR_SLOT + 4;
 /// 字符串内建结果槽（codegen 的 STR_RESULT_SLOT），写 string 槽或标量字节。
 const STR_RESULT_SLOT: i32 = 60000;
 /// Vec 返回字符串内建的固定结果区（与 codegen 一致，见 docs/VEC_WASM_ABI_DESIGN.md）。
@@ -337,7 +340,7 @@ fn lock_ctx<'a>(caller: &'a Caller<'_, HostState>) -> Result<MutexGuard<'a, Host
         .map_err(|e| host_err(format!("宿主上下文锁被污染: {}", e)))
 }
 
-/// 将字符串写入 wasm 线性内存的字符串槽（内容 + 长度字段）。
+/// 将字符串写入 wasm 线性内存的字符串槽（内容 + 长度字段）。异常消息允许截断。
 fn write_string_slot(
     caller: &mut Caller<'_, HostState>,
     memory: &Memory,
@@ -345,7 +348,17 @@ fn write_string_slot(
     cap: i32,
     data: &[u8],
 ) -> Result<(), wasmtime::Error> {
-    let len = data.len().min(cap.max(0) as usize).min(STR_LEN_OFFSET as usize);
+    let len = data.len().min(cap.max(0) as usize).min(MAX_STR_SLOT);
+    write_string_slot_bytes(caller, memory, slot, len, data)
+}
+
+fn write_string_slot_bytes(
+    caller: &mut Caller<'_, HostState>,
+    memory: &Memory,
+    slot: i32,
+    len: usize,
+    data: &[u8],
+) -> Result<(), wasmtime::Error> {
     write_bytes(caller, memory, slot as usize, &data[..len])?;
     write_bytes(
         caller,
@@ -371,7 +384,7 @@ fn write_bytes(
     Ok(())
 }
 
-/// 从 wasm 线性内存的字符串槽读取 UTF-8 字符串（内容 + 偏移 124 处的 u32 长度）。
+/// 从 wasm 线性内存的字符串槽读取 UTF-8 字符串（内容 + 偏移 252 处的 u32 长度）。
 fn read_string_slot(
     caller: &Caller<'_, HostState>,
     memory: &Memory,
@@ -380,13 +393,13 @@ fn read_string_slot(
     let data = memory.data(caller);
     let base = slot as usize;
     let len_offset = base
-        .checked_add(STR_LEN_OFFSET as usize)
+        .checked_add(MAX_STR_SLOT)
         .ok_or_else(|| host_err("字符串槽偏移溢出"))?;
     if len_offset + 4 > data.len() {
         return Err(host_err("symbiosis 字符串槽越界"));
     }
     let len = u32::from_le_bytes(data[len_offset..len_offset + 4].try_into().unwrap()) as usize;
-    if len > STR_LEN_OFFSET as usize || base + len > data.len() {
+    if len > MAX_STR_SLOT || base + len > data.len() {
         return Err(host_err("symbiosis 字符串槽长度非法"));
     }
     String::from_utf8(data[base..base + len].to_vec())
@@ -410,10 +423,10 @@ const EXC_INVALID_ARGUMENT: i32 = 6;
 // prelude 中 UnsupportedPlatform 追加在 Handle 之后，保持既有 ID 不变。
 const EXC_UNSUPPORTED_PLATFORM: i32 = 9;
 
-// 宿主构造的异常实例/字符串槽；远离异常位图区，位于 5 页线性内存内。
+// 宿主构造的异常实例/字符串槽；远离异常位图区，位于 16 页线性内存内。
 const HOST_EXC_NAME_SLOT: i32 = 310000;
-const HOST_EXC_MSG_SLOT: i32 = 310128;
-const HOST_EXC_VALUE: usize = 310256;
+const HOST_EXC_MSG_SLOT: i32 = 310256;
+const HOST_EXC_VALUE: usize = 310512;
 
 /// 检查错误槽是否残留未捕获异常，返回待输出的 "Uncaught T: msg"。
 /// 只在入口函数调用返回后调用一次。
@@ -444,7 +457,7 @@ fn read_i32(store: &Store<HostState>, memory: &Memory, offset: usize) -> Result<
 fn read_slot_string(store: &Store<HostState>, memory: &Memory, slot: i32) -> Result<String> {
     let data = memory.data(store);
     let base = slot as usize;
-    let len_off = base + 124;
+    let len_off = base + MAX_STR_SLOT;
     let bytes = data
         .get(base..len_off)
         .ok_or_else(|| anyhow!("字符串槽越界"))?;
@@ -452,7 +465,7 @@ fn read_slot_string(store: &Store<HostState>, memory: &Memory, slot: i32) -> Res
         let lb = data
             .get(len_off..len_off + 4)
             .ok_or_else(|| anyhow!("字符串槽长度字段越界"))?;
-        (u32::from_le_bytes(lb.try_into().unwrap()) as usize).min(124)
+        (u32::from_le_bytes(lb.try_into().unwrap()) as usize).min(MAX_STR_SLOT)
     };
     Ok(String::from_utf8_lossy(&bytes[..len]).into_owned())
 }
@@ -503,14 +516,15 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
                     // Process 实例：12 字节 {pid:i64, name_ptr:i32}。
                     let base = HOST_LIST_DATA as usize + i * 12;
                     data[base..base + 8].copy_from_slice(&(p.pid as i64).to_le_bytes());
-                    let name_ptr = HOST_LIST_NAMES as usize + i * 128;
+                    let name_ptr = HOST_LIST_NAMES as usize + i * STR_SLOT_SIZE;
                     data[base + 8..base + 12].copy_from_slice(&(name_ptr as u32).to_le_bytes());
-                    // name 字符串槽：128 字节（内容 + 长度@124）。
+                    // name 字符串槽：256 字节（内容 + 长度@252）。
                     let nb = name_ptr;
                     let bytes = p.name.as_bytes();
-                    let len = bytes.len().min(124);
+                    let len = bytes.len().min(MAX_STR_SLOT);
                     data[nb..nb + len].copy_from_slice(&bytes[..len]);
-                    data[nb + 124..nb + 128].copy_from_slice(&(len as u32).to_le_bytes());
+                    data[nb + MAX_STR_SLOT..nb + STR_SLOT_SIZE]
+                        .copy_from_slice(&(len as u32).to_le_bytes());
                 }
             }
             Ok(count)
@@ -569,7 +583,7 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
     // handle_stat(handle_ptr, result_slot, cap, _) -> slot_ptr
     linker.func_wrap(
         "symbiosis", "handle_stat",
-        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
+        |mut caller: Caller<'_, HostState>, handle: i32, slot: i32, _cap: i32, _d: i32| -> wasmtime::Result<i32> {
             let id = {
                 let memory = get_memory(&mut caller)?;
                 let data = memory.data(&caller);
@@ -586,8 +600,17 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
                     return Ok(0);
                 }
             };
+            if text.len() > MAX_STR_SLOT {
+                let err = IxError::InvalidArgument(format!(
+                    "host 字符串结果长度 {} 超过槽上限 {}",
+                    text.len(),
+                    MAX_STR_SLOT
+                ));
+                write_host_exception(&mut caller, &err)?;
+                return Ok(0);
+            }
             let memory = get_memory(&mut caller)?;
-            write_string_slot(&mut caller, &memory, slot, cap, text.as_bytes())?;
+            write_string_slot(&mut caller, &memory, slot, STR_LEN_OFFSET, text.as_bytes())?;
             Ok(slot)
         },
     )?;
@@ -669,7 +692,7 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
 
     linker.func_wrap(
         "symbiosis", "net_request",
-        |mut caller: Caller<'_, HostState>, slot: i32, result_slot: i32, cap: i32, _d: i32| -> wasmtime::Result<i32> {
+        |mut caller: Caller<'_, HostState>, slot: i32, result_slot: i32, _cap: i32, _d: i32| -> wasmtime::Result<i32> {
             let url = { let memory = get_memory(&mut caller)?; read_string_slot(&caller, &memory, slot)? };
             let result = { let ctx = lock_ctx(&caller)?; net_request(&ctx, &url) };
             let body = match result {
@@ -679,8 +702,17 @@ fn register_symbiosis(linker: &mut Linker<HostState>) -> Result<()> {
                     return Ok(0);
                 }
             };
+            if body.len() > MAX_STR_SLOT {
+                let err = IxError::InvalidArgument(format!(
+                    "host 字符串结果长度 {} 超过槽上限 {}",
+                    body.len(),
+                    MAX_STR_SLOT
+                ));
+                write_host_exception(&mut caller, &err)?;
+                return Ok(0);
+            }
             let memory = get_memory(&mut caller)?;
-            write_string_slot(&mut caller, &memory, result_slot, cap, body.as_bytes())?;
+            write_string_slot(&mut caller, &memory, result_slot, STR_LEN_OFFSET, body.as_bytes())?;
             Ok(result_slot)
         },
     )?;
@@ -706,13 +738,13 @@ fn read_str_bytes(caller: &Caller<'_, HostState>, memory: &Memory, slot: i32) ->
     let data = memory.data(caller);
     let base = slot as usize;
     let len_offset = base
-        .checked_add(STR_LEN_OFFSET as usize)
+        .checked_add(MAX_STR_SLOT)
         .ok_or_else(|| host_err("字符串槽偏移溢出"))?;
     if len_offset + 4 > data.len() {
         return Err(host_err("字符串槽越界"));
     }
     let len = u32::from_le_bytes(data[len_offset..len_offset + 4].try_into().unwrap()) as usize;
-    if len > STR_LEN_OFFSET as usize || base + len > data.len() {
+    if len > MAX_STR_SLOT || base + len > data.len() {
         return Err(host_err("字符串槽长度非法"));
     }
     Ok(data[base..base + len].to_vec())
@@ -740,6 +772,13 @@ fn write_str_result(
     let slot = STR_RESULT_SLOT;
     match result {
         str_host::StrResult::Str(bytes) => {
+            if bytes.len() > MAX_STR_SLOT {
+                str_fail(
+                    caller,
+                    format!("string 结果长度 {} 超过槽上限 {}", bytes.len(), MAX_STR_SLOT),
+                )?;
+                return Ok(());
+            }
             write_string_slot(caller, memory, slot, STR_LEN_OFFSET, &bytes)?;
         }
         str_host::StrResult::I32(v) => {
@@ -773,7 +812,8 @@ fn write_str_result(
         }
         str_host::StrResult::VecStrings(parts) => {
             let data_cap = (STR_VEC_DATA_END - STR_VEC_DATA_BASE) as usize;
-            let slot_count = (STR_VEC_STRING_END - STR_VEC_STRING_BASE) as usize / 128;
+            let slot_count = (STR_VEC_STRING_END - STR_VEC_STRING_BASE) as usize / STR_SLOT_SIZE;
+            debug_assert_eq!(slot_count, MAX_STR_VEC_SEGMENTS);
             if parts.len() > slot_count || parts.len() * 4 > data_cap {
                 return Err(host_err(format!(
                     "str_split 结果 {} 段超过结果区上限（最多 {} 段）",
@@ -783,7 +823,7 @@ fn write_str_result(
             }
             let mut ptrs = Vec::with_capacity(parts.len() * 4);
             for (i, part) in parts.iter().enumerate() {
-                let part_slot = STR_VEC_STRING_BASE + (i as i32) * 128;
+                let part_slot = STR_VEC_STRING_BASE + (i as i32) * STR_SLOT_SIZE as i32;
                 write_string_slot(caller, memory, part_slot, STR_LEN_OFFSET, part)?;
                 ptrs.extend_from_slice(&(part_slot as u32).to_le_bytes());
             }

@@ -95,7 +95,7 @@ fn three_backends(fixture: &str, name: &str, expected: &str) {
 }
 
 // 覆盖：嵌套元素、属性（引号）、文本、同名兄弟 [i] 下标、自闭合、实体解码、
-// CDATA、注释、属性读取与 write 回环。源 81 字节，write 输出 81 字节，均在 wasm 124 字节槽内。
+// CDATA、注释、属性读取与 write 回环。源 81 字节，write 输出 81 字节，均在 wasm 252 字节槽内。
 const FIXTURE: &str = r##"import "html";
 
 fn main() {

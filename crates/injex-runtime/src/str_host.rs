@@ -6,6 +6,8 @@
 //!
 //! 本模块只做字节运算，不接触 wasm 线性内存；结果通过 `StrResult` 交回注册层写槽。
 
+use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
+
 /// 宿主侧字符串内建结果：区分写入 string 槽 / i32 / i64 / f64 / u8 值。
 #[derive(Debug, Clone, PartialEq)]
 pub enum StrResult {
@@ -20,8 +22,8 @@ pub enum StrResult {
     VecStrings(Vec<Vec<u8>>),
 }
 
-/// wasm string 槽内容容量（长度字段在偏移 124），与 codegen/runtime 共享。
-pub const STR_SLOT_CAPACITY: usize = 124;
+/// wasm string 槽内容容量（长度字段在偏移 252），与 codegen/runtime 共享。
+pub const STR_SLOT_CAPACITY: usize = MAX_STR_SLOT;
 
 /// 从字节槽内容取 string 参数（这里已是 `&[u8]`，仅做类型边界检查占位）。
 fn bytes_arg<'a>(args: &'a [Vec<u8>], idx: usize, name: &str) -> Result<&'a [u8], String> {
@@ -115,6 +117,13 @@ pub fn call(
                 }
             }
             parts.push(bytes[start..].to_vec());
+            if parts.len() > MAX_STR_VEC_SEGMENTS {
+                return Err(format!(
+                    "str_split 结果 {} 段超过固定结果区上限 {}",
+                    parts.len(),
+                    MAX_STR_VEC_SEGMENTS
+                ));
+            }
             for part in &parts {
                 if part.len() > STR_SLOT_CAPACITY {
                     return Err(format!(

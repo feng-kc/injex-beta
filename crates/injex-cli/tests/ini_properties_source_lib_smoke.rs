@@ -3,11 +3,11 @@
 //! 覆盖用户拍板项：
 //! - 重复键：后者覆盖前者（properties 与 ini 均断言）；
 //! - 空值；值中含 `=` / `:`（首个分隔符切分，其后原样保留）；注释行（`#` / `;`）；
-//! - 124/125 字节与 148/149 段边界：解释器/native 对拍并断言超限抛 `InvalidArgument`；
+//! - 252/253 字节与 74/75 段边界：三端对拍并断言超限抛 `InvalidArgument`；
 //! - 读写回环：解释器 / native / WASM 三端逐字节对拍。
 //!
-//! wasm 不参与超长字面量边界对拍：`docs/LIB_DESIGN.md` 已登记的
-//! “wasm 超长字符串字面量编译期截断”语义限制，待堆分配 string 轮解除。
+//! 超长字面量（>252B）在 wasm 侧函数入口抛 `InvalidArgument`，解释器/native
+//! 仍按长字面量继续运行；差异见 `string_api_smoke.rs::long_literal_wasm_diff`。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -219,35 +219,40 @@ fn ini_three_backends() {
 }
 
 fn write_boundary_fixture(dir: &Path) -> PathBuf {
-    let f124 = "a".repeat(124);
-    let f125 = "b".repeat(125);
-    let seg148 = (0..148).map(|_| "x").collect::<Vec<_>>().join("\\n");
-    let seg149 = (0..149).map(|_| "y").collect::<Vec<_>>().join("\\n");
+    let f252 = "a".repeat(252);
+    let seg74 = (0..74).map(|_| "x").collect::<Vec<_>>().join("\\n");
+    let seg75 = (0..75).map(|_| "y").collect::<Vec<_>>().join("\\n");
     let src = format!(
         r#"fn main() {{
     try {{
-        let x: Vec<string> = str_split("{f124}", ",");
-        print("at124", x.len());
+        let x: Vec<string> = str_split("{f252}", ",");
+        print("at252", x.len());
     }} catch e: InvalidArgument {{
-        print("at124", "caught-limit");
+        print("at252", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{f125}", ",");
-        print("at125", x.len());
+        let v: Vec<u8> = [];
+        let i: i32 = 0;
+        while i < 253 {{
+            v.push(i32_to_u8(98));
+            i = i + 1;
+        }}
+        let x: Vec<string> = str_split(str_from_bytes(v), ",");
+        print("at253", x.len());
     }} catch e: InvalidArgument {{
-        print("at125", "caught-limit");
+        print("at253", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{seg148}", "\n");
-        print("seg148", x.len());
+        let x: Vec<string> = str_split("{seg74}", "\n");
+        print("seg74", x.len());
     }} catch e: InvalidArgument {{
-        print("seg148", "caught-limit");
+        print("seg74", "caught-limit");
     }}
     try {{
-        let x: Vec<string> = str_split("{seg149}", "\n");
-        print("seg149", x.len());
+        let x: Vec<string> = str_split("{seg75}", "\n");
+        print("seg75", x.len());
     }} catch e: InvalidArgument {{
-        print("seg149", "caught-limit");
+        print("seg75", "caught-limit");
     }}
     print("done");
 }}
@@ -258,20 +263,41 @@ fn write_boundary_fixture(dir: &Path) -> PathBuf {
     file
 }
 
-const BOUNDARY_EXPECTED: &str = "at124 1\n\
-                                 at125 caught-limit\n\
-                                 seg148 148\n\
-                                 seg149 caught-limit\n\
+const BOUNDARY_EXPECTED: &str = "at252 1\n\
+                                 at253 caught-limit\n\
+                                 seg74 74\n\
+                                 seg75 caught-limit\n\
                                  done\n";
 
 #[test]
-fn ini_properties_boundaries_interp_native() {
+fn ini_properties_boundaries_three_backends() {
     let work = temp_dir("boundary");
     let fixture = write_boundary_fixture(&work);
     let fixture = fixture.to_str().unwrap();
 
     let interp = ok(&run_cli(&["run", fixture]), "解释器 run（边界）");
     assert_eq!(norm(&interp), BOUNDARY_EXPECTED, "解释器边界输出错误");
+
+    let pkg = work.join("iniprops_boundary.injx");
+    ok(
+        &run_cli(&[
+            "build",
+            fixture,
+            "-m",
+            "pkg",
+            "-o",
+            pkg.to_str().unwrap(),
+        ]),
+        "build -m pkg（边界）",
+    );
+    let wasm = ok(
+        &Command::new(runtime_bin())
+            .arg(&pkg)
+            .output()
+            .expect("injx 包应可运行"),
+        "wasm runtime（边界）",
+    );
+    assert_eq!(norm(&wasm), norm(&interp), "wasm 边界输出与解释器不一致");
 
     let exe = work.join(format!("iniprops_boundary{}", std::env::consts::EXE_SUFFIX));
     ok(

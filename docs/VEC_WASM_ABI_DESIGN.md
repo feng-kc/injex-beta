@@ -1,12 +1,12 @@
 # Vec 在 wasm ABI 的返回布局（已拍板）
 
-> **全局线性内存地图**（各区边界、124 字节槽、固定结果区、`STR_HEAP`、轮转池、空闲带）
+> **全局线性内存地图**（各区边界、252 字节槽、固定结果区、`STR_HEAP`、轮转池、空闲带）
 > 见 [`WASM_MEMORY_LAYOUT.md`](WASM_MEMORY_LAYOUT.md)，后续 closure/read 等分配内存以该地图为准。
 > 本文件只讲 Vec 返回布局，不重复全局地址表。
 
 > 状态：任务 #187 方案对比已完成，用户四项拍板均取推荐：
 > **方案 A（固定结果区 + 返回描述符指针）**、超限抛 `InvalidArgument`、
-> `str_split` 单段超 124 字节抛 `InvalidArgument`、`str_from_bytes` 空 Vec 返回空串。
+> `str_split` 单段超 252 字节抛 `InvalidArgument`、`str_from_bytes` 空 Vec 返回空串。
 > 三项已按该方案实现并通过解释器 / native / wasm+runtime 三端对拍；
 > `filetypes` 的语言层阻塞已解除（库本身仍待独立排期，任务 #165）。
 
@@ -30,7 +30,7 @@
 | 2 | 用户函数返回 `Vec<T>` 时已经按上述描述符指针返回；`ir_val_type` 将 Vec 映射为 `ValType::I32` | `wasm.rs:131-137,200-207` |
 | 3 | 宿主已有“固定结果槽写 Vec 描述符 + 固定数据区写元素”的先例：`handle_read` 写 `HOST_READ_VEC` / `HOST_READ_DATA`，wasm 侧读固定地址作为返回值 | `injex-runtime/src/main.rs:468-469,589-617`；`wasm.rs:1575-1578` |
 | 4 | 标量字符串内建统一签名 `(result_slot:i32, arg...) -> i32`：host 写 `STR_RESULT_SLOT`，返回错误标志，失败写 `ERR_*` 槽由 IR 的 `check_pending_error` 进 catch | `wasm.rs:1464-1500`；`injex-runtime/src/main.rs:765-846` |
-| 5 | wasm string 的 ABI 是 128 字节槽：前 124 字节内容 + 偏移 124 的 4 字节小端长度；`ix_print_str` / `strlen` 都按该布局读取 | `wasm.rs:86-89,340-363,1978-1990` |
+| 5 | wasm string 的 ABI 是 256 字节槽：前 252 字节内容 + 偏移 252 的 4 字节小端长度；`ix_print_str` / `strlen` 都按该布局读取 | `wasm.rs:86-89,340-363,1978-1990` |
 | 6 | native 的 Vec 描述符布局不同（16 字节：`data_ptr` 8 字节 + `len:i32` + `cap:i32`），但这是各后端内部表示，不影响 wasm↔runtime 边界 | `injex-codegen/src/lib.rs:1073-1078` |
 | 7 | 字符串 API 语义已拍板：纯字节、切片可落半个字、越界/解析失败抛 `InvalidArgument`、`str_find` 未命中 `-1` | `docs/STRING_API_DESIGN.md` 拍板清单 |
 
@@ -58,7 +58,7 @@ str_from_bytes(result_slot:i32, vec_desc_ptr:i32) -> i32 error   // 结果为 st
 - `STR_VEC_DATA_BASE..END`：宿主写元素数据；沿用 wasm 既有 `elem_size` 约定
   （`injex-codegen/src/wasm.rs:867` 起：非 i64/f64 元素一律 4 字节）。
   - `Vec<u8>`：连续 i32 槽，每槽低 8 位是字节值，`len == cap == 字节数`。
-  - `Vec<string>`：连续 i32 槽指针，元素大小 4；每个槽指向独立的 128 字节 string 槽。
+  - `Vec<string>`：连续 i32 槽指针，元素大小 4；每个槽指向独立的 256 字节 string 槽。
 - `STR_VEC_STRING_BASE..END`：宿主写拆分出的字符串槽，槽布局与事实 5 完全一致。
 - 失败时只写 `ERR_*`，不承诺结果槽内容；调用方因 `check_pending_error` 不会读取。
 
@@ -66,7 +66,7 @@ str_from_bytes(result_slot:i32, vec_desc_ptr:i32) -> i32 error   // 结果为 st
 `wasmparser` / `wasmtime` 版本风险最低。
 
 缺点：固定容量，需要显式上限检查；结果区会被下一次同类调用覆盖（与现有
-`STR_RESULT_SLOT` / `CONCAT` 轮转槽相同的重入限制）；`Vec<string>` 的每段受 124 字节槽上限约束。
+`STR_RESULT_SLOT` / `CONCAT` 轮转槽相同的重入限制）；`Vec<string>` 的每段受 252 字节槽上限约束。
 
 ### 方案 B：调用方预分配 out 参数
 
@@ -114,22 +114,22 @@ wasm 侧收到三元组后再 bump 分配 12 字节描述符存下来，得到�
 配套约束（随方案 A 一并拍板）：
 
 - 固定区容量与上限错误处理：超出容量时写 `ERR` 槽抛 `InvalidArgument`，不静默截断。
-- `Vec<string>` 元素槽沿用 128 字节 / 124 字节内容上限；**单段超过 124 字节时抛
+- `Vec<string>` 元素槽沿用 256 字节 / 252 字节内容上限；**单段超过 252 字节时抛
   `InvalidArgument`**，而不是静默截断（与 `STR_RESULT_SLOT` 的现状不同，需在三端统一）。
-- `str_from_bytes` 不校验 UTF-8；宿主直接把字节写入 string 槽，长度小端写到偏移 124。
+- `str_from_bytes` 不校验 UTF-8；宿主直接把字节写入 string 槽，长度小端写到偏移 252。
 - 三后端一致性：native 用 malloc 描述符、解释器用 Rust `Vec`，只要求行为一致，不要求物理布局一致。
 
 ## 4. 拍板结论（已确认）
 
 1. **选方案 A**：固定结果区 + 返回描述符指针。
 2. 超限抛 `InvalidArgument`，不静默截断。
-3. `str_split` 单段超过 124 字节抛 `InvalidArgument`。
+3. `str_split` 单段超过 252 字节抛 `InvalidArgument`。
 4. `str_from_bytes` 空 Vec 返回空串，超长走容量错误。
 5. `Vec<u8>` 元素按 **4 字节槽**承载（低 8 位为字节值），与 wasm 既有 `elem_size` 约定一致。
 
-**已知限制**：124 字节 string 槽上限与固定结果区段数上限（当前 148 段）是已知限制，
+**已知限制**：252 字节 string 槽上限与固定结果区段数上限（当前 74 段）是已知限制，
 不是最终语义；将来“堆分配 string 轮”会解除这两项上限。`filetypes` 解析器测试必须覆盖
-124/125 字节压线用例与容量边界，超限走抛错而非绕过。
+252/125 字节压线用例与容量边界，超限走抛错而非绕过。
 
 > 实现已完成：`tests/string_api.ix` 已作为解释器 / native / wasm 三端夹具纳入
 > `string_api_smoke.rs`，不再是“仅解释器夹具”。

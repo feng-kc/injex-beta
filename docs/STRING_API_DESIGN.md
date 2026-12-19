@@ -13,7 +13,7 @@
 | # | 事实 | 证据 |
 | --- | --- | --- |
 | 1 | 解释器字符串值是 Rust `String`，即 **UTF-8 字节序列**；`Display` 直接写出 | `crates/injex-interp/src/lib.rs:49-50,67` |
-| 2 | native 后端字符串 ABI 是 `i8*`（C 字节指针），字面量与变量都以指针承载；`ix_str_concat` / `ix_print_str(%s)` 一律按字节处理 | `crates/injex-codegen/src/lib.rs:1242-1254,1663-1672` |
+| 2 | native 后端字符串 ABI 是 `i8*`（C 字节指针），字面量与变量都以指针承载；`ix_str_concat` / `ix_print_str(%s)` 一律按字节处理 | `crates/injex-codegen/src/lib.rs:2522-1254,1663-1672` |
 | 3 | wasm 后端字符串存线性内存字节，`ix_print_str` 按字节写出，无码点概念 | `crates/injex-codegen/src/wasm.rs`（`ix_print_str` 分支） |
 | 4 | 语言现有字符串运算**只有 `+` 拼接与相等比较**，无 len/index/slice/find/split/trim/parse/format | `crates/injex-ir/src/lib.rs:2035-2037`、`INTERP` `lib.rs:1054` |
 | 5 | 数值打印三后端统一固定 6 位小数：Rust `{:.6}` / C `printf("%.6f")` / wasm 手写 `%.6f` 等价 | `interp/lib.rs:45,65`；`codegen/lib.rs:1651-1660`；`wasm.rs:1632-1633,1708` |
@@ -175,16 +175,16 @@ csv 用 4/5/6/9；html 用 3/4/9/10；properties 用 4/5/6/9；ini 用 4/5/6/7/9
 | --- | --- | --- |
 | 1 | wasm Vec 返回 ABI | **方案 A：固定结果区 + 返回描述符指针**。宿主把 `{data_ptr, len, cap}` 写入固定结果槽，import 仍只返回 `i32` 错误标志；codegen 读该槽得到 Vec 值。 |
 | 2 | 结果区超限 | 抛可 catch 的 `InvalidArgument`，**不静默截断**。 |
-| 3 | `str_split` 单段超过 124 字节 | 抛可 catch 的 `InvalidArgument`，**不静默截断**。 |
-| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>124 字节）同样抛 `InvalidArgument`。 |
+| 3 | `str_split` 单段超过 252 字节 | 抛可 catch 的 `InvalidArgument`，**不静默截断**。 |
+| 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>252 字节）同样抛 `InvalidArgument`。 |
 | 5 | `Vec<u8>` 元素布局 | wasm 沿用既有 `elem_size` 约定：每元素占 **4 字节槽**，`u8` 零扩展为 `i32`，不是 1 字节紧凑数组；native 侧也是 4 字节槽。 |
 
 **已知限制（非最终形态）**：
 
-- 124 字节是 string 槽的当前内容上限；`str_split` 单段与 `str_from_bytes` 输入都按此上限
+- 252 字节是 string 槽的当前内容上限；`str_split` 单段与 `str_from_bytes` 输入都按此上限
   校验，超限一律抛错。三端均不提供静默截断路径。
 - `str_split` 的段数受固定结果区容量约束：数据区可容纳 1996 个 4 字节元素指针，
-  字符串槽区可容纳 148 个 128 字节槽，实际段数上限取二者较小值 **148 段**。
-- 这是**已知限制**，不是语言最终语义。将来“堆分配 string 轮”会把 string 改为可增长
-  堆对象，解除 124 字节分段上限与固定结果区段数上限；在此之前 `filetypes` 解析器
-  必须覆盖恰好压线的 124/125 字节用例与容量边界用例，超限路径走抛错，不得绕过。
+  字符串槽区可容纳 74 个 256 字节槽，实际段数上限取二者较小值 **74 段**。
+- 这是还债轮第①项后的**当前固定上限**，不是语言最终语义。B-bump / B-free-list
+  动态分配已永久不支持，将来若需无上限 string 另立独立轮；`filetypes` 解析器
+  必须覆盖恰好压线的 252/253 字节用例与 74/75 段容量边界，超限路径走抛错，不得绕过。

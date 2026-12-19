@@ -14,10 +14,10 @@ use super::Value;
 use std::rc::Rc;
 use std::cell::RefCell;
 
+use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
+
 /// wasm/native string 槽的内容容量；Vec<string> 分段与 Vec<u8>→string 都按此上限校验。
-const STR_SLOT_CAPACITY: usize = 124;
-/// wasm 方案 A 固定结果区的 Vec<string> 段数上限（与 runtime 的 slot_count 对齐）。
-const STR_VEC_MAX_SEGMENTS: usize = 148;
+const STR_SLOT_CAPACITY: usize = MAX_STR_SLOT;
 
 /// 提取 string 参数的字节序列。
 fn bytes_arg(v: Option<&Value>, name: &str) -> Result<Vec<u8>, String> {
@@ -30,6 +30,18 @@ fn bytes_arg(v: Option<&Value>, name: &str) -> Result<Vec<u8>, String> {
         )),
         None => Err(format!("内建函数 '{}' 缺少 string 参数", name)),
     }
+}
+
+fn checked_str(bytes: Vec<u8>, name: &str) -> Result<String, String> {
+    if bytes.len() > STR_SLOT_CAPACITY {
+        return Err(format!(
+            "{} 结果长度 {} 超过 string 槽上限 {}",
+            name,
+            bytes.len(),
+            STR_SLOT_CAPACITY
+        ));
+    }
+    Ok(bytes_to_string(&bytes))
 }
 
 /// 提取 i32（解释器用 Value::Int 承载 i32/i64 语义）。
@@ -85,7 +97,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                     bytes.len()
                 ));
             }
-            Ok(Value::Str(bytes_to_string(&bytes[a as usize..b as usize])))
+            checked_str(bytes[a as usize..b as usize].to_vec(), name).map(Value::Str)
         }
 
         // 朴素字节查找，返回首次出现的字节下标；sub 为空时约定返回 0。
@@ -127,11 +139,11 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 }
             }
             parts.push(Value::Str(bytes_to_string(&bytes[start..])));
-            if parts.len() > STR_VEC_MAX_SEGMENTS {
+            if parts.len() > MAX_STR_VEC_SEGMENTS {
                 return Err(format!(
                     "str_split 结果 {} 段超过固定结果区上限 {}",
                     parts.len(),
-                    STR_VEC_MAX_SEGMENTS
+                    MAX_STR_VEC_SEGMENTS
                 ));
             }
             for part in &parts {
@@ -160,7 +172,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             while hi > lo && is_ws(bytes[hi - 1]) {
                 hi -= 1;
             }
-            Ok(Value::Str(bytes_to_string(&bytes[lo..hi])))
+            checked_str(bytes[lo..hi].to_vec(), name).map(Value::Str)
         }
 
         "parse_i32" => {
@@ -254,7 +266,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                     _ => out.push(b),
                 }
             }
-            Ok(Value::Str(bytes_to_string(&out)))
+            checked_str(out, name).map(Value::Str)
         }
 
         "str_unescape" => {
@@ -285,7 +297,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 }
                 i += 1;
             }
-            Ok(Value::Str(bytes_to_string(&out)))
+            checked_str(out, name).map(Value::Str)
         }
 
         "str_bytes" => {

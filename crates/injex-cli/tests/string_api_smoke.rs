@@ -17,6 +17,13 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("injex-string-slot-256-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn run_cli(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_injex"))
         .args(args)
@@ -205,4 +212,134 @@ fn string_builtins_vec_match_across_backends() {
     let interp = normalize(&interp);
     assert_eq!(normalize(&wasm), interp, "wasm Vec 返回输出与解释器不一致");
     assert_eq!(normalize(&native), interp, "native Vec 返回输出与解释器不一致");
+}
+
+const SLOT_256_EXPECTED: &str = "at125 125\n\
+                                 at250 250\n\
+                                 at253 caught-limit\n\
+                                 done\n";
+
+#[test]
+fn string_slot_256_bounds_three_backends() {
+    let dir = temp_dir("bounds");
+    let src = r#"fn main() {
+    try {
+        let v: Vec<u8> = [];
+        let i: i32 = 0;
+        while i < 125 {
+            v.push(i32_to_u8(65));
+            i = i + 1;
+        }
+        let s: string = str_from_bytes(v);
+        print("at125", strlen(s));
+    } catch e: InvalidArgument {
+        print("at125", "caught-limit");
+    }
+    try {
+        let v: Vec<u8> = [];
+        let i: i32 = 0;
+        while i < 250 {
+            v.push(i32_to_u8(65));
+            i = i + 1;
+        }
+        let s: string = str_from_bytes(v);
+        print("at250", strlen(s));
+    } catch e: InvalidArgument {
+        print("at250", "caught-limit");
+    }
+    try {
+        let v: Vec<u8> = [];
+        let i: i32 = 0;
+        while i < 253 {
+            v.push(i32_to_u8(65));
+            i = i + 1;
+        }
+        let s: string = str_from_bytes(v);
+        print("at253", strlen(s));
+    } catch e: InvalidArgument {
+        print("at253", "caught-limit");
+    }
+    print("done");
+}
+"#;
+    let fixture = dir.join("bounds.ix");
+    std::fs::write(&fixture, src).unwrap();
+    let fixture = fixture.to_str().unwrap();
+
+    let interp = ok(
+        &run_cli(&["run", fixture]),
+        "解释器 run string slot 256 边界",
+    );
+    assert_eq!(normalize(&interp), SLOT_256_EXPECTED, "解释器边界输出错误");
+
+    let pkg = dir.join("bounds.injx");
+    ok(
+        &run_cli(&["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap()]),
+        "build -m pkg（string slot 256 边界）",
+    );
+    let wasm = ok(
+        &Command::new(runtime_bin()).arg(&pkg).output().expect("injx 包应可运行"),
+        "wasm runtime（string slot 256 边界）",
+    );
+    assert_eq!(normalize(&wasm), normalize(&interp), "wasm 边界输出错误");
+
+    let exe = dir.join(format!("bounds{}", std::env::consts::EXE_SUFFIX));
+    ok(
+        &run_cli(&["build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap()]),
+        "native build（string slot 256 边界）",
+    );
+    let native = ok(
+        &Command::new(&exe).output().expect("native 产物应运行"),
+        "native（string slot 256 边界）",
+    );
+    assert_eq!(normalize(&native), normalize(&interp), "native 边界输出错误");
+}
+
+#[test]
+fn long_literal_wasm_diff() {
+    let dir = temp_dir("longlit");
+    for n in [295usize, 297usize] {
+        let literal = "a".repeat(n);
+        let src = format!(
+            "fn main() {{\n    let x: string = \"{}\";\n    print(strlen(x));\n}}\n",
+            literal
+        );
+        let fixture = dir.join(format!("long{}.ix", n));
+        std::fs::write(&fixture, &src).unwrap();
+        let fixture = fixture.to_str().unwrap();
+
+        let interp = ok(
+            &run_cli(&["run", fixture]),
+            &format!("解释器 run {}B 字面量", n),
+        );
+        assert_eq!(normalize(&interp), format!("{}\n", n), "解释器长字面量输出错误");
+
+        let exe = dir.join(format!("long{}{}", n, std::env::consts::EXE_SUFFIX));
+        ok(
+            &run_cli(&["build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap()]),
+            &format!("native build {}B 字面量", n),
+        );
+        let native = ok(
+            &Command::new(&exe).output().expect("native 产物应运行"),
+            &format!("native {}B 字面量", n),
+        );
+        assert_eq!(normalize(&native), format!("{}\n", n), "native 长字面量输出错误");
+
+        let pkg = dir.join(format!("long{}.injx", n));
+        ok(
+            &run_cli(&["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap()]),
+            &format!("build -m pkg {}B 字面量", n),
+        );
+        let wasm = Command::new(runtime_bin())
+            .arg(&pkg)
+            .output()
+            .expect("injx 包应可运行");
+        assert!(!wasm.status.success(), "wasm 不应接受 {}B 字面量", n);
+        let stderr = String::from_utf8_lossy(&wasm.stderr);
+        assert!(
+            stderr.contains("InvalidArgument"),
+            "wasm 长字面量应抛 InvalidArgument: {}",
+            stderr
+        );
+    }
 }

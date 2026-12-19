@@ -19,6 +19,7 @@ use injex_ir::{
     symbiosis_signature, BinOp, BlockId, Function as IxFunction, Global, Instr, IrType,
     Module as IxModule, Operand, Terminator, UnOp, VarId,
 };
+use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
 
 use crate::CodegenError;
 
@@ -86,43 +87,43 @@ const HOST_READ_VEC: i32 = 196000;
 /// Injex 函数的起始索引 = import 数量（1 WASI + 8 symbiosis + 8 math + 18 str）。
 const INJEX_FUNC_BASE: u32 = 9 + MATH_IMPORT_COUNT + STR_IMPORT_COUNT;
 
-// 内存布局：字符串区从 0 开始，每槽 128 字节（前 124 字节内容 + 4 字节长度）
+// 内存布局：字符串区从 0 开始，每槽 256 字节（前 252 字节内容 + 4 字节长度）。
 const STR_BASE: i32 = 0;
-const STR_SLOT: i32 = 128;
-const STR_LEN_OFFSET: i32 = 124;
-const NUM_BUF: i32 = 16384;
+const STR_SLOT: i32 = MAX_STR_SLOT as i32 + 4;
+const STR_LEN_OFFSET: i32 = MAX_STR_SLOT as i32;
+const NUM_BUF: i32 = 24580;
 // i64 最多 19 位十进制数字 + 1 个符号位 = 20 字节，留 24 字节余量。
 const NUM_BUF_END: i32 = NUM_BUF + 24;
-// 字符串拼接槽：在静态字符串区之后、NUM_BUF 之前；32 个 128 字节槽轮转，
-// 槽布局与静态字符串一致（前 124 字节内容 + 4 字节长度）。
-const CONCAT_SP_ADDR: i32 = 8192;
-const CONCAT_BASE: i32 = 8196;
-const CONCAT_SLOT: i32 = 128;
+// 字符串拼接槽：静态池 64*256=16384 之后；32 个 256 字节槽轮转，
+// 槽布局与静态字符串一致（前 252 字节内容 + 4 字节长度）。
+const CONCAT_SP_ADDR: i32 = 16384;
+const CONCAT_BASE: i32 = 16388;
+const CONCAT_SLOT: i32 = STR_SLOT;
 const CONCAT_SLOTS: i32 = 32;
-const IOV_BASE: i32 = 24576;
+const IOV_BASE: i32 = 28672;
 const NWRITTEN: i32 = 32768;
 /// symbiosis 字符串结果槽（host 写入内容 + 长度，布局同静态字符串槽）。
 const HOST_STR_SLOT: i32 = 40960;
 /// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
-/// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
+/// 位于 HOST_STR_SLOT(40960)+256 与 STRUCT 区(69632) 之间，不与其它固定槽重叠。
 const STR_RESULT_SLOT: i32 = 60000;
 /// 字符串值堆：Vec<string>.push / set 把临时结果槽的内容复制到独立槽，
 /// 避免多个元素共享 STR_RESULT_SLOT / CONCAT 轮转槽导致串扰。
 /// 单调 bump、不回收；放在高地址空闲带（所有固定槽之后），初值见 data section。
-/// 容量上限由线性内存页数决定；超出即语义债务（与 wasm 超长字符串截断同类）。
+/// 超出 STR_HEAP_END 时抛可 catch 的 InvalidArgument，不再越界写或 trap。
 const STR_HEAP_SP_ADDR: i32 = 400000;
 const STR_HEAP_BASE: i32 = 400004;
-const STR_HEAP_END: i32 = 900000;
-const _: () = assert!(STR_HEAP_END <= (MEMORY_PAGES as i32) * 65536);
+const STR_HEAP_END: i32 = (MEMORY_PAGES as i32) * 65536;
+const _: () = assert!(STR_HEAP_END == (MEMORY_PAGES as i32) * 65536);
 /// string 内建结果的轮转槽池：避免每次调用都单调消耗 STR_HEAP。
-const STR_BUILTIN_POOL_BASE: i32 = 60128;
+const STR_BUILTIN_POOL_BASE: i32 = 60256;
 const STR_BUILTIN_POOL_SLOTS: i32 = 32;
-const STR_BUILTIN_POOL_SP_ADDR: i32 = 64224;
+const STR_BUILTIN_POOL_SP_ADDR: i32 = 68448;
 const _: () = assert!(STR_BUILTIN_POOL_BASE + STR_BUILTIN_POOL_SLOTS * STR_SLOT == STR_BUILTIN_POOL_SP_ADDR);
-const _: () = assert!(STR_BUILTIN_POOL_SP_ADDR + 4 <= STRUCT_BASE);
+const _: () = assert!(STR_BUILTIN_POOL_SP_ADDR + 4 <= STRUCT_SP_ADDR);
 /// Vec 返回的字符串内建结果区（方案 A，见 docs/VEC_WASM_ABI_DESIGN.md）：
-/// descriptor {data_ptr,len,cap} 固定槽 + 元素数据区 + Vec<string> 的 128 字节槽区。
-/// 放在 Vec 堆尾(262144) 与错误槽(300000) 之间，不与既有区重叠。
+/// descriptor {data_ptr,len,cap} 固定槽 + 元素数据区 + Vec<string> 的 256 字节槽区。
+/// 放在 Vec 堆尾(266248) 与错误槽(300000) 之间，不与既有区重叠。
 const STR_VEC_RESULT_SLOT: i32 = 270000;
 #[allow(dead_code)] // 与 runtime 共享的布局常量，codegen 只读取 result slot。
 const STR_VEC_DATA_BASE: i32 = 270016;
@@ -132,14 +133,17 @@ const STR_VEC_DATA_END: i32 = 278000;
 const STR_VEC_STRING_BASE: i32 = 280000;
 #[allow(dead_code)]
 const STR_VEC_STRING_END: i32 = 299000;
+const _: () = assert!(STR_VEC_STRING_BASE + (MAX_STR_VEC_SEGMENTS as i32) * STR_SLOT <= STR_VEC_STRING_END);
 /// struct 实例区：SP 槽（4 字节）+ 实例堆。2 页共 131072 字节，预留 64 KiB。
-const STRUCT_SP_ADDR: i32 = 65536;
-const STRUCT_BASE: i32 = 65540;
-const STRUCT_END: i32 = 131072;
+/// 为 256 字节 string 槽的内建轮转池让位，整体上移约 4 KiB。
+const STRUCT_SP_ADDR: i32 = 69632;
+const STRUCT_BASE: i32 = 69636;
+const STRUCT_END: i32 = 135172;
 /// Vec 堆区：SP 槽 + 堆。放在 struct 区之后（需扩展内存页数）。
-const VEC_SP_ADDR: i32 = 131072;
-const VEC_BASE: i32 = 131076;
-const VEC_END: i32 = 262144;
+const VEC_SP_ADDR: i32 = 135172;
+const VEC_BASE: i32 = 135176;
+const VEC_END: i32 = 266248;
+const _: () = assert!(VEC_END < STR_VEC_RESULT_SLOT);
 
 // ---- 异常错误槽（v0.4 阶段 1）----
 // 线性内存固定布局，codegen 与 runtime 共享。放在 Vec 区之后。
@@ -156,10 +160,17 @@ const ERR_MSG: i32 = 300016;
 /// 异常匹配位图表基址：每异常类 8 字节（u64），按 struct id 索引。
 /// SetError 时用 type_id 查表得到位图，ErrorMatches 测位完成继承链匹配。
 const ERR_MATCH_BITS_BASE: i32 = 300032;
-/// Vec 下标越界用的静态消息槽（128 字节 string 槽，codegen 写入 data section）。
+/// Vec 下标越界用的静态消息槽（256 字节 string 槽，codegen 写入 data section）。
 const VEC_OOB_MSG_SLOT: i32 = 301000;
 /// Vec 下标越界用的最小异常实例槽：偏移 0 保存指向消息槽的指针。
-const VEC_OOB_ERR_OBJ: i32 = 301128;
+const VEC_OOB_ERR_OBJ: i32 = 301256;
+/// 字符串长度超限用的静态消息槽与最小异常实例槽。
+const STR_LIMIT_MSG_SLOT: i32 = 301260;
+const STR_LIMIT_ERR_OBJ: i32 = 301516;
+/// 字符串值堆耗尽用的静态消息槽与最小异常实例槽。
+const STR_HEAP_OOM_MSG_SLOT: i32 = 301520;
+const STR_HEAP_OOM_ERR_OBJ: i32 = 301776;
+const _: () = assert!(STR_HEAP_OOM_ERR_OBJ + 4 < 310000);
 
 fn ir_val_type(ty: &IrType) -> ValType {
     match ty {
@@ -243,6 +254,113 @@ fn has_result(f: &IxFunction) -> bool {
 }
 
 /// 异常/无显式返回路径按函数签名压入正确的兜底返回值。
+fn operand_is_long_literal(op: &Operand, ix: &IxModule) -> bool {
+    matches!(op, Operand::Str(idx) if ix.strings.get(*idx).is_some_and(|s| s.len() > MAX_STR_SLOT))
+}
+
+fn instr_uses_long_literal(instr: &Instr, ix: &IxModule) -> bool {
+    match instr {
+        Instr::Store { val, .. } | Instr::Unary { val, .. } | Instr::FieldLoad { base: val, .. }
+        | Instr::StructCopy { src: val, .. } | Instr::Cast { val, .. } => {
+            operand_is_long_literal(val, ix)
+        }
+        Instr::Bin { lhs, rhs, .. } => {
+            operand_is_long_literal(lhs, ix) || operand_is_long_literal(rhs, ix)
+        }
+        Instr::Call { args, .. } | Instr::StructNew { fields: args, .. }
+        | Instr::VecNew { items: args, .. } => args.iter().any(|a| operand_is_long_literal(a, ix)),
+        Instr::FieldStore { base, val, .. } => {
+            operand_is_long_literal(base, ix) || operand_is_long_literal(val, ix)
+        }
+        Instr::VecLen { base, .. } => operand_is_long_literal(base, ix),
+        Instr::VecGet { base, index, .. } | Instr::VecSet { base, index, .. } => {
+            operand_is_long_literal(base, ix) || operand_is_long_literal(index, ix)
+        }
+        Instr::VecPush { base, item, .. } => {
+            operand_is_long_literal(base, ix) || operand_is_long_literal(item, ix)
+        }
+        Instr::SetError { value, .. } => operand_is_long_literal(value, ix),
+        _ => false,
+    }
+}
+
+fn function_uses_long_literal(f: &IxFunction, ix: &IxModule) -> bool {
+    f.blocks.iter().any(|b| {
+        b.instrs.iter().any(|i| instr_uses_long_literal(i, ix))
+            || matches!(&b.term, Some(Terminator::Ret(Some(op))) if operand_is_long_literal(op, ix))
+            || matches!(&b.term, Some(Terminator::CondBr { cond, .. }) if operand_is_long_literal(cond, ix))
+            || matches!(&b.term, Some(Terminator::Throw { value, .. }) if operand_is_long_literal(value, ix))
+    })
+}
+
+fn emit_invalid_argument_return(
+    ix: &IxModule,
+    f: &IxFunction,
+    _locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+    msg_slot: i32,
+    err_obj: i32,
+) -> Result<(), CodegenError> {
+    let invalid_id = ix
+        .structs
+        .iter()
+        .position(|s| s.name == "InvalidArgument")
+        .ok_or_else(|| err("缺少内置异常类 InvalidArgument"))?;
+    let name_id = ix
+        .exception_name_string_ids
+        .get(invalid_id)
+        .copied()
+        .ok_or_else(|| err("InvalidArgument 缺少类型名字符串"))?;
+    sink.i32_const(ERR_VALUE);
+    sink.i32_const(err_obj);
+    sink.i32_store(memarg(2, 0));
+    sink.i32_const(ERR_TYPE);
+    sink.i32_const(invalid_id as i32);
+    sink.i32_store(memarg(2, 0));
+    sink.i32_const(ERR_MSG);
+    sink.i32_const(msg_slot);
+    sink.i32_store(memarg(2, 0));
+    sink.i32_const(ERR_NAME);
+    sink.i32_const(STR_BASE + (name_id as i32) * STR_SLOT);
+    sink.i32_store(memarg(2, 0));
+    sink.i32_const(ERR_FLAG);
+    sink.i32_const(1);
+    sink.i32_store(memarg(2, 0));
+    emit_default_result(f, sink);
+    sink.return_();
+    Ok(())
+}
+
+fn emit_str_heap_check(
+    f: &IxFunction,
+    ix: &IxModule,
+    locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+) -> Result<(), CodegenError> {
+    sink.local_get(locals.tmp_newptr);
+    sink.i32_const(STR_SLOT);
+    sink.i32_add();
+    sink.i32_const(STR_HEAP_END);
+    sink.i32_gt_u();
+    sink.if_(BlockType::Empty);
+    emit_invalid_argument_return(
+        ix, f, locals, sink, STR_HEAP_OOM_MSG_SLOT, STR_HEAP_OOM_ERR_OBJ,
+    )?;
+    sink.end();
+    Ok(())
+}
+
+fn build_string_slot(msg: &str) -> Vec<u8> {
+    let mut slot = vec![0u8; STR_SLOT as usize];
+    let bytes = msg.as_bytes();
+    debug_assert!(bytes.len() <= MAX_STR_SLOT);
+    let len = bytes.len().min(MAX_STR_SLOT);
+    slot[..len].copy_from_slice(&bytes[..len]);
+    slot[STR_LEN_OFFSET as usize..STR_LEN_OFFSET as usize + 4]
+        .copy_from_slice(&(len as u32).to_le_bytes());
+    slot
+}
+
 fn emit_default_result(f: &IxFunction, sink: &mut InstructionSink<'_>) {
     match result_val_type(f) {
         Some(ValType::I32) => { sink.i32_const(0); }
@@ -371,7 +489,7 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     }
     module.section(&code);
 
-    // 字符串常量：每槽 [124 字节内容][4 字节小端长度]。
+    // 字符串常量：每槽 [252 字节内容][4 字节小端长度]。
     // Data section (id 11) 必须在 Code section (id 10) 之后。
     let mut data = DataSection::new();
     // struct bump 分配器 SP 初值 = STRUCT_BASE（小端 i32）。
@@ -393,23 +511,26 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
             bits.to_le_bytes(),
         );
     }
-    // Vec 下标越界异常：静态消息槽 + 最小异常实例（message 字段指向消息槽）。
-    let oob_msg = "Vec 下标越界".as_bytes();
-    let mut oob_slot = vec![0u8; STR_SLOT as usize];
-    oob_slot[..oob_msg.len()].copy_from_slice(oob_msg);
-    oob_slot[STR_LEN_OFFSET as usize..STR_LEN_OFFSET as usize + 4]
-        .copy_from_slice(&(oob_msg.len() as u32).to_le_bytes());
-    data.active(0, &ConstExpr::i32_const(VEC_OOB_MSG_SLOT), oob_slot);
-    data.active(
-        0,
-        &ConstExpr::i32_const(VEC_OOB_ERR_OBJ),
-        (VEC_OOB_MSG_SLOT as u32).to_le_bytes(),
-    );
+    // 固定异常：静态消息槽 + 最小异常实例（message 字段指向消息槽）。
+    for (slot, err_obj, msg) in [
+        (VEC_OOB_MSG_SLOT, VEC_OOB_ERR_OBJ, "Vec 下标越界"),
+        (STR_LIMIT_MSG_SLOT, STR_LIMIT_ERR_OBJ, "string 长度超过 252 字节上限"),
+        (STR_HEAP_OOM_MSG_SLOT, STR_HEAP_OOM_ERR_OBJ, "string 值堆耗尽"),
+    ] {
+        data.active(0, &ConstExpr::i32_const(slot), build_string_slot(msg));
+        data.active(
+            0,
+            &ConstExpr::i32_const(err_obj),
+            (slot as u32).to_le_bytes(),
+        );
+    }
 
     for (idx, s) in ix.strings.iter().enumerate() {
         let base = STR_BASE + (idx as i32) * STR_SLOT;
+        // 超长字面量仍按槽宽截断存放；函数入口的守卫会在使用前抛
+        // InvalidArgument，避免越界覆盖相邻槽。
         let mut bytes = vec![0u8; STR_SLOT as usize];
-        let len = s.len().min(STR_LEN_OFFSET as usize);
+        let len = s.len().min(MAX_STR_SLOT);
         bytes[..len].copy_from_slice(&s.as_bytes()[..len]);
         bytes[STR_LEN_OFFSET as usize..STR_LEN_OFFSET as usize + 4]
             .copy_from_slice(&(len as u32).to_le_bytes());
@@ -625,6 +746,13 @@ fn encode_function(
     let mut wasm_func = WasmFunction::new(locals.decls.clone());
     {
         let mut sink = wasm_func.instructions();
+        if function_uses_long_literal(f, ix)
+            || globals.iter().any(|g| operand_is_long_literal(&g.init, ix))
+        {
+            emit_invalid_argument_return(
+                ix, f, &locals, &mut sink, STR_LIMIT_MSG_SLOT, STR_LIMIT_ERR_OBJ,
+            )?;
+        }
         for g in globals {
             lower_operand(&g.init, &locals, &mut sink)?;
             sink.local_set(locals.get(g.id)?);
@@ -683,7 +811,7 @@ fn emit_state_machine(
         sink.i32_eq();
         sink.if_(BlockType::Empty);
         for instr in &b.instrs {
-            encode_instr(instr, locals, sink, func_indices, ix)?;
+            encode_instr(f, instr, locals, sink, func_indices, ix)?;
         }
         match &b.term {
             Some(Terminator::Ret(op)) => {
@@ -746,7 +874,7 @@ fn emit_from(
         visited.push(idx);
         let b = &f.blocks[idx];
         for instr in &b.instrs {
-            encode_instr(instr, locals, sink, func_indices, ix)?;
+            encode_instr(f, instr, locals, sink, func_indices, ix)?;
         }
 
         match &b.term {
@@ -771,13 +899,13 @@ fn emit_from(
                             sink.block(BlockType::Empty);
                             sink.loop_(BlockType::Empty);
                             for instr in &f.blocks[t_idx].instrs {
-                                encode_instr(instr, locals, sink, func_indices, ix)?;
+                                encode_instr(f, instr, locals, sink, func_indices, ix)?;
                             }
                             lower_operand(cond, locals, sink)?;
                             sink.i32_eqz();
                             sink.br_if(1); // 条件为假 → 退出 block
                             for instr in &f.blocks[body_idx].instrs {
-                                encode_instr(instr, locals, sink, func_indices, ix)?;
+                                encode_instr(f, instr, locals, sink, func_indices, ix)?;
                             }
                             sink.br(0); // 回到 loop 判条件
                             sink.end(); // loop
@@ -801,12 +929,12 @@ fn emit_from(
                     lower_operand(cond, locals, sink)?;
                     sink.if_(BlockType::Empty);
                     for instr in &f.blocks[t_idx].instrs {
-                        encode_instr(instr, locals, sink, func_indices, ix)?;
+                        encode_instr(f, instr, locals, sink, func_indices, ix)?;
                     }
                     visited.push(t_idx);
                     sink.else_();
                     for instr in &f.blocks[e_idx].instrs {
-                        encode_instr(instr, locals, sink, func_indices, ix)?;
+                        encode_instr(f, instr, locals, sink, func_indices, ix)?;
                     }
                     visited.push(e_idx);
                     sink.end();
@@ -915,8 +1043,13 @@ fn br_target(term: &Option<Terminator>) -> Option<BlockId> {
 }
 
 /// 栈顶为 [lhs 槽, rhs 槽]：弹出后做真正的字符串拼接，压入结果槽 offset。
-/// 结果写入轮转的 128 字节槽；内容超过 124 字节时截断，保证不越界写到 NUM_BUF。
-fn emit_str_concat(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
+/// 任一侧或结果超过 252 字节时抛 InvalidArgument，不再静默截断。
+fn emit_str_concat(
+    f: &IxFunction,
+    ix: &IxModule,
+    locals: &LocalMap,
+    sink: &mut InstructionSink<'_>,
+) -> Result<(), CodegenError> {
     sink.local_set(locals.tmp_cat_rhs);
     sink.local_set(locals.tmp_cat_lhs);
 
@@ -932,33 +1065,29 @@ fn emit_str_concat(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
     sink.i32_load(memarg(2, 0));
     sink.local_set(locals.tmp_cat_i);
 
-    // lhs_len = min(lhs_len, 124)。
-    sink.local_get(locals.tmp_cat_len);
-    sink.i32_const(STR_LEN_OFFSET);
-    sink.i32_gt_u();
-    sink.if_(BlockType::Empty);
-    sink.i32_const(STR_LEN_OFFSET);
-    sink.local_set(locals.tmp_cat_len);
-    sink.end();
-
-    // rhs_len = min(rhs_len, 124 - lhs_len)。
-    sink.local_get(locals.tmp_cat_i);
-    sink.i32_const(STR_LEN_OFFSET);
-    sink.local_get(locals.tmp_cat_len);
-    sink.i32_sub();
-    sink.i32_gt_u();
-    sink.if_(BlockType::Empty);
-    sink.i32_const(STR_LEN_OFFSET);
-    sink.local_get(locals.tmp_cat_len);
-    sink.i32_sub();
-    sink.local_set(locals.tmp_cat_i);
-    sink.end();
-
-    // tmp_cat_total = 实际写入长度。
+    // tmp_cat_total = lhs_len + rhs_len。
     sink.local_get(locals.tmp_cat_len);
     sink.local_get(locals.tmp_cat_i);
     sink.i32_add();
     sink.local_set(locals.tmp_cat_total);
+
+    // 任一侧或总和超过 MAX_STR_SLOT -> InvalidArgument。
+    sink.local_get(locals.tmp_cat_len);
+    sink.i32_const(MAX_STR_SLOT as i32);
+    sink.i32_gt_u();
+    sink.local_get(locals.tmp_cat_i);
+    sink.i32_const(MAX_STR_SLOT as i32);
+    sink.i32_gt_u();
+    sink.i32_or();
+    sink.local_get(locals.tmp_cat_total);
+    sink.i32_const(MAX_STR_SLOT as i32);
+    sink.i32_gt_u();
+    sink.i32_or();
+    sink.if_(BlockType::Empty);
+    emit_invalid_argument_return(
+        ix, f, locals, sink, STR_LIMIT_MSG_SLOT, STR_LIMIT_ERR_OBJ,
+    )?;
+    sink.end();
 
     // 轮转计数器：idx = (load(SP) + 1) & (CONCAT_SLOTS - 1)。
     sink.i32_const(CONCAT_SP_ADDR);
@@ -967,7 +1096,7 @@ fn emit_str_concat(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
     sink.i32_add();
     sink.i32_const(CONCAT_SLOTS - 1);
     sink.i32_and();
-    sink.local_set(locals.tmp_cat_dst); // 暂存 idx
+    sink.local_set(locals.tmp_cat_dst);
     sink.i32_const(CONCAT_SP_ADDR);
     sink.local_get(locals.tmp_cat_dst);
     sink.i32_store(memarg(2, 0));
@@ -984,19 +1113,19 @@ fn emit_str_concat(locals: &LocalMap, sink: &mut InstructionSink<'_>) {
     sink.i32_add();
     sink.local_get(locals.tmp_cat_total);
     sink.i32_store(memarg(2, 0));
-    sink.local_get(locals.tmp_cat_dst); // dst
-    sink.local_get(locals.tmp_cat_lhs); // src
-    sink.local_get(locals.tmp_cat_len); // len
+    sink.local_get(locals.tmp_cat_dst);
+    sink.local_get(locals.tmp_cat_lhs);
+    sink.local_get(locals.tmp_cat_len);
     sink.memory_copy(0, 0);
-    sink.local_get(locals.tmp_cat_dst); // dst
-    sink.local_get(locals.tmp_cat_len); // + lhs_len
+    sink.local_get(locals.tmp_cat_dst);
+    sink.local_get(locals.tmp_cat_len);
     sink.i32_add();
-    sink.local_get(locals.tmp_cat_rhs); // src
-    sink.local_get(locals.tmp_cat_i); // len
+    sink.local_get(locals.tmp_cat_rhs);
+    sink.local_get(locals.tmp_cat_i);
     sink.memory_copy(0, 0);
 
-    // 结果槽 offset 留在栈顶。
     sink.local_get(locals.tmp_cat_dst);
+    Ok(())
 }
 
 fn lower_operand(
@@ -1032,6 +1161,7 @@ fn lower_operand(
 }
 
 fn encode_instr(
+    f: &IxFunction,
     instr: &Instr,
     locals: &LocalMap,
     sink: &mut InstructionSink<'_>,
@@ -1055,7 +1185,7 @@ fn encode_instr(
                 }
                 lower_operand(lhs, locals, sink)?;
                 lower_operand(rhs, locals, sink)?;
-                emit_str_concat(locals, sink);
+                emit_str_concat(f, ix, locals, sink)?;
                 sink.local_set(locals.get(*id)?);
                 return Ok(());
             }
@@ -1202,6 +1332,7 @@ fn encode_instr(
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.i32_load(memarg(2, 0));
                     sink.local_set(locals.tmp_newptr);
+                    emit_str_heap_check(f, ix, locals, sink)?;
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.local_get(locals.tmp_newptr);
                     sink.i32_const(STR_SLOT);
@@ -1310,6 +1441,7 @@ fn encode_instr(
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.i32_load(memarg(2, 0));
                     sink.local_set(locals.tmp_newptr); // new_slot
+                    emit_str_heap_check(f, ix, locals, sink)?;
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.local_get(locals.tmp_newptr);
                     sink.i32_const(STR_SLOT);
@@ -1497,6 +1629,7 @@ fn encode_instr(
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.i32_load(memarg(2, 0));
                     sink.local_set(locals.tmp_newptr); // new_slot
+                    emit_str_heap_check(f, ix, locals, sink)?;
                     sink.i32_const(STR_HEAP_SP_ADDR);
                     sink.local_get(locals.tmp_newptr);
                     sink.i32_const(STR_SLOT);
@@ -1565,6 +1698,7 @@ fn encode_instr(
                 sink.i32_const(STR_HEAP_SP_ADDR);
                 sink.i32_load(memarg(2, 0));
                 sink.local_set(locals.tmp_newptr); // new_slot
+                emit_str_heap_check(f, ix, locals, sink)?;
                 sink.i32_const(STR_HEAP_SP_ADDR);
                 sink.local_get(locals.tmp_newptr);
                 sink.i32_const(STR_SLOT);
