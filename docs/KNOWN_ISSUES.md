@@ -17,6 +17,7 @@
 | ISSUE-10 | `Vec<Vec<T>>` 链式方法无法推断中间接收者类型 | **已修复**（filetypes 阶段 2 方案 A） |
 | ISSUE-11 | wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 | **已修复**（filetypes 阶段 3） |
 | ISSUE-12 | json 源码库畸形输入降级为 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（已知限制，filetypes 阶段 3） |
+| ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
 
 ---
 
@@ -332,6 +333,28 @@
 - **影响**：功能上可 catch、不崩溃、不静默吞错；仅有诊断质量债务。正常输入不受影响。
 - **后续方向**：待 Injex 支持自定义异常消息构造 / 库内 `throw` 后，把 tag 换成带位置的
   JSON 语法错误；本期（filetypes 阶段 3）不实施，避免语法膨胀。
+
+---
+
+## ISSUE-13：yaml 源码库不支持锚点/引用/合并键（本期不支持）
+
+> 状态：**开放 / 本期明确不支持**，命中即抛可 catch 的 `InvalidArgument`，非崩溃、非静默错误。
+> 三端行为一致（`crates/injex-cli/tests/yaml_source_lib_smoke.rs::yaml_anchor_rejected_three_backends`）。
+
+- **触发条件**：`yaml::parse` 遇到 YAML 锚点定义 `&name`、别名引用 `*name` 或合并键 `<<:`，
+  出现在行首、序列元素 `- &a` / `- *a`、映射值 `k: &a` / `k: *a` 或合并键位置。
+- **当前行为**：`tests/libsrc/yaml.ix` 的 `ym_check_anchor(s)` 检测上述形态后调用
+  `ym_fail("anchor-unsupported")`，后者用 `parse_i32(tag)` 抛 `InvalidArgument`。调用方可
+  `catch e: InvalidArgument` 捕获。三端（解释器 / native / wasm+runtime）实测一致：
+  `amp` / `star` / `merge` / `seq_amp` 四类输入均输出 `caught-invalid-argument`，
+  正常输入不受影响。
+- **限制（未达标部分）**：本期不支持锚点/引用/合并键语法，应用若依赖这些 YAML 特性需
+  自行预处理或改用等价展开写法。异常消息是内部 tag（`anchor-unsupported`），不是面向
+  用户的语法诊断（同 ISSUE-12 的降级路径）。
+- **影响**：功能上可 catch、不崩溃、不静默吞错；正常 YAML 子集（块映射、块序列、标量、
+  空容器、注释）不受影响。
+- **后续方向**：待需要支持锚点/引用时，按用户拍板的"避免语法膨胀"原则另行立项；
+  本期（filetypes 阶段 4）不实施。
 
 ---
 

@@ -545,7 +545,13 @@ runtime 语义。
   数字/布尔/null/空容器与重复 key 查找，三端逐字节对拍见
   `crates/injex-cli/tests/json_source_lib_smoke.rs`。该阶段修复 wasm `Vec<string>` 的
   `set`/数组字面量未复制源串导致的轮转槽覆盖（见 `KNOWN_ISSUES.md` ISSUE-11）。
-  `yaml/html` 按排期推进中。
+- **阶段 4 yaml 已落地**：`tests/libsrc/yaml.ix` 以缩进栈直出扁平 token 行实现
+  `parse/lookup/write`，token 结构与 json 同构（`[path, key, value, kind]`，kind 为
+  `s/o{/o}/a[/a]`）。覆盖块映射、块序列、序列内联对象、标量（数字/布尔/null/~/引号串）、
+  行内空容器 `{}`/`[]`、整行注释与空行；`write` 以 JSON（YAML 1.2 子集）重建。三端逐字节
+  对拍见 `crates/injex-cli/tests/yaml_source_lib_smoke.rs`。锚点/引用/合并键本期不支持，
+  命中即抛可 catch 的 `InvalidArgument`（见 `KNOWN_ISSUES.md` ISSUE-13）。
+  `html` 按排期推进中。
 - **csv 已知形态限制（保留）**：扁平行主序 `Vec<string>` 最初用于规避 `Vec<Vec<T>>`
   方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
   保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。
