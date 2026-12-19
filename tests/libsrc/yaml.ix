@@ -15,20 +15,20 @@
 // 流样式非空容器、多行标量 | /> 视为普通裸字符串，不作结构化展开。
 //
 // 语义挂账：124 字节行/标量上限、148 行上限由底层字符串 API 抛出可 catch 的 InvalidArgument。
-// 注意：解释器 call_user 只保存/恢复参数名，函数局部 let 存于共享槽且返回不恢复；
-// 因此每个函数的局部 let 一律使用全局唯一前缀，避免被被调函数覆盖。
+// ISSUE-14 已偿还：解释器 call_user 现完整保存/恢复局部变量帧，函数局部 let 天然隔离；
+// 本库已回删函数级唯一前缀，改用自然命名（见 KNOWN_ISSUES.md ISSUE-14）。
 
 fn ym_fail(tag: string) -> string {
-    let f_bad: i32 = parse_i32(tag);
+    let bad: i32 = parse_i32(tag);
     return "";
 }
 
 fn ym_eq(a: string, b: string) -> i32 {
     if strlen(a) != strlen(b) { return 0; }
-    let e_i: i32 = 0;
-    while e_i < strlen(a) {
-        if str_at(a, e_i) != str_at(b, e_i) { return 0; }
-        e_i = e_i + 1;
+    let i: i32 = 0;
+    while i < strlen(a) {
+        if str_at(a, i) != str_at(b, i) { return 0; }
+        i = i + 1;
     }
     return 1;
 }
@@ -39,33 +39,33 @@ fn ym_byte(s: string, i: i32) -> i32 {
 }
 
 fn ym_strip_cr(s: string) -> string {
-    let scr_n: i32 = strlen(s);
-    if scr_n > 0 {
-        if ym_byte(s, scr_n - 1) == 13 { return str_slice(s, 0, scr_n - 1); }
+    let n: i32 = strlen(s);
+    if n > 0 {
+        if ym_byte(s, n - 1) == 13 { return str_slice(s, 0, n - 1); }
     }
     return s;
 }
 
 fn ym_indent(s: string) -> i32 {
-    let ind_n: i32 = strlen(s);
-    let ind_i: i32 = 0;
-    while ind_i < (ind_n + 0) {
-        if ym_byte(s, ind_i) != 32 { return ind_i; }
-        ind_i = ind_i + 1;
+    let n: i32 = strlen(s);
+    let i: i32 = 0;
+    while i < (n + 0) {
+        if ym_byte(s, i) != 32 { return i; }
+        i = i + 1;
     }
-    return ind_n;
+    return n;
 }
 
 // 找映射分隔符 ':'：要求其后是空白或行尾，避免把 http://x 误判为映射。
 fn ym_colon(s: string) -> i32 {
-    let col_n: i32 = strlen(s);
-    let col_i: i32 = 0;
-    while col_i < (col_n + 0) {
-        if ym_byte(s, col_i) == 58 {
-            if col_i + 1 == (col_n) { return col_i; }
-            if ym_byte(s, col_i + 1) == 32 { return col_i; }
+    let n: i32 = strlen(s);
+    let i: i32 = 0;
+    while i < (n + 0) {
+        if ym_byte(s, i) == 58 {
+            if i + 1 == (n) { return i; }
+            if ym_byte(s, i + 1) == 32 { return i; }
         }
-        col_i = col_i + 1;
+        i = i + 1;
     }
     return -1;
 }
@@ -78,85 +78,85 @@ fn ym_is_map(s: string) -> i32 {
 // 检测本期不支持的锚点/引用/合并键：行首 &/*/<<、序列 "- &a"/"- *a"、
 // 映射值 "k: &a"/"k: *a" 与合并键 "<<:"。命中即抛 InvalidArgument（ISSUE-13）。
 fn ym_check_anchor(s: string) -> i32 {
-    let anc_t: string = str_trim(s);
-    if strlen(anc_t) == 0 { return 0; }
-    let anc_c: i32 = ym_byte(anc_t, 0);
-    if anc_c == 38 { return 1; }
-    if anc_c == 42 { return 1; }
-    if anc_c == 60 {
-        if strlen(anc_t) >= 2 {
-            if ym_byte(anc_t, 1) == 60 { return 1; }
+    let t: string = str_trim(s);
+    if strlen(t) == 0 { return 0; }
+    let c: i32 = ym_byte(t, 0);
+    if c == 38 { return 1; }
+    if c == 42 { return 1; }
+    if c == 60 {
+        if strlen(t) >= 2 {
+            if ym_byte(t, 1) == 60 { return 1; }
         }
     }
     // 序列元素 "- &a" / "- *a"。
-    if anc_c == 45 {
-        if strlen(anc_t) >= 2 {
-            if ym_byte(anc_t, 1) == 32 {
-                let anc_rest: string = str_trim(str_slice(anc_t, 2, strlen(anc_t)));
-                if strlen(anc_rest) > 0 {
-                    let anc_rc: i32 = ym_byte(anc_rest, 0);
-                    if anc_rc == 38 || anc_rc == 42 { return 1; }
+    if c == 45 {
+        if strlen(t) >= 2 {
+            if ym_byte(t, 1) == 32 {
+                let rest: string = str_trim(str_slice(t, 2, strlen(t)));
+                if strlen(rest) > 0 {
+                    let rc: i32 = ym_byte(rest, 0);
+                    if rc == 38 || rc == 42 { return 1; }
                 }
             }
         }
     }
     // 映射值 "k: &a" / "k: *a" 与合并键 "<<:"。
-    let anc_col: i32 = ym_colon(anc_t);
-    if anc_col != -1 {
-        let anc_key: string = str_trim(str_slice(anc_t, 0, anc_col));
-        if ym_eq(anc_key, "<<") == 1 { return 1; }
-        let anc_val: string = str_trim(str_slice(anc_t, anc_col + 1, strlen(anc_t)));
-        if strlen(anc_val) > 0 {
-            let anc_vc: i32 = ym_byte(anc_val, 0);
-            if anc_vc == 38 || anc_vc == 42 { return 1; }
+    let col: i32 = ym_colon(t);
+    if col != -1 {
+        let key: string = str_trim(str_slice(t, 0, col));
+        if ym_eq(key, "<<") == 1 { return 1; }
+        let val: string = str_trim(str_slice(t, col + 1, strlen(t)));
+        if strlen(val) > 0 {
+            let vc: i32 = ym_byte(val, 0);
+            if vc == 38 || vc == 42 { return 1; }
         }
     }
     return 0;
 }
 
 fn ym_is_number(s: string) -> i32 {
-    let num_n: i32 = strlen(s);
-    if num_n == 0 { return 0; }
-    let num_start: i32 = 0;
-    let num_first: i32 = ym_byte(s, 0);
-    if num_first == 45 || num_first == 43 { num_start = 1; }
-    if num_start >= (num_n) { return 0; }
-    let num_dot: i32 = 0;
-    let num_i: i32 = num_start;
-    while num_i < (num_n + 0) {
-        let num_c: i32 = ym_byte(s, num_i);
-        if num_c < 48 || num_c > 57 {
-            if num_c == 46 && num_dot == 0 {
-                num_dot = 1;
+    let n: i32 = strlen(s);
+    if n == 0 { return 0; }
+    let start: i32 = 0;
+    let first: i32 = ym_byte(s, 0);
+    if first == 45 || first == 43 { start = 1; }
+    if start >= (n) { return 0; }
+    let dot: i32 = 0;
+    let i: i32 = start;
+    while i < (n + 0) {
+        let c: i32 = ym_byte(s, i);
+        if c < 48 || c > 57 {
+            if c == 46 && dot == 0 {
+                dot = 1;
             } else {
                 return 0;
             }
         }
-        num_i = num_i + 1;
+        i = i + 1;
     }
     return 1;
 }
 
 // 裸 key / 字符串值转 JSON 双引号字面量；已是引号包裹的去掉外层再统一加 "。
 fn ym_quote(s: string) -> string {
-    let q_n: i32 = strlen(s);
-    if q_n >= 2 {
-        let q_c0: i32 = ym_byte(s, 0);
-        let q_cl: i32 = ym_byte(s, q_n - 1);
-        if (q_c0 == 34 && q_cl == 34) || (q_c0 == 39 && q_cl == 39) {
-            return "\"" + str_slice(s, 1, q_n - 1) + "\"";
+    let n: i32 = strlen(s);
+    if n >= 2 {
+        let c0: i32 = ym_byte(s, 0);
+        let cl: i32 = ym_byte(s, n - 1);
+        if (c0 == 34 && cl == 34) || (c0 == 39 && cl == 39) {
+            return "\"" + str_slice(s, 1, n - 1) + "\"";
         }
     }
     return "\"" + s + "\"";
 }
 
 fn ym_unquote(s: string) -> string {
-    let uq_n: i32 = strlen(s);
-    if uq_n >= 2 {
-        let uq_c0: i32 = ym_byte(s, 0);
-        let uq_cl: i32 = ym_byte(s, uq_n - 1);
-        if (uq_c0 == 34 && uq_cl == 34) || (uq_c0 == 39 && uq_cl == 39) {
-            return str_slice(s, 1, uq_n - 1);
+    let n: i32 = strlen(s);
+    if n >= 2 {
+        let c0: i32 = ym_byte(s, 0);
+        let cl: i32 = ym_byte(s, n - 1);
+        if (c0 == 34 && cl == 34) || (c0 == 39 && cl == 39) {
+            return str_slice(s, 1, n - 1);
         }
     }
     return s;
@@ -164,265 +164,265 @@ fn ym_unquote(s: string) -> string {
 
 // YAML 标量转 JSON 字面量文本。
 fn ym_scalar(raw: string) -> string {
-    let sc_s: string = str_trim(raw);
-    let sc_n: i32 = strlen(sc_s);
-    if sc_n == 0 { return "\"\""; }
-    let sc_c0: i32 = ym_byte(sc_s, 0);
-    if sc_c0 == 34 || sc_c0 == 39 { return ym_quote(sc_s); }
-    if ym_eq(sc_s, "true") == 1 { return "true"; }
-    if ym_eq(sc_s, "false") == 1 { return "false"; }
-    if ym_eq(sc_s, "null") == 1 { return "null"; }
-    if ym_eq(sc_s, "~") == 1 { return "null"; }
-    if ym_is_number(sc_s) == 1 { return sc_s; }
-    return ym_quote(sc_s);
+    let s: string = str_trim(raw);
+    let n: i32 = strlen(s);
+    if n == 0 { return "\"\""; }
+    let c0: i32 = ym_byte(s, 0);
+    if c0 == 34 || c0 == 39 { return ym_quote(s); }
+    if ym_eq(s, "true") == 1 { return "true"; }
+    if ym_eq(s, "false") == 1 { return "false"; }
+    if ym_eq(s, "null") == 1 { return "null"; }
+    if ym_eq(s, "~") == 1 { return "null"; }
+    if ym_is_number(s) == 1 { return s; }
+    return ym_quote(s);
 }
 
 // 预处理：把 "- k: v" 拆成 "-"(indent) 与 "k: v"(indent+2) 两行，统一后续处理。
 fn ym_preprocess(lines: Vec<string>) -> Vec<Vec<string> > {
-    let pp_out: Vec<Vec<string> > = [];
-    let pp_i: i32 = 0;
-    while pp_i < lines.len() {
-        let pp_raw: string = ym_strip_cr(lines.get(pp_i));
-        let pp_t: string = str_trim(pp_raw);
-        let pp_ind: i32 = ym_indent(pp_raw);
-        let pp_split: i32 = 0;
-        if strlen(pp_t) >= 2 {
-            if ym_byte(pp_t, 0) == 45 && ym_byte(pp_t, 1) == 32 {
-                let pp_rest: string = str_trim(str_slice(pp_t, 2, strlen(pp_t)));
-                if ym_is_map(pp_rest) == 1 {
-                    pp_out.push([to_string(pp_ind), "-"]);
-                    pp_out.push([to_string(pp_ind + 2), pp_rest]);
-                    pp_split = 1;
+    let out: Vec<Vec<string> > = [];
+    let i: i32 = 0;
+    while i < lines.len() {
+        let raw: string = ym_strip_cr(lines.get(i));
+        let t: string = str_trim(raw);
+        let ind: i32 = ym_indent(raw);
+        let split: i32 = 0;
+        if strlen(t) >= 2 {
+            if ym_byte(t, 0) == 45 && ym_byte(t, 1) == 32 {
+                let rest: string = str_trim(str_slice(t, 2, strlen(t)));
+                if ym_is_map(rest) == 1 {
+                    out.push([to_string(ind), "-"]);
+                    out.push([to_string(ind + 2), rest]);
+                    split = 1;
                 }
             }
         }
-        if pp_split == 0 {
-            pp_out.push([to_string(pp_ind), pp_t]);
+        if split == 0 {
+            out.push([to_string(ind), t]);
         }
-        pp_i = pp_i + 1;
+        i = i + 1;
     }
-    return pp_out;
+    return out;
 }
 
 // 从 i+1 起找首个有效内容行，判断其值类型：a=序列, o=映射, s=标量。
 fn ym_lookahead_kind(rows: Vec<Vec<string> >, i: i32) -> string {
-    let lk_j: i32 = i + 1;
-    let lk_result: string = "s";
-    let lk_done: i32 = 0;
-    while lk_j < rows.len() && lk_done == 0 {
-        let lk_content: string = rows.get(lk_j).get(1);
-        if strlen(lk_content) > 0 {
-            if ym_byte(lk_content, 0) == 35 {
-                lk_j = lk_j + 1;
+    let j: i32 = i + 1;
+    let result: string = "s";
+    let done: i32 = 0;
+    while j < rows.len() && done == 0 {
+        let content: string = rows.get(j).get(1);
+        if strlen(content) > 0 {
+            if ym_byte(content, 0) == 35 {
+                j = j + 1;
             } else {
-                if ym_byte(lk_content, 0) == 45 {
-                    lk_result = "a";
-                } else if ym_is_map(lk_content) == 1 {
-                    lk_result = "o";
+                if ym_byte(content, 0) == 45 {
+                    result = "a";
+                } else if ym_is_map(content) == 1 {
+                    result = "o";
                 } else {
-                    lk_result = "s";
+                    result = "s";
                 }
-                lk_done = 1;
+                done = 1;
             }
         } else {
-            lk_j = lk_j + 1;
+            j = j + 1;
         }
     }
-    return lk_result;
+    return result;
 }
 
 fn ym_lookahead_indent(rows: Vec<Vec<string> >, i: i32) -> i32 {
-    let li_j: i32 = i + 1;
-    let li_result: i32 = 0;
-    let li_done: i32 = 0;
-    while li_j < rows.len() && li_done == 0 {
-        let li_content: string = rows.get(li_j).get(1);
-        if strlen(li_content) > 0 {
-            if ym_byte(li_content, 0) == 35 {
-                li_j = li_j + 1;
+    let j: i32 = i + 1;
+    let result: i32 = 0;
+    let done: i32 = 0;
+    while j < rows.len() && done == 0 {
+        let content: string = rows.get(j).get(1);
+        if strlen(content) > 0 {
+            if ym_byte(content, 0) == 35 {
+                j = j + 1;
             } else {
-                li_result = parse_i32(rows.get(li_j).get(0));
-                li_done = 1;
+                result = parse_i32(rows.get(j).get(0));
+                done = 1;
             }
         } else {
-            li_j = li_j + 1;
+            j = j + 1;
         }
     }
-    return li_result;
+    return result;
 }
 
 fn ym_push_frame(stack: Vec<Vec<string> >, sp: i32, kind: string, indent: i32, path: string, key: string) -> i32 {
-    let pf_frame: Vec<string> = [kind, to_string(indent), path, key, "0"];
+    let frame: Vec<string> = [kind, to_string(indent), path, key, "0"];
     if sp < stack.len() {
-        stack.set(sp, pf_frame);
+        stack.set(sp, frame);
     } else {
-        stack.push(pf_frame);
+        stack.push(frame);
     }
     return sp + 1;
 }
 
 fn parse(src: string) -> Vec<Vec<string> > {
-    let p_out: Vec<Vec<string> > = [];
-    let p_stack: Vec<Vec<string> > = [];
-    let p_src_lines: Vec<string> = str_split(src, "\n");
-    let p_rows: Vec<Vec<string> > = ym_preprocess(p_src_lines);
+    let out: Vec<Vec<string> > = [];
+    let stack: Vec<Vec<string> > = [];
+    let src_lines: Vec<string> = str_split(src, "\n");
+    let rows: Vec<Vec<string> > = ym_preprocess(src_lines);
 
     // 根容器：看首个有效行是 '-' 还是映射。
-    let p_root_kind: string = "o";
-    let p_fi: i32 = 0;
-    let p_found: i32 = 0;
-    while p_fi < p_rows.len() && p_found == 0 {
-        let p_c: string = p_rows.get(p_fi).get(1);
-        if strlen(p_c) > 0 {
-            if ym_byte(p_c, 0) == 35 {
-                p_fi = p_fi + 1;
+    let root_kind: string = "o";
+    let fi: i32 = 0;
+    let found: i32 = 0;
+    while fi < rows.len() && found == 0 {
+        let c: string = rows.get(fi).get(1);
+        if strlen(c) > 0 {
+            if ym_byte(c, 0) == 35 {
+                fi = fi + 1;
             } else {
-                if ym_byte(p_c, 0) == 45 { p_root_kind = "a"; }
-                p_found = 1;
+                if ym_byte(c, 0) == 45 { root_kind = "a"; }
+                found = 1;
             }
         } else {
-            p_fi = p_fi + 1;
+            fi = fi + 1;
         }
     }
-    if ym_eq(p_root_kind, "o") == 1 {
-        p_out.push(["$", "", "", "o{"]);
+    if ym_eq(root_kind, "o") == 1 {
+        out.push(["$", "", "", "o{"]);
     } else {
-        p_out.push(["$", "", "", "a["]);
+        out.push(["$", "", "", "a["]);
     }
-    let p_sp: i32 = ym_push_frame(p_stack, 0, p_root_kind, -1, "$", "");
+    let sp: i32 = ym_push_frame(stack, 0, root_kind, -1, "$", "");
 
-    let p_i: i32 = 0;
-    while p_i < p_rows.len() {
-        let p_ind: i32 = parse_i32(p_rows.get(p_i).get(0));
-        let p_t: string = p_rows.get(p_i).get(1);
-        let p_skip: i32 = 0;
-        if strlen(p_t) == 0 {
-            p_skip = 1;
-        } else if ym_byte(p_t, 0) == 35 {
-            p_skip = 1;
+    let i: i32 = 0;
+    while i < rows.len() {
+        let ind: i32 = parse_i32(rows.get(i).get(0));
+        let t: string = rows.get(i).get(1);
+        let skip: i32 = 0;
+        if strlen(t) == 0 {
+            skip = 1;
+        } else if ym_byte(t, 0) == 35 {
+            skip = 1;
         }
-        if p_skip == 0 {
-            if ym_check_anchor(p_t) == 1 {
-                let p_z: string = ym_fail("anchor-unsupported");
+        if skip == 0 {
+            if ym_check_anchor(t) == 1 {
+                let z: string = ym_fail("anchor-unsupported");
             }
 
             // 弹栈：新行缩进小于栈顶容器成员缩进时闭合容器。
-            let p_closing: i32 = 1;
-            while p_sp > 1 && p_closing == 1 {
-                let p_top: Vec<string> = p_stack.get(p_sp - 1);
-                let p_top_ind: i32 = parse_i32(p_top.get(1));
-                if p_ind >= (p_top_ind) {
-                    p_closing = 0;
+            let closing: i32 = 1;
+            while sp > 1 && closing == 1 {
+                let top: Vec<string> = stack.get(sp - 1);
+                let top_ind: i32 = parse_i32(top.get(1));
+                if ind >= (top_ind) {
+                    closing = 0;
                 } else {
-                    if ym_eq(p_top.get(0), "o") == 1 {
-                        p_out.push([p_top.get(2), p_top.get(3), "", "o}"]);
+                    if ym_eq(top.get(0), "o") == 1 {
+                        out.push([top.get(2), top.get(3), "", "o}"]);
                     } else {
-                        p_out.push([p_top.get(2), p_top.get(3), "", "a]"]);
+                        out.push([top.get(2), top.get(3), "", "a]"]);
                     }
-                    p_sp = p_sp - 1;
+                    sp = sp - 1;
                 }
             }
 
-            let p_fi: i32 = p_sp - 1;
-            let p_frame: Vec<string> = p_stack.get(p_fi);
-            let p_kind: string = p_frame.get(0);
-            let p_parent_path: string = p_frame.get(2);
+            let fi: i32 = sp - 1;
+            let frame: Vec<string> = stack.get(fi);
+            let kind: string = frame.get(0);
+            let parent_path: string = frame.get(2);
 
-            if ym_byte(p_t, 0) == 45 {
+            if ym_byte(t, 0) == 45 {
                 // 序列元素。
-                let p_idx: i32 = parse_i32(p_frame.get(4));
-                let p_elem_path: string = p_parent_path + "[" + to_string(p_idx) + "]";
-                if strlen(p_t) == 1 {
-                    let p_ck: string = ym_lookahead_kind(p_rows, p_i);
-                    if ym_eq(p_ck, "o") == 1 {
-                        p_out.push([p_elem_path, "", "", "o{"]);
-                        p_sp = ym_push_frame(p_stack, p_sp, "o", ym_lookahead_indent(p_rows, p_i), p_elem_path, "");
-                    } else if ym_eq(p_ck, "a") == 1 {
-                        p_out.push([p_elem_path, "", "", "a["]);
-                        p_sp = ym_push_frame(p_stack, p_sp, "a", ym_lookahead_indent(p_rows, p_i), p_elem_path, "");
+                let idx: i32 = parse_i32(frame.get(4));
+                let elem_path: string = parent_path + "[" + to_string(idx) + "]";
+                if strlen(t) == 1 {
+                    let ck: string = ym_lookahead_kind(rows, i);
+                    if ym_eq(ck, "o") == 1 {
+                        out.push([elem_path, "", "", "o{"]);
+                        sp = ym_push_frame(stack, sp, "o", ym_lookahead_indent(rows, i), elem_path, "");
+                    } else if ym_eq(ck, "a") == 1 {
+                        out.push([elem_path, "", "", "a["]);
+                        sp = ym_push_frame(stack, sp, "a", ym_lookahead_indent(rows, i), elem_path, "");
                     } else {
-                        p_out.push([p_elem_path, "", "\"\"", "s"]);
+                        out.push([elem_path, "", "\"\"", "s"]);
                     }
                 } else {
-                    p_out.push([p_elem_path, "", ym_scalar(str_slice(p_t, 2, strlen(p_t))), "s"]);
+                    out.push([elem_path, "", ym_scalar(str_slice(t, 2, strlen(t))), "s"]);
                 }
-                let p_updated: Vec<string> = [p_frame.get(0), p_frame.get(1), p_frame.get(2), p_frame.get(3), to_string(p_idx + 1)];
-                p_stack.set(p_fi, p_updated);
+                let updated: Vec<string> = [frame.get(0), frame.get(1), frame.get(2), frame.get(3), to_string(idx + 1)];
+                stack.set(fi, updated);
             } else {
-                if ym_eq(p_kind, "o") == 0 {
-                    let p_z: string = ym_fail("map-in-array");
+                if ym_eq(kind, "o") == 0 {
+                    let z: string = ym_fail("map-in-array");
                 }
-                let p_colon: i32 = ym_colon(p_t);
-                if p_colon == -1 {
-                    p_out.push([p_parent_path, "", ym_scalar(p_t), "s"]);
+                let colon: i32 = ym_colon(t);
+                if colon == -1 {
+                    out.push([parent_path, "", ym_scalar(t), "s"]);
                 } else {
-                    let p_key_raw: string = str_trim(str_slice(p_t, 0, p_colon));
-                    let p_val_raw: string = str_trim(str_slice(p_t, p_colon + 1, strlen(p_t)));
-                    let p_key: string = ym_quote(p_key_raw);
-                    let p_path_key: string = ym_unquote(p_key_raw);
-                    let p_child_path: string = p_parent_path + "." + p_path_key;
-                    if strlen(p_val_raw) == 0 {
-                        let p_ck: string = ym_lookahead_kind(p_rows, p_i);
-                        if ym_eq(p_ck, "o") == 1 {
-                            p_out.push([p_child_path, p_key, "", "o{"]);
-                            p_sp = ym_push_frame(p_stack, p_sp, "o", ym_lookahead_indent(p_rows, p_i), p_child_path, p_key);
-                        } else if ym_eq(p_ck, "a") == 1 {
-                            p_out.push([p_child_path, p_key, "", "a["]);
-                            p_sp = ym_push_frame(p_stack, p_sp, "a", ym_lookahead_indent(p_rows, p_i), p_child_path, p_key);
+                    let key_raw: string = str_trim(str_slice(t, 0, colon));
+                    let val_raw: string = str_trim(str_slice(t, colon + 1, strlen(t)));
+                    let key: string = ym_quote(key_raw);
+                    let path_key: string = ym_unquote(key_raw);
+                    let child_path: string = parent_path + "." + path_key;
+                    if strlen(val_raw) == 0 {
+                        let ck: string = ym_lookahead_kind(rows, i);
+                        if ym_eq(ck, "o") == 1 {
+                            out.push([child_path, key, "", "o{"]);
+                            sp = ym_push_frame(stack, sp, "o", ym_lookahead_indent(rows, i), child_path, key);
+                        } else if ym_eq(ck, "a") == 1 {
+                            out.push([child_path, key, "", "a["]);
+                            sp = ym_push_frame(stack, sp, "a", ym_lookahead_indent(rows, i), child_path, key);
                         } else {
-                            p_out.push([p_child_path, p_key, "\"\"", "s"]);
+                            out.push([child_path, key, "\"\"", "s"]);
                         }
-                    } else if ym_eq(p_val_raw, "{}") == 1 {
-                        p_out.push([p_child_path, p_key, "", "o{"]);
-                        p_out.push([p_child_path, p_key, "", "o}"]);
-                    } else if ym_eq(p_val_raw, "[]") == 1 {
-                        p_out.push([p_child_path, p_key, "", "a["]);
-                        p_out.push([p_child_path, p_key, "", "a]"]);
+                    } else if ym_eq(val_raw, "{}") == 1 {
+                        out.push([child_path, key, "", "o{"]);
+                        out.push([child_path, key, "", "o}"]);
+                    } else if ym_eq(val_raw, "[]") == 1 {
+                        out.push([child_path, key, "", "a["]);
+                        out.push([child_path, key, "", "a]"]);
                     } else {
-                        p_out.push([p_child_path, p_key, ym_scalar(p_val_raw), "s"]);
+                        out.push([child_path, key, ym_scalar(val_raw), "s"]);
                     }
                 }
             }
         }
-        p_i = p_i + 1;
+        i = i + 1;
     }
 
-    while p_sp > 0 {
-        let p_top: Vec<string> = p_stack.get(p_sp - 1);
-        if ym_eq(p_top.get(0), "o") == 1 {
-            p_out.push([p_top.get(2), p_top.get(3), "", "o}"]);
+    while sp > 0 {
+        let top: Vec<string> = stack.get(sp - 1);
+        if ym_eq(top.get(0), "o") == 1 {
+            out.push([top.get(2), top.get(3), "", "o}"]);
         } else {
-            p_out.push([p_top.get(2), p_top.get(3), "", "a]"]);
+            out.push([top.get(2), top.get(3), "", "a]"]);
         }
-        p_sp = p_sp - 1;
+        sp = sp - 1;
     }
-    return p_out;
+    return out;
 }
 
 fn lookup(rows: Vec<Vec<string> >, path: string) -> string {
-    let lu_found: string = "";
-    let lu_i: i32 = 0;
-    while lu_i < rows.len() {
-        let lu_row: Vec<string> = rows.get(lu_i);
-        if ym_eq(lu_row.get(0), path) == 1 {
-            if ym_eq(lu_row.get(3), "s") == 1 {
-                lu_found = lu_row.get(2);
+    let found: string = "";
+    let i: i32 = 0;
+    while i < rows.len() {
+        let row: Vec<string> = rows.get(i);
+        if ym_eq(row.get(0), path) == 1 {
+            if ym_eq(row.get(3), "s") == 1 {
+                found = row.get(2);
             }
         }
-        lu_i = lu_i + 1;
+        i = i + 1;
     }
-    return lu_found;
+    return found;
 }
 
 fn ym_frame_push(frames: Vec<Vec<string> >, st: Vec<string>, kind: string) -> Vec<string> {
-    let fp_sp: i32 = parse_i32(st.get(3));
-    let fp_frame: Vec<string> = [kind, "1"];
-    if fp_sp < frames.len() {
-        frames.set(fp_sp, fp_frame);
+    let sp: i32 = parse_i32(st.get(3));
+    let frame: Vec<string> = [kind, "1"];
+    if sp < frames.len() {
+        frames.set(sp, frame);
     } else {
-        frames.push(fp_frame);
+        frames.push(frame);
     }
-    return ym_set_sp(st, fp_sp + 1);
+    return ym_set_sp(st, sp + 1);
 }
 
 fn ym_set_sp(st: Vec<string>, sp: i32) -> Vec<string> {
@@ -436,61 +436,61 @@ fn ym_set_val(st: Vec<string>, val: string) -> Vec<string> {
 }
 
 fn ym_before_item(st: Vec<string>, frames: Vec<Vec<string> >, key: string) -> Vec<string> {
-    let bi_sp: i32 = parse_i32(st.get(3));
-    if bi_sp > 0 {
-        let bi_fi: i32 = bi_sp - 1;
-        let bi_frame: Vec<string> = frames.get(bi_fi);
-        if ym_eq(bi_frame.get(1), "0") == 1 {
+    let sp: i32 = parse_i32(st.get(3));
+    if sp > 0 {
+        let fi: i32 = sp - 1;
+        let frame: Vec<string> = frames.get(fi);
+        if ym_eq(frame.get(1), "0") == 1 {
             st = ym_set_val(st, st.get(2) + ",");
         }
-        if ym_eq(bi_frame.get(0), "o{") == 1 {
+        if ym_eq(frame.get(0), "o{") == 1 {
             st = ym_set_val(st, st.get(2) + key + ":");
         }
-        let bi_nf: Vec<string> = [bi_frame.get(0), "0"];
-        frames.set(bi_fi, bi_nf);
+        let nf: Vec<string> = [frame.get(0), "0"];
+        frames.set(fi, nf);
     }
     return st;
 }
 
 fn write(rows: Vec<Vec<string> >) -> string {
     if rows.len() == 0 { return ""; }
-    let w_first: Vec<string> = rows.get(0);
-    let w_kind: string = w_first.get(3);
-    if ym_eq(w_kind, "s") == 1 { return w_first.get(2); }
-    let w_st: Vec<string> = ["", "0", "", "0"];
-    let w_frames: Vec<Vec<string> > = [];
-    if ym_eq(w_kind, "o{") == 1 {
-        w_st = ym_set_val(w_st, "{");
+    let first: Vec<string> = rows.get(0);
+    let kind: string = first.get(3);
+    if ym_eq(kind, "s") == 1 { return first.get(2); }
+    let st: Vec<string> = ["", "0", "", "0"];
+    let frames: Vec<Vec<string> > = [];
+    if ym_eq(kind, "o{") == 1 {
+        st = ym_set_val(st, "{");
     } else {
-        w_st = ym_set_val(w_st, "[");
+        st = ym_set_val(st, "[");
     }
-    w_st = ym_frame_push(w_frames, w_st, w_kind);
-    let w_i: i32 = 1;
-    while w_i < rows.len() {
-        let w_row: Vec<string> = rows.get(w_i);
-        let w_k: string = w_row.get(3);
-        if ym_eq(w_k, "o}") == 1 || ym_eq(w_k, "a]") == 1 {
-            if ym_eq(w_k, "o}") == 1 {
-                w_st = ym_set_val(w_st, w_st.get(2) + "}");
+    st = ym_frame_push(frames, st, kind);
+    let i: i32 = 1;
+    while i < rows.len() {
+        let row: Vec<string> = rows.get(i);
+        let k: string = row.get(3);
+        if ym_eq(k, "o}") == 1 || ym_eq(k, "a]") == 1 {
+            if ym_eq(k, "o}") == 1 {
+                st = ym_set_val(st, st.get(2) + "}");
             } else {
-                w_st = ym_set_val(w_st, w_st.get(2) + "]");
+                st = ym_set_val(st, st.get(2) + "]");
             }
-            w_st = ym_set_sp(w_st, parse_i32(w_st.get(3)) - 1);
+            st = ym_set_sp(st, parse_i32(st.get(3)) - 1);
         } else {
-            w_st = ym_before_item(w_st, w_frames, w_row.get(1));
-            if ym_eq(w_k, "s") == 1 {
-                w_st = ym_set_val(w_st, w_st.get(2) + w_row.get(2));
-            } else if ym_eq(w_k, "o{") == 1 {
-                w_st = ym_set_val(w_st, w_st.get(2) + "{");
-                w_st = ym_frame_push(w_frames, w_st, w_k);
-            } else if ym_eq(w_k, "a[") == 1 {
-                w_st = ym_set_val(w_st, w_st.get(2) + "[");
-                w_st = ym_frame_push(w_frames, w_st, w_k);
+            st = ym_before_item(st, frames, row.get(1));
+            if ym_eq(k, "s") == 1 {
+                st = ym_set_val(st, st.get(2) + row.get(2));
+            } else if ym_eq(k, "o{") == 1 {
+                st = ym_set_val(st, st.get(2) + "{");
+                st = ym_frame_push(frames, st, k);
+            } else if ym_eq(k, "a[") == 1 {
+                st = ym_set_val(st, st.get(2) + "[");
+                st = ym_frame_push(frames, st, k);
             } else {
-                let w_z: string = ym_fail("writer-unknown-kind");
+                let z: string = ym_fail("writer-unknown-kind");
             }
         }
-        w_i = w_i + 1;
+        i = i + 1;
     }
-    return w_st.get(2);
+    return st.get(2);
 }

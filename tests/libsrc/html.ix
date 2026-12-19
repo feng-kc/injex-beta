@@ -16,8 +16,8 @@
 // DOCTYPE 跳过、5 个命名实体解码。数值实体/命名空间/HTML 裸 void 标签有意收窄。
 //
 // 语义挂账：124 字节行/标量上限、148 行上限由底层字符串 API 抛出可 catch 的 InvalidArgument。
-// 注意：解释器 call_user 只保存/恢复参数名，函数局部 let 存于共享槽且返回不恢复；
-// 因此每个函数的局部 let 一律使用全局唯一前缀（见 KNOWN_ISSUES.md ISSUE-14）。
+// 局部 let 保留函数级唯一前缀（ISSUE-14 修复前的规避约定）；帧隔离已修复（见 KNOWN_ISSUES.md
+// ISSUE-14），前缀现为无害冗余，是否清理由后续轮次决定。
 
 fn hm_fail(tag: string) -> string {
     let f_bad: i32 = parse_i32(tag);

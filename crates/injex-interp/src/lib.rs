@@ -368,22 +368,19 @@ impl Interpreter {
                 ),
             });
         }
-        let mut saved = Vec::new();
+        // 完整局部变量帧隔离：参数与函数体内所有 let / catch 绑定一并保存、返回后完整恢复。
+        // 与 wasm 后端“全局变量在每个函数入口初始化为独立副本”语义一致（wasm.rs::encode_function）：
+        // 调用期间写入的任何局部变量都不泄漏到调用方；仅 print 输出（self.output）与宿主副作用
+        // （self.host）保留。Vec 值是 Rc 引用语义，快照只复制槽位映射，push/set 仍共享底层数据，
+        // 因此被调函数对传入 Vec 的修改对调用方可见（json/yaml 源码库依赖此语义）。
+        let saved_globals = self.globals.clone();
+        let saved_consts = self.const_globals.clone();
         for (p, v) in f.params.iter().zip(args) {
-            let old = self.globals.insert(p.name.clone(), v);
-            saved.push((p.name.clone(), old));
+            self.globals.insert(p.name.clone(), v);
         }
         let flow = self.exec_block(&f.body);
-        for (name, old) in saved {
-            match old {
-                Some(v) => {
-                    self.globals.insert(name, v);
-                }
-                None => {
-                    self.globals.remove(&name);
-                }
-            }
-        }
+        self.globals = saved_globals;
+        self.const_globals = saved_consts;
         match flow {
             Flow::Normal => Ok(Value::Void),
             Flow::Return(v) => Ok(match &f.ret {
@@ -1477,5 +1474,54 @@ mod tests {
         let src = "fn main() { print(nope); }";
         let err = run(src).unwrap_err();
         assert!(err.message.contains("未定义的变量"));
+    }
+
+    // ISSUE-14 回归：以下三例在"只保存/恢复参数名"的旧 call_user 下会失败——
+    // 被调函数的局部 let 覆盖调用方同名槽且返回不恢复。
+    #[test]
+    fn callee_local_does_not_clobber_caller() {
+        let src = r#"
+            fn f() -> i32 { let i: i32 = 100; return i; }
+            fn main() {
+                let i: i32 = 5;
+                let r: i32 = f();
+                print(i);
+                print(r);
+            }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["5", "100"]);
+    }
+
+    #[test]
+    fn recursion_keeps_each_frames_locals() {
+        let src = r#"
+            fn rec(n: i32) -> i32 {
+                let tag: i32 = n * 10;
+                if n <= 0 { return tag; }
+                let child: i32 = rec(n - 1);
+                return tag + child;
+            }
+            fn main() { print(rec(3)); }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["60"]);
+    }
+
+    #[test]
+    fn nested_calls_isolate_same_name_locals() {
+        let src = r#"
+            fn inner() -> i32 { let x: i32 = 7; return x; }
+            fn outer() -> i32 {
+                let x: i32 = 2;
+                let y: i32 = inner();
+                print(x);
+                return x + y;
+            }
+            fn main() {
+                let x: i32 = 100;
+                print(outer());
+                print(x);
+            }
+        "#;
+        assert_eq!(run(src).unwrap(), vec!["2", "9", "100"]);
     }
 }

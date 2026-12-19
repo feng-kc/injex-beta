@@ -18,7 +18,7 @@
 | ISSUE-11 | wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 | **已修复**（filetypes 阶段 3） |
 | ISSUE-12 | json 源码库畸形输入降级为 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（已知限制，filetypes 阶段 3） |
 | ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
-| ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **开放**（技术债，closure/function-value 轮开工前必还） |
+| ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **已修复**（还债轮 1） |
 
 ---
 
@@ -359,29 +359,29 @@
 
 ---
 
-## ISSUE-14：解释器 `call_user` 局部 `let` 变量共享槽、返回不恢复（技术债）
+## ISSUE-14：解释器 `call_user` 局部 `let` 变量共享槽、返回不恢复 ✅ 已修复（还债轮 1）
 
-> 状态：**开放 / 技术债**。当前以源码库函数级唯一前缀规避，**不是修复**。三端行为一致，
-> 正常输入不受影响；但任何新增源码库都必须沿用唯一前缀约定，否则会静默踩坑。
+> 状态：**已修复**。三端行为一致；源码库不再需要函数级唯一前缀约定。
 
-- **根因**：`crates/injex-interp/src/lib.rs::call_user`（约 359–386 行）调用用户函数时，
-  只把**参数名**的旧值保存进 `saved` 并在返回后恢复；函数体内的 `let` 局部变量直接写入
-  `self.globals` 共享槽，既不入栈也不在返回时恢复。于是被调函数的局部变量会覆盖调用方
-  同名局部变量，且调用返回后不会还原。
-- **当前规避**：`tests/libsrc/json.ix`（`e_i`/`l_i`/`w_i` 等）与 `tests/libsrc/yaml.ix`
-  （`ym_*`/`p_*`/`w_*` 等）给每个函数的局部 `let` 加**函数级唯一前缀**，使任意被调函数
-  都不可能与调用方局部同名。这是约定式规避，不是语言/解释器层修复。
-- **触发条件**：未沿用唯一前缀的新源码库，若被调函数与调用方存在同名 `let` 局部变量
-  （如两处都用 `i`/`n`/`t`/`rows`），被调用后调用方局部变量被改写，产生错误结果或
-  读到意外值（yaml 开发期曾出现 `rows.get(i).get(0)` 读到 `"$"` 而 `parse_i32` 抛
-  `InvalidArgument`）。
-- **偿还点（必须）**：**closure / function-value 轮开工前先修复本项**。该轮依赖真正的
-  帧隔离与闭包捕获（捕获变量必须绑定到各自调用帧），命名规避在闭包场景下不可行。
-  修复方向：让 `call_user` 在调用前快照整个局部变量作用域（或引入真正的调用帧栈），
-  返回时完整恢复；同时保证闭包捕获的变量随帧生命周期正确绑定。
-- **偿还后动作**：回删 `tests/libsrc/yaml.ix` 的函数级唯一前缀（恢复为自然命名），
-  并回归 `yaml` / `json` 三端对拍（`crates/injex-cli/tests/yaml_source_lib_smoke.rs`、
-  `crates/injex-cli/tests/json_source_lib_smoke.rs`），确认帧隔离修复未改变语义。
+- **根因（已消除）**：`crates/injex-interp/src/lib.rs::call_user` 旧实现只保存/恢复**参数名**，
+  函数体内的 `let` 局部变量直接写入 `self.globals` 共享槽，返回不恢复，导致被调函数覆盖
+  调用方同名局部变量。
+- **修复**：`call_user` 改为在调用前快照整个 `self.globals` 与 `self.const_globals`，写入参数，
+  执行函数体后完整恢复两个作用域。与 wasm 后端“全局变量在每个函数入口初始化为独立副本”
+  语义一致（`wasm.rs::encode_function`）。Vec 为 Rc 引用语义，快照只复制槽位映射，
+  `push`/`set` 仍共享底层数据，故被调函数对传入 Vec 的修改对调用方可见（json/yaml 源码库依赖此语义）。
+  `print` 输出（`self.output`）与宿主副作用（`self.host`）不在快照内，正常保留。
+- **回删规避**：`tests/libsrc/yaml.ix` 已回删全部函数级唯一前缀，恢复自然命名（`i`/`n`/`t`/
+  `row` 等），证明帧隔离修复独立于命名约定。
+- **回归验证**：
+  - 解释器新增 3 个针对性单测并在旧实现下确认全部失败、修复后全部通过：
+    `callee_local_does_not_clobber_caller`（被调局部覆盖调用方）、
+    `recursion_keeps_each_frames_locals`（递归各帧局部隔离）、
+    `nested_calls_isolate_same_name_locals`（嵌套调用同名局部隔离）。
+  - `yaml` / `json` / `toml` / `html` 四个 `source_lib_smoke` 三端对拍全绿；`cargo test --workspace`
+    与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿。
+- **对 closure/function-value 轮的意义**：真正的帧隔离已就位，闭包捕获变量可绑定到各自调用帧，
+  本项不再是该轮前置阻塞。
 
 ---
 
