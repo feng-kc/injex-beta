@@ -20,7 +20,7 @@
 | ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
 | ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **已修复**（还债轮 1） |
 | ISSUE-15 | wasm string 槽内容上限 124B，超长字面量静默截断 | **已修复**（还债轮 2，上限 252B） |
-| ISSUE-16 | wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic | **开放**（还债轮 5 发现，既有缺陷，未改图） |
+| ISSUE-16 | wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic | **已修复**（追加项：位图位移改用异常类序号 + struct 数上限显式失败） |
 
 ---
 
@@ -416,11 +416,11 @@
 
 ---
 
-## ISSUE-16：wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic（还债轮 5 发现）
+## ISSUE-16：wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic ✅ 已修复（追加项 / class 轮前置）
 
-> 状态：**开放 / 既有缺陷**。还债轮第 5 项复核 wasm 内存地图时发现；**未改图**（按拍板"发现重叠立即停下、记 KNOWN_ISSUES、不自行改图"）。
-> 该缺陷**先于**还债轮第①项即存在（`ERR_MATCH_BITS_BASE=300032`、`VEC_OOB_MSG_SLOT=301000` 两轮均未改），
-> 不是本次 string 槽扩容引入的回归。
+> 状态：**已修复**。位图位移改用异常类序号（根因修复），struct 数 > 64 编译期显式失败；
+> `ERR_MATCH_BITS` 地图区块未动。该缺陷**先于**还债轮第①项即存在，不是 string 槽扩容引入的回归。
+> 三端回归：`crates/injex-cli/tests/exception_match_bits_smoke.rs`（3 passed）。
 
 - **静态地图复核结论**：按 `docs/WASM_MEMORY_LAYOUT.md` §3 逐区核对 codegen 全部地址常量，
   **30 个静态区两两不重叠**（相邻间隙均 ≥0），`STR_HEAP_END == 16*65536` 断言成立；
@@ -447,9 +447,23 @@
               catch e: Boom { print(e.code); } }
   ```
   `injex run` 在 IR lowering 处 panic；`build -m pkg` 同样 panic。
-- **后续方向（未实施）**：把位图位移改为按**异常类序号**（0..异常类数）而非 struct 全局下标，
-  或把位图区按 `structs.len()` 上移并新增上限断言；两条都涉及 IR 语义/内存地图，需独立立项，
-  本轮按"发现重叠立即停下、不自行改图"只登记不改。
+- **修复（追加项，class 轮前置）**：
+  1. **根因修复——位图位移改用异常类序号**：`lower_program` 新增 `exception_ordinals`（按 struct
+     索引，异常类给 0..N-1 紧凑序号，非异常类为 usize::MAX），写入 `Module`；位图构建改
+     `bits |= 1u64 << ordinal(ancestor)`；native / wasm 的 `ErrorMatches` 改用
+     `exception_ordinals[catch_struct_id]` 做位移，不再用 struct 全局下标。struct id 与序号不同的
+     异常类（如 UnsupportedPlatform id 9 / 序号 7）三端 catch 一致。
+  2. **显式失败替代静默越界写**：`lower_program` 在 `structs.len() > 64` 时返回 `LowerError`
+     （消息含 `InvalidArgument: struct 数量 N 超过 64`），`run`（默认类型检查）与 `build -m pkg/exe`
+     三端均在编译期拒绝，不再 panic，也不静默越界写。`ERR_MATCH_BITS` 地图区块（300032~300544）
+     未动，`ERR_TYPE` 仍写 struct id（runtime host 异常的 `EXC_*` 常量依赖该口径）。
+  3. **三端回归**：`crates/injex-cli/tests/exception_match_bits_smoke.rs` 三条——
+     `struct_count_64_passes_three_backends`（10 prelude + 53 struct + Boom = 64，三端输出
+     `caught-boom 7 / done`）、`struct_count_65_fails_explicitly_three_backends`（=65，三端均含
+     `InvalidArgument` 且无 panic）、`exception_ordinal_differs_from_struct_id_three_backends`
+     （id≠序号的异常类 + 宿主错误槽 catch，三端一致）。全量 `cargo test --workspace` 与
+     `cargo clippy --workspace --all-targets -- -D warnings` 均绿。
+- **状态**：已修复，独立提交；本项不再是 class/closure 轮前置阻塞。
 
 ---
 

@@ -1777,7 +1777,9 @@ fn encode_instr(
         }
         Instr::ErrorMatches { id, struct_id } => {
             // bits = load(ERR_MATCH_BITS_BASE + type_id * 8)
-            // matched = (bits >> struct_id) & 1
+            // matched = (bits >> ordinal(struct_id)) & 1
+            // 位移用异常类序号而非 struct 全局下标（根因修复，避免高位 struct 误匹配）。
+            let ordinal = ix.exception_ordinals.get(*struct_id).copied().unwrap_or(usize::MAX);
             sink.i32_const(ERR_MATCH_BITS_BASE);
             sink.i32_const(ERR_TYPE);
             sink.i32_load(memarg(2, 0)); // type_id
@@ -1785,7 +1787,7 @@ fn encode_instr(
             sink.i32_mul();
             sink.i32_add();
             sink.i64_load(memarg(3, 0));
-            sink.i64_const(*struct_id as i64);
+            sink.i64_const(ordinal as i64);
             sink.i64_shr_u();
             sink.i64_const(1);
             sink.i64_and();

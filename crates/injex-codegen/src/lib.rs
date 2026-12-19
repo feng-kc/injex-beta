@@ -891,6 +891,7 @@ fn build_module<'ctx>(
                     ctx, &builder, &module, instr, &mut values, &mut slot_ptrs,
                     &string_ptrs, &func_values, &ix.structs, &native_layouts,
                     &value_types, &error_slots, &ix.exception_name_string_ids,
+                    &ix.exception_ordinals,
                 )?;
                 record_result_type(instr, &mut value_types);
             }
@@ -922,6 +923,7 @@ fn lower_instr<'ctx>(
     value_types: &HashMap<VarId, IrType>,
     error_slots: &ErrorSlots<'ctx>,
     exception_name_string_ids: &[usize],
+    exception_ordinals: &[usize],
 ) -> Result<(), CodegenError> {
     match instr {
         Instr::Alloca { id, ty } => {
@@ -1300,7 +1302,12 @@ fn lower_instr<'ctx>(
                 .map_err(builder_err)?;
         }
         Instr::ErrorMatches { id, struct_id } => {
-            // bits = match_bits[type_id]; matched = (bits >> struct_id) & 1。
+            // bits = match_bits[type_id]; matched = (bits >> ordinal(struct_id)) & 1。
+            // 位移用异常类序号而非 struct 全局下标（根因修复，避免 1u64 << 64 溢出）。
+            let ordinal = exception_ordinals
+                .get(*struct_id)
+                .copied()
+                .unwrap_or(usize::MAX);
             let i32ty = ctx.i32_type();
             let i64ty = ctx.i64_type();
             let type_id = builder
@@ -1322,7 +1329,7 @@ fn lower_instr<'ctx>(
                 .map_err(builder_err)?
                 .into_int_value();
             let shifted = builder
-                .build_right_shift(bits, i64ty.const_int(*struct_id as u64, false), false, "shift")
+                .build_right_shift(bits, i64ty.const_int(ordinal as u64, false), false, "shift")
                 .map_err(builder_err)?;
             let masked = builder
                 .build_and(shifted, i64ty.const_int(1, false), "matched")

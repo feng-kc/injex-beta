@@ -110,8 +110,11 @@ wasm 的静态字面量在含该字面量的函数入口抛不可 catch 的 `Inv
   内建池 60256~68448；struct/Vec 区上移约 4KB；`STR_VEC_STRING` 148→74 槽；
   `STR_HEAP_END` 扩到 16 页末尾 1048576；新增三类固定 InvalidArgument 消息槽。
 - 还债轮第⑤项（边界复核）：按 §3 逐区核对全部地址常量，**30 个静态区两两不重叠**，
-  本轮 map 重排未引入静态重叠；§5.3 的 host 结果槽嵌入 Vec 堆为既有有意重叠。发现一处
-  **变量长度区**边界隐患：`ERR_MATCH_BITS`（登记 64 项 / 512B）按 `structs.len()` 无界写入，
-  122+ struct 时越过 300544 触及固定异常槽带，且高位异常类以 struct 全局下标做 `1u64 << idx`
-  会溢出 panic。按拍板"发现重叠立即停下、不自行改图"仅登记于 `KNOWN_ISSUES.md` ISSUE-16，
-  **本表地址未作任何改动**；该隐患先于第①项存在，非本次扩容回归。
+  本轮 map 重排未引入静态重叠；§5.3 的 host 结果槽嵌入 Vec 堆为既有有意重叠。复核发现
+  `ERR_MATCH_BITS`（登记 64 项 / 512B）按 `structs.len()` 无界写入，且高位异常类以 struct 全局
+  下标做 `1u64 << idx` 会溢出 panic（ISSUE-16，先于第①项存在，非扩容回归）。
+- 追加项（class 轮前置）修复 ISSUE-16：位图位移改用**异常类序号**（`Module.exception_ordinals`，
+  native/wasm 的 `ErrorMatches` 同步），`structs.len() > 64` 在 lowering 期显式抛
+  `InvalidArgument` 拒绝。**`ERR_MATCH_BITS` 本表地址/区块一字未动**；`ERR_TYPE` 仍写 struct id，
+  表行仍按 struct id 索引（≤64 行 = 512B，恰好落满 300032~300544 登记区）。三端回归见
+  `crates/injex-cli/tests/exception_match_bits_smoke.rs`。

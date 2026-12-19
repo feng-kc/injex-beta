@@ -524,9 +524,13 @@ pub struct Module {
     /// 每个异常类类型名在 `strings` 池中的索引（非异常类为 usize::MAX）。
     /// 供 codegen 在 SetError 时写入错误槽的 name_ptr。
     pub exception_name_string_ids: Vec<usize>,
-    /// 每个异常类的匹配位图：自身及所有祖先类型对应的 bit 置 1。
-    /// 供 ErrorMatches 用单个位测试完成继承链匹配（最多 64 个异常类）。
+    /// 每个异常类的匹配位图：自身及所有祖先**异常类序号**对应的 bit 置 1。
+    /// 位位置用异常类序号（0..异常类数），不是 struct 全局下标，避免高位 struct 触发
+    /// `1u64 << idx` 溢出；ERR_MATCH_BITS 表行仍按 struct id 索引，最多 64 项。
     pub exception_match_bits: Vec<u64>,
+    /// 每个 struct 对应的异常类序号（非异常类为 usize::MAX）。
+    /// ErrorMatches 用它把 catch 目标的 struct id 换算成位图位移（根因修复）。
+    pub exception_ordinals: Vec<usize>,
 }
 
 /// Lowering 错误。
@@ -775,6 +779,28 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             message: "异常类数量超过 64，超出匹配位图上限".to_owned(),
         });
     }
+    // 显式失败：struct 总数超过 64 时，ERR_MATCH_BITS 表（每行 8 字节，最多 64 行 /
+    // 512 字节）无法容纳，静默越界写会踩到固定异常槽。按"显式失败"原则在编译期拒绝，
+    // 替代静默越界写。保留 64 项地图区块不动。
+    if structs.len() > 64 {
+        return Err(LowerError {
+            pos: Position::default(),
+            message: format!(
+                "InvalidArgument: struct 数量 {} 超过 64，异常匹配位图上限",
+                structs.len()
+            ),
+        });
+    }
+    // 异常类序号：按 struct 顺序给每个异常类分配 0..N-1 的紧凑序号；非异常类为 usize::MAX。
+    // 位图位移改用该序号而非 struct 全局下标（根因修复）。
+    let mut exception_ordinals: Vec<usize> = vec![usize::MAX; structs.len()];
+    let mut next_ordinal = 0usize;
+    for (idx, s) in structs.iter().enumerate() {
+        if s.is_error {
+            exception_ordinals[idx] = next_ordinal;
+            next_ordinal += 1;
+        }
+    }
     let mut exception_match_bits: Vec<u64> = vec![0; structs.len()];
     for i in 0..structs.len() {
         if !structs[i].is_error {
@@ -783,7 +809,8 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         let mut cur = Some(i);
         let mut bits = 0u64;
         while let Some(idx) = cur {
-            bits |= 1u64 << idx;
+            let ordinal = exception_ordinals[idx];
+            bits |= 1u64 << ordinal;
             cur = structs[idx].parent;
         }
         exception_match_bits[i] = bits;
@@ -850,6 +877,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         exception_names,
         exception_name_string_ids,
         exception_match_bits,
+        exception_ordinals,
     })
 }
 
