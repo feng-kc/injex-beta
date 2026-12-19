@@ -536,7 +536,16 @@ runtime 语义。
   顺序分阶段落地，每阶段独立提交并三端验收（任务 #165）。
 - **阶段 1 csv 已落地**：`tests/libsrc/csv.ix` 以递归下降实现 `parse/nrows/field_at/write`，
   公开 API 采用扁平行主序 `Vec<string>`，`write(fields, cols)` 按列数还原。
-  `json/yaml/html/properties/ini` 按排期推进中。
+- **阶段 2 ini/properties 已落地**：`tests/libsrc/ini.ix`、`tests/libsrc/properties.ix`
+  覆盖重复 key（后者覆盖前者）、空值、值内含 `=`/`:`、注释与 124/148 边界；三端
+  smoke 见 `crates/injex-cli/tests/ini_properties_source_lib_smoke.rs`。该阶段同时修复
+  wasm 字符串内建结果槽别名（结果复制到轮转池）。
+- **阶段 3 json 已落地**：`tests/libsrc/json.ix` 以显式栈迭代解析实现 `parse/lookup/write`，
+  二维 token 行 `Vec<Vec<string>>` 复用嵌套 Vec 方案 A 推断；覆盖对象/数组/字符串转义/
+  数字/布尔/null/空容器与重复 key 查找，三端逐字节对拍见
+  `crates/injex-cli/tests/json_source_lib_smoke.rs`。该阶段修复 wasm `Vec<string>` 的
+  `set`/数组字面量未复制源串导致的轮转槽覆盖（见 `KNOWN_ISSUES.md` ISSUE-11）。
+  `yaml/html` 按排期推进中。
 - **csv 已知形态限制（保留）**：扁平行主序 `Vec<string>` 最初用于规避 `Vec<Vec<T>>`
   方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
   保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。

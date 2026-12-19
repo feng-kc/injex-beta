@@ -1,0 +1,391 @@
+// filetypes 阶段 3：json .ix 源码库（显式栈递归下降，纯字符串 API）。
+//
+// 公开函数（二维 token 行形态，csv 已发布扁平签名保持不变）：
+//   parse(s: string) -> Vec<Vec<string> >   每行 [path, key, value, kind]
+//   lookup(rows: Vec<Vec<string> >, path: string) -> string  取标量叶子（重复 key 后者覆盖）
+//   write(rows: Vec<Vec<string> >) -> string   从 token 行重建 JSON 文本
+//
+// kind 取值：s=标量（value 已是 JSON 字面量）、o{/o}=对象边界、a[/a]=数组边界。
+// 解析用 Vec<string> 状态 [src, i, val, sp] 与显式容器栈，避免解释器递归局部槽冲突。
+// 输出 Vec<Vec<string>> 按引用语义在各层间共享；path 用于 lookup，write 只依赖 key/kind/value。
+// 语义：对象/数组/字符串/数字/true/false/null；字符串支持 \" \\ \/ \b \f \n \r \t 与 \uXXXX，
+// 解析时保留原始转义形式；124 字节/148 段边界由底层字符串 API 抛可 catch 的 InvalidArgument。
+
+fn js_fail(tag: string) -> string {
+    let bad: i32 = parse_i32(tag);
+    return "";
+}
+
+fn js_eq(a: string, b: string) -> i32 {
+    if strlen(a) != strlen(b) { return 0; }
+    let e_i: i32 = 0;
+    while e_i < strlen(a) {
+        if str_at(a, e_i) != str_at(b, e_i) { return 0; }
+        e_i = e_i + 1;
+    }
+    return 1;
+}
+
+fn js_hex(c: i32) -> i32 {
+    if c >= 48 {
+        if c <= 57 { return 1; }
+    }
+    if c >= 65 {
+        if c <= 70 { return 1; }
+    }
+    if c >= 97 {
+        if c <= 102 { return 1; }
+    }
+    return 0;
+}
+
+fn js_st(src: string) -> Vec<string> {
+    let st: Vec<string> = [src, "0", "", "0"];
+    return st;
+}
+
+fn js_i(st: Vec<string>) -> i32 {
+    return parse_i32(st.get(1));
+}
+
+fn js_sp(st: Vec<string>) -> i32 {
+    return parse_i32(st.get(3));
+}
+
+fn js_set_i(st: Vec<string>, i: i32) -> Vec<string> {
+    st.set(1, to_string(i));
+    return st;
+}
+
+fn js_set_val(st: Vec<string>, val: string) -> Vec<string> {
+    st.set(2, val);
+    return st;
+}
+
+fn js_set_sp(st: Vec<string>, sp: i32) -> Vec<string> {
+    st.set(3, to_string(sp));
+    return st;
+}
+
+fn js_advance(st: Vec<string>) -> Vec<string> {
+    return js_set_i(st, js_i(st) + 1);
+}
+
+fn js_byte(st: Vec<string>) -> i32 {
+    let src: string = st.get(0);
+    let i: i32 = js_i(st);
+    if i >= strlen(src) { return -1; }
+    return u8_to_i32(str_at(src, i));
+}
+
+fn js_skip_ws(st: Vec<string>) -> Vec<string> {
+    let c: i32 = js_byte(st);
+    while c == 32 || c == 9 || c == 10 || c == 13 {
+        st = js_advance(st);
+        c = js_byte(st);
+    }
+    return st;
+}
+
+fn js_expect(st: Vec<string>, ch: string) -> Vec<string> {
+    let src: string = st.get(0);
+    let i: i32 = js_i(st);
+    if i >= strlen(src) { let z: string = js_fail("expect-eof"); }
+    if js_eq(str_slice(src, i, i + 1), ch) == 0 {
+        let z: string = js_fail("expect-mismatch");
+    }
+    return js_advance(st);
+}
+
+fn js_push(out: Vec<Vec<string> >, path: string, key: string, value: string, kind: string) {
+    let rows: Vec<Vec<string> > = out;
+    rows.push([path, key, value, kind]);
+}
+
+fn js_parse_string(st: Vec<string>) -> Vec<string> {
+    let src: string = st.get(0);
+    st = js_expect(st, "\"");
+    let s_buf: string = "\"";
+    let str_done: i32 = 0;
+    while str_done == 0 {
+        let i: i32 = js_i(st);
+        if i >= strlen(src) { return js_fail("string-eof"); }
+        let s_c: i32 = js_byte(st);
+        if s_c == 34 {
+            s_buf = s_buf + "\"";
+            st = js_advance(st);
+            return js_set_val(st, s_buf);
+        }
+        if s_c == 92 {
+            if i + 2 > strlen(src) { return js_fail("escape-eof"); }
+            let esc: string = str_slice(src, i, i + 2);
+            s_buf = s_buf + esc;
+            st = js_set_i(st, i + 2);
+            if js_eq(esc, "\\u") == 1 {
+                let h_i: i32 = 0;
+                while h_i < 4 {
+                    let h_pos: i32 = js_i(st);
+                    if h_pos >= strlen(src) { return js_fail("unicode-eof"); }
+                    if js_hex(js_byte(st)) == 0 { return js_fail("unicode-hex"); }
+                    s_buf = s_buf + str_slice(src, h_pos, h_pos + 1);
+                    st = js_advance(st);
+                    h_i = h_i + 1;
+                }
+            }
+        } else {
+            s_buf = s_buf + str_slice(src, i, i + 1);
+            st = js_advance(st);
+        }
+    }
+    return js_fail("string-unterminated");
+}
+
+fn js_match_lit(st: Vec<string>, lit: string) -> Vec<string> {
+    let src: string = st.get(0);
+    let i: i32 = js_i(st);
+    let n: i32 = strlen(lit);
+    if i + n > strlen(src) { return js_set_val(st, "0"); }
+    if js_eq(str_slice(src, i, i + n), lit) == 1 {
+        let advanced: Vec<string> = js_set_i(st, i + n);
+        return js_set_val(advanced, "1");
+    }
+    return js_set_val(st, "0");
+}
+
+fn js_parse_number(st: Vec<string>, out: Vec<Vec<string> >, path: string, key: string) -> Vec<string> {
+    let src: string = st.get(0);
+    let n_start: i32 = js_i(st);
+    let n_done: i32 = 0;
+    while n_done == 0 {
+        let i: i32 = js_i(st);
+        if i >= strlen(src) {
+            n_done = 1;
+        } else {
+            let c: i32 = js_byte(st);
+            let numeric: i32 = 0;
+            if c >= 48 {
+                if c <= 57 { numeric = 1; }
+            }
+            if c == 45 || c == 43 || c == 46 || c == 101 || c == 69 { numeric = 1; }
+            if numeric == 0 {
+                n_done = 1;
+            } else {
+                st = js_advance(st);
+            }
+        }
+    }
+    let lit: string = str_slice(src, n_start, js_i(st));
+    let checked: f64 = parse_f64(lit);
+    js_push(out, path, key, lit, "s");
+    return js_set_val(st, lit);
+}
+
+fn js_stack_push(stack: Vec<Vec<string> >, st: Vec<string>, kind: string, path: string, key: string, mode: string, idx: string) -> Vec<string> {
+    let frames: Vec<Vec<string> > = stack;
+    let sp: i32 = js_sp(st);
+    let frame: Vec<string> = [kind, path, key, mode, idx];
+    if sp < frames.len() {
+        frames.set(sp, frame);
+    } else {
+        frames.push(frame);
+    }
+    return js_set_sp(st, sp + 1);
+}
+
+fn js_set_frame(stack: Vec<Vec<string> >, fi: i32, mode: string, idx: string) {
+    let frame: Vec<string> = stack.get(fi);
+    let updated: Vec<string> = [frame.get(0), frame.get(1), frame.get(2), mode, idx];
+    stack.set(fi, updated);
+}
+
+fn js_parse_value_once(st: Vec<string>, out: Vec<Vec<string> >, stack: Vec<Vec<string> >, path: string, key: string) -> Vec<string> {
+    st = js_skip_ws(st);
+    let c: i32 = js_byte(st);
+    if c == 34 {
+        st = js_parse_string(st);
+        js_push(out, path, key, st.get(2), "s");
+        return st;
+    }
+    if c == 123 {
+        st = js_advance(st);
+        js_push(out, path, key, "", "o{");
+        return js_stack_push(stack, st, "o", path, key, "first", "0");
+    }
+    if c == 91 {
+        st = js_advance(st);
+        js_push(out, path, key, "", "a[");
+        return js_stack_push(stack, st, "a", path, key, "first", "0");
+    }
+    st = js_match_lit(st, "true");
+    if js_eq(st.get(2), "1") == 1 {
+        js_push(out, path, key, "true", "s");
+        return st;
+    }
+    st = js_match_lit(st, "false");
+    if js_eq(st.get(2), "1") == 1 {
+        js_push(out, path, key, "false", "s");
+        return st;
+    }
+    st = js_match_lit(st, "null");
+    if js_eq(st.get(2), "1") == 1 {
+        js_push(out, path, key, "null", "s");
+        return st;
+    }
+    return js_parse_number(st, out, path, key);
+}
+
+fn parse(text: string) -> Vec<Vec<string> > {
+    let out: Vec<Vec<string> > = [];
+    let stack: Vec<Vec<string> > = [];
+    let st: Vec<string> = js_st(text);
+    st = js_parse_value_once(st, out, stack, "$", "");
+    while js_sp(st) > 0 {
+        let fi: i32 = js_sp(st) - 1;
+        let frame: Vec<string> = stack.get(fi);
+        let kind: string = frame.get(0);
+        let mode: string = frame.get(3);
+        let idx: string = frame.get(4);
+        st = js_skip_ws(st);
+        let c: i32 = js_byte(st);
+        if js_eq(kind, "o") == 1 {
+            if js_eq(mode, "first") == 1 || js_eq(mode, "after_comma") == 1 {
+                if c == 125 {
+                    st = js_advance(st);
+                    js_push(out, frame.get(1), frame.get(2), "", "o}");
+                    st = js_set_sp(st, fi);
+                } else {
+                    st = js_parse_string(st);
+                    let key: string = st.get(2);
+                    let path_key: string = str_slice(key, 1, strlen(key) - 1);
+                    let child_path: string = frame.get(1) + "." + path_key;
+                    st = js_skip_ws(st);
+                    st = js_expect(st, ":");
+                    st = js_parse_value_once(st, out, stack, child_path, key);
+                    js_set_frame(stack, fi, "after_value", idx);
+                }
+            } else if c == 44 {
+                st = js_advance(st);
+                js_set_frame(stack, fi, "after_comma", idx);
+            } else if c == 125 {
+                st = js_advance(st);
+                js_push(out, frame.get(1), frame.get(2), "", "o}");
+                st = js_set_sp(st, fi);
+            } else {
+                let z: string = js_fail("object-loop");
+            }
+        } else {
+            if js_eq(mode, "first") == 1 || js_eq(mode, "after_comma") == 1 {
+                if c == 93 {
+                    st = js_advance(st);
+                    js_push(out, frame.get(1), frame.get(2), "", "a]");
+                    st = js_set_sp(st, fi);
+                } else {
+                    let elem_path: string = frame.get(1) + "[" + idx + "]";
+                    st = js_parse_value_once(st, out, stack, elem_path, "");
+                    let next_idx: string = to_string(parse_i32(idx) + 1);
+                    js_set_frame(stack, fi, "after_value", next_idx);
+                }
+            } else if c == 44 {
+                st = js_advance(st);
+                js_set_frame(stack, fi, "after_comma", idx);
+            } else if c == 93 {
+                st = js_advance(st);
+                js_push(out, frame.get(1), frame.get(2), "", "a]");
+                st = js_set_sp(st, fi);
+            } else {
+                let z: string = js_fail("array-loop");
+            }
+        }
+    }
+    st = js_skip_ws(st);
+    if js_i(st) != strlen(st.get(0)) {
+        let z: string = js_fail("parse-eof");
+    }
+    return out;
+}
+
+fn lookup(rows: Vec<Vec<string> >, path: string) -> string {
+    let found: string = "";
+    let l_i: i32 = 0;
+    while l_i < rows.len() {
+        let row: Vec<string> = rows.get(l_i);
+        if js_eq(row.get(0), path) == 1 {
+            if js_eq(row.get(3), "s") == 1 {
+                found = row.get(2);
+            }
+        }
+        l_i = l_i + 1;
+    }
+    return found;
+}
+
+fn js_frame_push(frames: Vec<Vec<string> >, st: Vec<string>, kind: string) -> Vec<string> {
+    let sp: i32 = js_sp(st);
+    let frame: Vec<string> = [kind, "1"];
+    if sp < frames.len() {
+        frames.set(sp, frame);
+    } else {
+        frames.push(frame);
+    }
+    return js_set_sp(st, sp + 1);
+}
+
+fn js_before_item(st: Vec<string>, frames: Vec<Vec<string> >, key: string) -> Vec<string> {
+    let sp: i32 = js_sp(st);
+    if sp > 0 {
+        let fi: i32 = sp - 1;
+        let frame: Vec<string> = frames.get(fi);
+        if js_eq(frame.get(1), "0") == 1 {
+            st = js_set_val(st, st.get(2) + ",");
+        }
+        if js_eq(frame.get(0), "o{") == 1 {
+            st = js_set_val(st, st.get(2) + key + ":");
+        }
+        let nf: Vec<string> = [frame.get(0), "0"];
+        frames.set(fi, nf);
+    }
+    return st;
+}
+
+fn write(rows: Vec<Vec<string> >) -> string {
+    if rows.len() == 0 { return ""; }
+    let first: Vec<string> = rows.get(0);
+    let kind: string = first.get(3);
+    if js_eq(kind, "s") == 1 { return first.get(2); }
+    let st: Vec<string> = js_st("");
+    let frames: Vec<Vec<string> > = [];
+    if js_eq(kind, "o{") == 1 {
+        st = js_set_val(st, "{");
+    } else {
+        st = js_set_val(st, "[");
+    }
+    st = js_frame_push(frames, st, kind);
+    let w_i: i32 = 1;
+    while w_i < rows.len() {
+        let row: Vec<string> = rows.get(w_i);
+        let k: string = row.get(3);
+        if js_eq(k, "o}") == 1 || js_eq(k, "a]") == 1 {
+            if js_eq(k, "o}") == 1 {
+                st = js_set_val(st, st.get(2) + "}");
+            } else {
+                st = js_set_val(st, st.get(2) + "]");
+            }
+            st = js_set_sp(st, js_sp(st) - 1);
+        } else {
+            st = js_before_item(st, frames, row.get(1));
+            if js_eq(k, "s") == 1 {
+                st = js_set_val(st, st.get(2) + row.get(2));
+            } else if js_eq(k, "o{") == 1 {
+                st = js_set_val(st, st.get(2) + "{");
+                st = js_frame_push(frames, st, k);
+            } else if js_eq(k, "a[") == 1 {
+                st = js_set_val(st, st.get(2) + "[");
+                st = js_frame_push(frames, st, k);
+            } else {
+                let z: string = js_fail("writer-unknown-kind");
+            }
+        }
+        w_i = w_i + 1;
+    }
+    return st.get(2);
+}

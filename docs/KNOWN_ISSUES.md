@@ -15,6 +15,7 @@
 | ISSUE-8 | 节 3 `use` 真实装载后 `use symbiosis;` 被误当外部库 | **已修复**（v0.5-lib s4 后续修复） |
 | ISSUE-9 | `size_of()` 三后端不一致（IR/wasm 8 vs 原生物理 16） | **已修复**（自定义类型第一版，按现存 bug 记） |
 | ISSUE-10 | `Vec<Vec<T>>` 链式方法无法推断中间接收者类型 | **已修复**（filetypes 阶段 2 方案 A） |
+| ISSUE-11 | wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 | **已修复**（filetypes 阶段 3） |
 
 ---
 
@@ -276,6 +277,35 @@
 - **修复范围**：仅 parser `infer_type` 单点；IR/wasm/native/解释器原本已支持嵌套 Vec 布局。
   csv 公开签名按用户拍板保持扁平行主序，json 可用二维形态。
 - **状态**：已修复，独立提交并三端验收通过。
+
+---
+
+## ISSUE-11：wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 ✅ 已修复（filetypes 阶段 3）
+
+> 修复：`injex-codegen/src/wasm.rs` 的 `VecSet` 与 `VecNew`（元素类型 `Str`）在写入时，
+> 与已有的 `VecPush` / 函数返回路径一致，把源串槽内容复制到字符串值堆的独立槽，
+> 而不是直接存源指针。字符串值堆 `STR_HEAP` 迁到高地址空闲带（400004 起）并把
+> `MEMORY_PAGES` 从 5 增到 16，避免长程序（如 json 解析）耗尽旧的 147 槽单调堆后
+> 覆盖 `STR_RESULT_SLOT` / 内建结果池。三端 smoke 见
+> `crates/injex-cli/tests/json_source_lib_smoke.rs`。
+
+- **影响（修复前）**：wasm 后端里，`Vec<string>` 的 `set` 和数组字面量 `[a, b]` 直接存
+  源串槽指针。而这些源串常来自 32 槽 CONCAT / 内建结果轮转池；当后续字符串操作轮转
+  超过 32 次，槽内容被覆盖，`get` 出的值变成无关字符（如数字 `30` 变成 `"j"`）。
+  解释器和 native 用拥有所有权的字符串，不受影响，故只在 wasm 后端出现分歧。
+- **复现方式（修复前）**：
+  ```
+  fn main() {
+      let v: Vec<string> = ["", ""];
+      v.set(1, to_string(5));
+      let i: i32 = 0;
+      while i < 40 { let s: string = to_string(i); i = i + 1; }
+      print(parse_i32(v.get(1)));   // wasm 曾输出被覆盖的槽值而非 5
+  }
+  ```
+- **修复范围**：仅 wasm codegen 的字符串写入路径与堆布局常量；IR/解释器/native 本就正确。
+  语义不变，纯属修正 wasm 后端遗漏的值语义复制。
+- **状态**：已修复，json 三端验收与全工作区回归（含 csv/ini/properties/string/vec）通过。
 
 ---
 

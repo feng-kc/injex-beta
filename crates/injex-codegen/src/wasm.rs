@@ -23,8 +23,9 @@ use injex_ir::{
 use crate::CodegenError;
 
 const FD_WRITE_INDEX: u32 = 0;
-/// 5 页 = 327680 字节，容纳错误槽（~300544）与 Vec 堆（至 262144）。
-const MEMORY_PAGES: u64 = 5;
+/// 16 页 = 1048576 字节：容纳错误槽（~300544）、Vec 堆（至 262144）、
+/// Vec 字符串结果区（至 299000）与高地址字符串值堆（400004 起，见 STR_HEAP_END）。
+const MEMORY_PAGES: u64 = 16;
 
 // symbiosis host function import 索引（紧跟 fd_write 之后）。
 const SYMBIOSIS_MODULE: &str = "symbiosis";
@@ -105,14 +106,14 @@ const HOST_STR_SLOT: i32 = 40960;
 /// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
 /// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
 const STR_RESULT_SLOT: i32 = 60000;
-/// 字符串值堆：Vec<string>.push 时把临时结果槽的内容复制到独立槽，
+/// 字符串值堆：Vec<string>.push / set 把临时结果槽的内容复制到独立槽，
 /// 避免多个元素共享 STR_RESULT_SLOT / CONCAT 轮转槽导致串扰。
-/// bump 指针落在与 struct 区之间的空闲带，初值见 data section。
-const STR_HEAP_SP_ADDR: i32 = 41088;
-const STR_HEAP_BASE: i32 = 41092;
-// 边界说明：字符串值堆不得越过 STR_RESULT_SLOT（结果槽占用 128 字节）。
-const STR_HEAP_END: i32 = 60000;
-const _: () = assert!(STR_HEAP_END <= STR_RESULT_SLOT);
+/// 单调 bump、不回收；放在高地址空闲带（所有固定槽之后），初值见 data section。
+/// 容量上限由线性内存页数决定；超出即语义债务（与 wasm 超长字符串截断同类）。
+const STR_HEAP_SP_ADDR: i32 = 400000;
+const STR_HEAP_BASE: i32 = 400004;
+const STR_HEAP_END: i32 = 900000;
+const _: () = assert!(STR_HEAP_END <= (MEMORY_PAGES as i32) * 65536);
 /// string 内建结果的轮转槽池：避免每次调用都单调消耗 STR_HEAP。
 const STR_BUILTIN_POOL_BASE: i32 = 60128;
 const STR_BUILTIN_POOL_SLOTS: i32 = 32;
@@ -1296,11 +1297,35 @@ fn encode_instr(
             // 写入元素。
             for (i, val) in items.iter().enumerate() {
                 let offset = (i as i32) * esz;
-                sink.local_get(locals.tmp_vec);
                 lower_operand(val, locals, sink)?;
                 if esz == 8 {
+                    sink.local_set(locals.tmp_val_i64);
+                    sink.local_get(locals.tmp_vec);
+                    sink.local_get(locals.tmp_val_i64);
                     sink.i64_store(memarg(3, offset as u64));
+                } else if matches!(elem_ty, IrType::Str) {
+                    // 与 VecPush/VecSet/函数返回一致：string 元素复制到独立堆槽，
+                    // 避免数组字面量里的变量指向 32 槽轮换池而被后续操作覆盖。
+                    sink.local_set(locals.tmp_val); // 源串槽指针
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.i32_load(memarg(2, 0));
+                    sink.local_set(locals.tmp_newptr); // new_slot
+                    sink.i32_const(STR_HEAP_SP_ADDR);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.i32_const(STR_SLOT);
+                    sink.i32_add();
+                    sink.i32_store(memarg(2, 0));
+                    sink.local_get(locals.tmp_newptr); // dst
+                    sink.local_get(locals.tmp_val); // src
+                    sink.i32_const(STR_SLOT);
+                    sink.memory_copy(0, 0);
+                    sink.local_get(locals.tmp_vec);
+                    sink.local_get(locals.tmp_newptr);
+                    sink.i32_store(memarg(2, offset as u64));
                 } else {
+                    sink.local_set(locals.tmp_val);
+                    sink.local_get(locals.tmp_vec);
+                    sink.local_get(locals.tmp_val);
                     sink.i32_store(memarg(2, offset as u64));
                 }
             }
@@ -1514,16 +1539,48 @@ fn encode_instr(
         }
         Instr::VecSet { base, index, item, elem_ty } => {
             let esz = elem_size(elem_ty);
+            // 先算好元素槽地址（tmp_oldptr），避免后续 lower_operand 覆盖临时量。
             lower_operand(base, locals, sink)?;
-            sink.i32_load(memarg(2, 0));
+            sink.i32_load(memarg(2, 0)); // data_ptr
+            sink.local_set(locals.tmp_struct);
             lower_operand(index, locals, sink)?;
             sink.i32_const(esz);
             sink.i32_mul();
+            sink.local_set(locals.tmp_vec); // byte offset
+            sink.local_get(locals.tmp_struct);
+            sink.local_get(locals.tmp_vec);
             sink.i32_add();
+            sink.local_set(locals.tmp_oldptr); // 元素槽地址
+
             lower_operand(item, locals, sink)?;
             if esz == 8 {
+                sink.local_set(locals.tmp_val_i64);
+                sink.local_get(locals.tmp_oldptr);
+                sink.local_get(locals.tmp_val_i64);
                 sink.i64_store(memarg(3, 0));
+            } else if matches!(elem_ty, IrType::Str) {
+                // 与 VecPush/函数返回一致：把源字符串复制到字符串值堆的独立槽，
+                // 避免把轮换池指针存入 Vec 后被后续字符串操作覆盖（值语义）。
+                sink.local_set(locals.tmp_val); // 源串槽指针
+                sink.i32_const(STR_HEAP_SP_ADDR);
+                sink.i32_load(memarg(2, 0));
+                sink.local_set(locals.tmp_newptr); // new_slot
+                sink.i32_const(STR_HEAP_SP_ADDR);
+                sink.local_get(locals.tmp_newptr);
+                sink.i32_const(STR_SLOT);
+                sink.i32_add();
+                sink.i32_store(memarg(2, 0));
+                sink.local_get(locals.tmp_newptr); // dst
+                sink.local_get(locals.tmp_val); // src
+                sink.i32_const(STR_SLOT);
+                sink.memory_copy(0, 0);
+                sink.local_get(locals.tmp_oldptr); // 元素槽地址
+                sink.local_get(locals.tmp_newptr); // 新槽指针
+                sink.i32_store(memarg(2, 0));
             } else {
+                sink.local_set(locals.tmp_val);
+                sink.local_get(locals.tmp_oldptr);
+                sink.local_get(locals.tmp_val);
                 sink.i32_store(memarg(2, 0));
             }
         }
