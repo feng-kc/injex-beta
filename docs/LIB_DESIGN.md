@@ -551,7 +551,17 @@ runtime 语义。
   行内空容器 `{}`/`[]`、整行注释与空行；`write` 以 JSON（YAML 1.2 子集）重建。三端逐字节
   对拍见 `crates/injex-cli/tests/yaml_source_lib_smoke.rs`。锚点/引用/合并键本期不支持，
   命中即抛可 catch 的 `InvalidArgument`（见 `KNOWN_ISSUES.md` ISSUE-13）。
-  `html` 按排期推进中。
+- **阶段 5 toml 表头拍板（开工前）**：`[table]` / `[[array of tables]]` 头按用户拍板作为
+  **path 前缀事件行**进入扁平主序，不引入嵌套容器行：`[table]` 产出 kind=`ttable`、
+  `[[array of tables]]` 产出 kind=`tarray-table`（path 带 `[i]` 下标），二者只设置后续
+  键值行的 path 前缀，与 yaml 的栈式方案同构。标量键值行 kind=`s`，value 为 JSON 字面量
+  （类型化值解析是本期新增面：整数/浮点/布尔/日期时间/字符串/数组/内联表）。html/xml
+  留 filetypes 最后，属性编码方式届时单独拍。
+- **阶段 5 toml 已落地**：`tests/libsrc/toml.ix` 以表头事件行直出扁平 token 行实现
+  `parse/lookup/write`，`ttable` / `tarray-table` 事件行设置 path 前缀，键值行 kind=`s`
+  （value 为 JSON 字面量）。覆盖裸键值、点号键、表头、数组表（同名下标自增）、注释、
+  类型化值（整数含 `_` 分隔、浮点、布尔、日期时间当字符串、基本串/字面串、数组、内联表）。
+  三端逐字节对拍见 `crates/injex-cli/tests/toml_source_lib_smoke.rs`（功能与类型化值两例）。
 - **csv 已知形态限制（保留）**：扁平行主序 `Vec<string>` 最初用于规避 `Vec<Vec<T>>`
   方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
   保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。

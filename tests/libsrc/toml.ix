@@ -1,0 +1,363 @@
+// filetypes 阶段 5：toml .ix 源码库（表头事件行 + 类型化值解析，纯字符串 API）。
+//
+// 公开函数（token 行结构与 json/yaml 同构，每行 [path, key, value, kind]）：
+//   parse(s: string) -> Vec<Vec<string> >   表头事件行 + 键值标量行
+//   lookup(rows, path) -> string            取标量叶子（重复 key 后者覆盖）
+//   write(rows) -> string                   从 token 行重建 TOML 文本
+//
+// kind 取值：s=标量（value 是 JSON 字面量）、ttable=[table] 表头事件行、
+// tarray-table=[[array of tables]] 数组表头事件行（path 带 [i] 下标）。
+// 表头事件行只设置后续键值行的 path 前缀，与 yaml 栈式方案同构（用户拍板，见 LIB_DESIGN §15.2）。
+// path 用 $.k 与 [i] 拼接；key 是带引号的 JSON key 字面量。
+//
+// 支持子集（本期）：裸键值 / 点号键、[table] / [[array of tables]]、注释 #、空行、
+// 类型化值（基本串 "..."、字面串 '...'、整数/浮点/布尔、日期时间当字符串、数组 []、
+// 内联表 {}）。基本串保留原 JSON 形式；字面串/日期时间/裸串统一加双引号。
+// 本期子集裁剪（未显式检测）：多行串、数组异质类型未覆盖；点号键按字面路径处理。
+//
+// 语义挂账：124 字节行/标量上限、148 行上限由底层字符串 API 抛出可 catch 的 InvalidArgument。
+// 注意：解释器 call_user 只保存/恢复参数名，函数局部 let 存于共享槽且返回不恢复；
+// 因此每个函数的局部 let 一律使用全局唯一前缀（见 KNOWN_ISSUES.md ISSUE-14）。
+
+fn tm_fail(tag: string) -> string {
+    let f_bad: i32 = parse_i32(tag);
+    return "";
+}
+
+fn tm_eq(a: string, b: string) -> i32 {
+    if strlen(a) != strlen(b) { return 0; }
+    let e_i: i32 = 0;
+    while e_i < strlen(a) {
+        if str_at(a, e_i) != str_at(b, e_i) { return 0; }
+        e_i = e_i + 1;
+    }
+    return 1;
+}
+
+fn tm_byte(s: string, i: i32) -> i32 {
+    if i < 0 || i >= strlen(s) { return -1; }
+    return u8_to_i32(str_at(s, i));
+}
+
+fn tm_strip_cr(s: string) -> string {
+    let scr_n: i32 = strlen(s);
+    if scr_n > 0 {
+        if tm_byte(s, scr_n - 1) == 13 { return str_slice(s, 0, scr_n - 1); }
+    }
+    return s;
+}
+
+// 去掉行尾注释：引号外的 # 起截断，引号内 # 保留。
+fn tm_strip_comment(s: string) -> string {
+    let sc_n: i32 = strlen(s);
+    let sc_i: i32 = 0;
+    let sc_quote: i32 = 0;
+    while sc_i < (sc_n + 0) {
+        let sc_c: i32 = tm_byte(s, sc_i);
+        if sc_quote == 0 {
+            if sc_c == 34 || sc_c == 39 { sc_quote = sc_c; }
+            if sc_c == 35 { return str_slice(s, 0, sc_i); }
+        } else {
+            if sc_c == (sc_quote) { sc_quote = 0; }
+        }
+        sc_i = sc_i + 1;
+    }
+    return s;
+}
+
+fn tm_is_array_table(s: string) -> i32 {
+    let ia_n: i32 = strlen(s);
+    if ia_n >= 4 {
+        if tm_byte(s, 0) == 91 && tm_byte(s, 1) == 91 {
+            if tm_byte(s, ia_n - 1) == 93 && tm_byte(s, ia_n - 2) == 93 { return 1; }
+        }
+    }
+    return 0;
+}
+
+fn tm_is_table(s: string) -> i32 {
+    let it_n: i32 = strlen(s);
+    if it_n >= 2 {
+        if tm_byte(s, 0) == 91 && tm_byte(s, it_n - 1) == 93 { return 1; }
+    }
+    return 0;
+}
+
+fn tm_join_path(prefix: string, key_path: string) -> string {
+    if strlen(prefix) == 0 { return "$." + key_path; }
+    return prefix + "." + key_path;
+}
+
+// 数组表同名计数：counters 为 [path, count, path, count, ...]。
+fn tm_array_index(counters: Vec<string>, path: string) -> i32 {
+    let ai_i: i32 = 0;
+    while ai_i < counters.len() {
+        if tm_eq(counters.get(ai_i), path) == 1 {
+            return parse_i32(counters.get(ai_i + 1));
+        }
+        ai_i = ai_i + 2;
+    }
+    return -1;
+}
+
+fn tm_array_bump(counters: Vec<string>, path: string) -> i32 {
+    let ab_idx: i32 = tm_array_index(counters, path);
+    if ab_idx >= 0 {
+        let ab_i: i32 = 0;
+        while ab_i < counters.len() {
+            if tm_eq(counters.get(ab_i), path) == 1 {
+                let ab_next: i32 = ab_idx;
+                let ab_count: i32 = ab_idx + 1;
+                counters.set(ab_i + 1, to_string(ab_count));
+                return ab_next;
+            }
+            ab_i = ab_i + 2;
+        }
+    }
+    counters.push(path);
+    counters.push("1");
+    return 0;
+}
+
+fn tm_unquote(s: string) -> string {
+    let uq_n: i32 = strlen(s);
+    if uq_n >= 2 {
+        let uq_c0: i32 = tm_byte(s, 0);
+        let uq_cl: i32 = tm_byte(s, uq_n - 1);
+        if (uq_c0 == 34 && uq_cl == 34) || (uq_c0 == 39 && uq_cl == 39) {
+            return str_slice(s, 1, uq_n - 1);
+        }
+    }
+    return s;
+}
+
+fn tm_is_number(s: string) -> i32 {
+    let num_n: i32 = strlen(s);
+    if num_n == 0 { return 0; }
+    let num_i: i32 = 0;
+    let num_digits: i32 = 0;
+    let num_dot: i32 = 0;
+    let num_exp: i32 = 0;
+    if tm_byte(s, 0) == 45 || tm_byte(s, 0) == 43 { num_i = 1; }
+    while num_i < (num_n + 0) {
+        let num_c: i32 = tm_byte(s, num_i);
+        if num_c >= 48 && num_c <= 57 {
+            num_digits = 1;
+        } else if num_c == 95 {
+            // 数字分隔符，跳过。
+        } else if num_c == 46 && num_dot == 0 && num_exp == 0 {
+            num_dot = 1;
+        } else if (num_c == 101 || num_c == 69) && num_exp == 0 && num_digits == 1 {
+            num_exp = 1;
+        } else if (num_c == 43 || num_c == 45) && num_exp == 1 {
+            // 指数符号。
+        } else {
+            return 0;
+        }
+        num_i = num_i + 1;
+    }
+    return num_digits;
+}
+
+fn tm_strip_us(s: string) -> string {
+    let su_n: i32 = strlen(s);
+    let su_i: i32 = 0;
+    let su_out: string = "";
+    while su_i < (su_n + 0) {
+        if tm_byte(s, su_i) != 95 { su_out = su_out + str_slice(s, su_i, su_i + 1); }
+        su_i = su_i + 1;
+    }
+    return su_out;
+}
+
+// 顶层逗号切分：尊重引号与 []/{} 嵌套深度。
+fn tm_split_top(s: string, sep: i32) -> Vec<string> {
+    let st_out: Vec<string> = [];
+    let st_n: i32 = strlen(s);
+    let st_start: i32 = 0;
+    let st_i: i32 = 0;
+    let st_quote: i32 = 0;
+    let st_depth: i32 = 0;
+    while st_i < (st_n + 0) {
+        let st_c: i32 = tm_byte(s, st_i);
+        if st_quote != 0 {
+            if st_c == (st_quote) { st_quote = 0; }
+        } else {
+            if st_c == 34 || st_c == 39 {
+                st_quote = st_c;
+            } else if st_c == 91 || st_c == 123 {
+                st_depth = st_depth + 1;
+            } else if st_c == 93 || st_c == 125 {
+                st_depth = st_depth - 1;
+            } else if st_c == (sep) && st_depth == 0 {
+                st_out.push(str_slice(s, st_start, st_i));
+                st_start = st_i + 1;
+            }
+        }
+        st_i = st_i + 1;
+    }
+    st_out.push(str_slice(s, st_start, st_n));
+    return st_out;
+}
+
+fn tm_value(raw: string) -> string {
+    let v_s: string = str_trim(raw);
+    let v_n: i32 = strlen(v_s);
+    if v_n == 0 { return "\"\""; }
+    let v_c: i32 = tm_byte(v_s, 0);
+    if v_c == 34 { return v_s; }
+    if v_c == 39 {
+        if v_n >= 2 {
+            if tm_byte(v_s, v_n - 1) == 39 {
+                return "\"" + tm_unquote(v_s) + "\"";
+            }
+        }
+    }
+    if tm_eq(v_s, "true") == 1 { return "true"; }
+    if tm_eq(v_s, "false") == 1 { return "false"; }
+    if v_c == 91 { return tm_array(v_s); }
+    if v_c == 123 { return tm_inline(v_s); }
+    if tm_is_number(v_s) == 1 { return tm_strip_us(v_s); }
+    return "\"" + v_s + "\"";
+}
+
+fn tm_array(s: string) -> string {
+    let ar_n: i32 = strlen(s);
+    let ar_inner: string = str_slice(s, 1, ar_n - 1);
+    let ar_parts: Vec<string> = tm_split_top(ar_inner, 44);
+    let ar_out: string = "[";
+    let ar_i: i32 = 0;
+    let ar_first: i32 = 1;
+    while ar_i < ar_parts.len() {
+        let ar_part: string = str_trim(ar_parts.get(ar_i));
+        if strlen(ar_part) > 0 {
+            if ar_first == 0 { ar_out = ar_out + ","; }
+            ar_out = ar_out + tm_value(ar_part);
+            ar_first = 0;
+        }
+        ar_i = ar_i + 1;
+    }
+    return ar_out + "]";
+}
+
+fn tm_inline(s: string) -> string {
+    let in_n: i32 = strlen(s);
+    let in_inner: string = str_slice(s, 1, in_n - 1);
+    let in_parts: Vec<string> = tm_split_top(in_inner, 44);
+    let in_out: string = "{";
+    let in_i: i32 = 0;
+    let in_first: i32 = 1;
+    while in_i < in_parts.len() {
+        let in_part: string = str_trim(in_parts.get(in_i));
+        if strlen(in_part) > 0 {
+            let in_eq: i32 = str_find(in_part, "=");
+            if in_eq == -1 { in_eq = str_find(in_part, ":"); }
+            if in_first == 0 { in_out = in_out + ","; }
+            if in_eq == -1 {
+                in_out = in_out + "\"" + in_part + "\":\"\"";
+            } else {
+                let in_key: string = str_trim(str_slice(in_part, 0, in_eq));
+                let in_val: string = str_trim(str_slice(in_part, in_eq + 1, strlen(in_part)));
+                in_out = in_out + "\"" + tm_unquote(in_key) + "\":" + tm_value(in_val);
+            }
+            in_first = 0;
+        }
+        in_i = in_i + 1;
+    }
+    return in_out + "}";
+}
+
+fn parse(src: string) -> Vec<Vec<string> > {
+    let p_out: Vec<Vec<string> > = [];
+    let p_lines: Vec<string> = str_split(src, "\n");
+    let p_prefix: string = "";
+    let p_counters: Vec<string> = [];
+    let p_i: i32 = 0;
+    while p_i < p_lines.len() {
+        let p_raw: string = tm_strip_cr(p_lines.get(p_i));
+        let p_line: string = str_trim(tm_strip_comment(p_raw));
+        if strlen(p_line) > 0 {
+            if tm_is_array_table(p_line) == 1 {
+                let p_n: i32 = strlen(p_line);
+                let p_path: string = str_trim(str_slice(p_line, 2, p_n - 2));
+                let p_idx: i32 = tm_array_bump(p_counters, p_path);
+                let p_full: string = tm_join_path("", p_path + "[" + to_string(p_idx) + "]");
+                p_out.push([p_full, "\"" + p_path + "\"", "", "tarray-table"]);
+                p_prefix = p_full;
+            } else if tm_is_table(p_line) == 1 {
+                let p_n: i32 = strlen(p_line);
+                let p_path: string = str_trim(str_slice(p_line, 1, p_n - 1));
+                let p_full: string = tm_join_path("", p_path);
+                p_out.push([p_full, "\"" + p_path + "\"", "", "ttable"]);
+                p_prefix = p_full;
+            } else {
+                let p_eq: i32 = str_find(p_line, "=");
+                if p_eq != -1 {
+                    let p_key: string = str_trim(str_slice(p_line, 0, p_eq));
+                    let p_val: string = str_trim(str_slice(p_line, p_eq + 1, strlen(p_line)));
+                    let p_full: string = tm_join_path(p_prefix, p_key);
+                    p_out.push([p_full, "\"" + p_key + "\"", tm_value(p_val), "s"]);
+                }
+            }
+        }
+        p_i = p_i + 1;
+    }
+    return p_out;
+}
+
+fn lookup(rows: Vec<Vec<string> >, path: string) -> string {
+    let lu_found: string = "";
+    let lu_i: i32 = 0;
+    while lu_i < rows.len() {
+        let lu_row: Vec<string> = rows.get(lu_i);
+        if tm_eq(lu_row.get(0), path) == 1 {
+            if tm_eq(lu_row.get(3), "s") == 1 { lu_found = lu_row.get(2); }
+        }
+        lu_i = lu_i + 1;
+    }
+    return lu_found;
+}
+
+// 把 $.a[0].b 转成 TOML 表头路径 a.b（去掉 $. 与 [i] 下标）。
+fn tm_toml_path(path: string) -> string {
+    let tp_n: i32 = strlen(path);
+    let tp_i: i32 = 2;
+    let tp_out: string = "";
+    let tp_first: i32 = 1;
+    let tp_bracket: i32 = 0;
+    while tp_i < (tp_n + 0) {
+        let tp_c: i32 = tm_byte(path, tp_i);
+        if tp_bracket == 1 {
+            if tp_c == 93 { tp_bracket = 0; }
+        } else {
+            if tp_c == 91 {
+                tp_bracket = 1;
+            } else if tp_c == 46 {
+                if tp_first == 0 { tp_out = tp_out + "."; }
+            } else {
+                tp_out = tp_out + str_slice(path, tp_i, tp_i + 1);
+                tp_first = 0;
+            }
+        }
+        tp_i = tp_i + 1;
+    }
+    return tp_out;
+}
+
+fn write(rows: Vec<Vec<string> >) -> string {
+    let w_out: string = "";
+    let w_i: i32 = 0;
+    while w_i < rows.len() {
+        let w_row: Vec<string> = rows.get(w_i);
+        let w_kind: string = w_row.get(3);
+        if tm_eq(w_kind, "ttable") == 1 {
+            w_out = w_out + "[" + tm_toml_path(w_row.get(0)) + "]\n";
+        } else if tm_eq(w_kind, "tarray-table") == 1 {
+            w_out = w_out + "[[" + tm_toml_path(w_row.get(0)) + "]]\n";
+        } else {
+            w_out = w_out + tm_unquote(w_row.get(1)) + " = " + w_row.get(2) + "\n";
+        }
+        w_i = w_i + 1;
+    }
+    return w_out;
+}
