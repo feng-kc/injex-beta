@@ -586,6 +586,7 @@ impl Parser {
         let validated = (|| -> Result<(), ParseError> {
             prepare_inheritance(&mut program.items)?;
             prepare_default_ctors(&mut program.items)?;
+            validate_method_overrides(&program)?;
             validate_program(&program)?;
             normalize_calls(&mut program)?;
             validate_throw_types(&program)?;
@@ -1766,35 +1767,110 @@ fn prepare_default_ctors(items: &mut [Item]) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// 处理异常类单继承：把 Error 的 `message` 字段平铺到子类字段表，并标记 `is_error`。
-/// 本阶段只允许直接继承 `Error`。
+/// 解析用户单继承：沿父链平铺字段、传递 `is_error`，并检测环与字段遮蔽。
+/// `: Error` 是同一机制的内置特例；struct id 与异常位图规则不受影响。
 fn prepare_inheritance(items: &mut [Item]) -> Result<(), ParseError> {
-    let error_fields = items
+    let defs: HashMap<String, StructDef> = items
         .iter()
-        .find_map(|it| match it {
-            Item::Struct(def) if def.name == "Error" => Some(def.fields.clone()),
+        .filter_map(|it| match it {
+            Item::Struct(def) => Some((def.name.clone(), def.clone())),
             _ => None,
         })
-        .ok_or_else(|| ParseError {
+        .collect();
+    if !defs.contains_key("Error") {
+        return Err(ParseError {
             pos: Position::default(),
             message: "预置异常基类 Error 缺失".to_owned(),
+        });
+    }
+
+    fn resolve(
+        name: &str,
+        defs: &HashMap<String, StructDef>,
+        flat: &mut HashMap<String, Vec<StructField>>,
+        is_error: &mut HashMap<String, bool>,
+        state: &mut HashMap<String, u8>,
+        stack: &mut Vec<String>,
+    ) -> Result<(), ParseError> {
+        if flat.contains_key(name) {
+            return Ok(());
+        }
+        match state.get(name).copied().unwrap_or(0) {
+            1 => {
+                let start = stack.iter().position(|n| n == name).unwrap_or(0);
+                let mut cycle = stack[start..].to_vec();
+                cycle.push(name.to_owned());
+                let pos = defs.get(name).map(|d| d.pos).unwrap_or_default();
+                return Err(ParseError {
+                    pos,
+                    message: format!("继承环: {}", cycle.join(" -> ")),
+                });
+            }
+            2 => return Ok(()),
+            _ => {}
+        }
+        let def = defs.get(name).ok_or_else(|| ParseError {
+            pos: Position::default(),
+            message: format!("父类 '{}' 未定义", name),
         })?;
+        state.insert(name.to_owned(), 1);
+        stack.push(name.to_owned());
+        let (fields, error_flag) = if let Some(parent_name) = &def.parent {
+            if parent_name == "Process" || parent_name == "Handle" {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!("class '{}' 不能继承内置类型 '{}'", name, parent_name),
+                });
+            }
+            let parent = defs.get(parent_name).ok_or_else(|| ParseError {
+                pos: def.pos,
+                message: format!("父类 '{}' 未定义", parent_name),
+            })?;
+            if parent.opaque {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!("不透明类型 '{}' 不能作为父类", parent_name),
+                });
+            }
+            resolve(parent_name, defs, flat, is_error, state, stack)?;
+            let mut fields = flat.get(parent_name).cloned().unwrap_or_default();
+            fields.extend(def.fields.iter().cloned());
+            let error_flag = is_error.get(parent_name).copied().unwrap_or(false);
+            (fields, error_flag)
+        } else {
+            (def.fields.clone(), def.is_error)
+        };
+        let mut seen = HashSet::new();
+        for field in &fields {
+            if !seen.insert(field.name.clone()) {
+                return Err(ParseError {
+                    pos: def.pos,
+                    message: format!(
+                        "struct '{}' 的字段 '{}' 重复定义或与祖先字段同名（不允许字段遮蔽）",
+                        name, field.name
+                    ),
+                });
+            }
+        }
+        stack.pop();
+        state.insert(name.to_owned(), 2);
+        flat.insert(name.to_owned(), fields);
+        is_error.insert(name.to_owned(), error_flag);
+        Ok(())
+    }
+
+    let mut flat: HashMap<String, Vec<StructField>> = HashMap::new();
+    let mut is_error: HashMap<String, bool> = HashMap::new();
+    let mut state: HashMap<String, u8> = HashMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    for name in defs.keys() {
+        resolve(name, &defs, &mut flat, &mut is_error, &mut state, &mut stack)?;
+    }
     for item in items.iter_mut() {
         if let Item::Struct(def) = item {
-            match def.parent.as_deref() {
-                Some("Error") => {
-                    let mut fields = error_fields.clone();
-                    fields.append(&mut def.fields);
-                    def.fields = fields;
-                    def.is_error = true;
-                }
-                Some(other) => {
-                    return Err(ParseError {
-                        pos: def.pos,
-                        message: format!("class '{}' 只能继承 Error，发现 '{}'", def.name, other),
-                    });
-                }
-                None => {}
+            if def.parent.is_some() {
+                def.fields = flat.get(&def.name).cloned().unwrap_or_default();
+                def.is_error = is_error.get(&def.name).copied().unwrap_or(false);
             }
         }
     }
@@ -2213,13 +2289,31 @@ pub fn mangle_method(type_name: &str, method: &str) -> String {
     format!("__impl_{}_{}", type_name, method)
 }
 
-/// 收集所有 impl 方法，键为 (struct 名, 方法名)。
+/// 收集类型的父类表（struct 与自创标量均可带 impl，但只有 struct 可继承）。
+fn collect_parents(program: &Program) -> HashMap<String, Option<String>> {
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    for item in &program.items {
+        match item {
+            Item::Struct(def) => {
+                out.insert(def.name.clone(), def.parent.clone());
+            }
+            Item::TypeDecl(decl) => {
+                out.entry(decl.name.clone()).or_insert(None);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 收集所有 impl 方法，键为 (类型名, 方法名)。
+/// 继承方法沿父链展开到每个后代；子类同名条目覆盖父类条目，内部名仍指向声明类型。
 fn collect_methods(program: &Program) -> HashMap<(String, String), MethodInfo> {
-    let mut out = HashMap::new();
+    let mut own: HashMap<(String, String), MethodInfo> = HashMap::new();
     for item in &program.items {
         if let Item::Impl(block) = item {
             for m in &block.methods {
-                out.insert(
+                own.insert(
                     (block.type_name.clone(), m.name.clone()),
                     MethodInfo {
                         has_self: m.params.first().map(|p| p.ty == Type::SelfType).unwrap_or(false),
@@ -2231,7 +2325,119 @@ fn collect_methods(program: &Program) -> HashMap<(String, String), MethodInfo> {
             }
         }
     }
+    let parents = collect_parents(program);
+    let mut out: HashMap<(String, String), MethodInfo> = HashMap::new();
+    for ty in parents.keys() {
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = Some(ty.clone());
+        while let Some(name) = cur {
+            if chain.contains(&name) {
+                break;
+            }
+            chain.push(name.clone());
+            cur = parents.get(&name).and_then(|p| p.clone());
+        }
+        // 由根到叶插入，叶子同名方法自然覆盖祖先。
+        for ancestor in chain.iter().rev() {
+            for ((owner, method), info) in &own {
+                if owner == ancestor {
+                    out.insert((ty.clone(), method.clone()), info.clone());
+                }
+            }
+        }
+    }
+    for (key, info) in own {
+        out.entry(key).or_insert(info);
+    }
     out
+}
+
+/// 覆盖签名必须与祖先完全一致；差异逐项写清，诊断给出父类原签名。
+fn validate_method_overrides(program: &Program) -> Result<(), ParseError> {
+    fn signature(m: &FnDecl) -> String {
+        format!(
+            "fn {}({}){}",
+            m.name,
+            m.params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, p.ty))
+                .collect::<Vec<_>>()
+                .join(", "),
+            m.ret
+                .as_ref()
+                .map(|t| format!(" -> {}", t))
+                .unwrap_or_default()
+        )
+    }
+
+    fn differences(child: &FnDecl, parent: &FnDecl) -> Vec<String> {
+        let mut diff = Vec::new();
+        if child.params.len() != parent.params.len() {
+            diff.push(format!(
+                "参数个数 {} != {}",
+                child.params.len(),
+                parent.params.len()
+            ));
+        }
+        for i in 0..child.params.len().min(parent.params.len()) {
+            if child.params[i].ty != parent.params[i].ty {
+                diff.push(format!(
+                    "第 {} 参数类型 {} != {}",
+                    i + 1,
+                    child.params[i].ty,
+                    parent.params[i].ty
+                ));
+            }
+        }
+        if child.ret != parent.ret {
+            diff.push(format!(
+                "返回类型 {} != {}",
+                child.ret.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "无".to_owned()),
+                parent.ret.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "无".to_owned())
+            ));
+        }
+        diff
+    }
+
+    let parents = collect_parents(program);
+    let mut own: HashMap<String, Vec<&FnDecl>> = HashMap::new();
+    for item in &program.items {
+        if let Item::Impl(block) = item {
+            own.entry(block.type_name.clone())
+                .or_default()
+                .extend(block.methods.iter());
+        }
+    }
+    for (ty, methods) in &own {
+        let mut cur = parents.get(ty).and_then(|p| p.clone());
+        while let Some(parent) = cur {
+            if let Some(parent_methods) = own.get(&parent) {
+                for m in methods {
+                    if m.name.starts_with("default$") {
+                        continue; // 构造函数非方法，不参与覆盖
+                    }
+                    if let Some(pm) = parent_methods.iter().find(|x| x.name == m.name) {
+                        let diff = differences(m, pm);
+                        if !diff.is_empty() {
+                            return Err(ParseError {
+                                pos: m.pos,
+                                message: format!(
+                                    "方法 '{}' 覆盖签名不一致：子类 {}，父类 {} 原签名 {}；差异：{}",
+                                    m.name,
+                                    signature(m),
+                                    parent,
+                                    signature(pm),
+                                    diff.join("；")
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+            cur = parents.get(&parent).and_then(|p| p.clone());
+        }
+    }
+    Ok(())
 }
 
 /// 从顶层定义收集 struct 字段表。
@@ -2744,7 +2950,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 return Err(ParseError {
                                     pos: expr.pos,
                                     message: format!(
-                                        "default({}, {}) 无匹配构造函数；候选：{}",
+                                        "default({}, {}) 无匹配构造函数；候选：{}；父类构造函数不参与匹配",
                                         ty_name, shown_args, candidate_list
                                     ),
                                 });
@@ -3373,6 +3579,61 @@ mod tests {
         assert!(err.message.contains("候选"), "错误应列候选签名: {}", err.message);
         assert!(err.message.contains("default(i32)"), "{}", err.message);
         assert!(err.message.contains("default(string)"), "{}", err.message);
+    }
+
+    #[test]
+    fn user_inheritance_flattens_fields_and_inherits_methods() {
+        let src = r#"
+            class Base { x: i32, fn get(self) -> i32 { return self.x; } }
+            class Child : Base { y: i32, fn sum(self) -> i32 { return self.x + self.y; } }
+            fn main() {
+                let c: Child = Child { x: 1, y: 2 };
+                print(c.get() + c.sum());
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let child = program.items.iter().find_map(|it| match it {
+            Item::Struct(d) if d.name == "Child" => Some(d),
+            _ => None,
+        }).unwrap();
+        assert_eq!(child.fields.len(), 2, "父字段应平铺到子类");
+        assert_eq!(child.fields[0].name, "x");
+        let text = format!("{:?}", program);
+        assert!(text.contains("__impl_Base_get"), "继承方法应保留父类内部名: {}", text);
+        assert!(text.contains("__impl_Child_sum"), "子类方法内部名含子类名: {}", text);
+    }
+
+    #[test]
+    fn inheritance_rejects_cycle_and_field_shadowing() {
+        let cases = [
+            "class A : B {} class B : A {} fn main() {}",
+            "class A { x: i32 } class B : A { x: i32 } fn main() {}",
+            "class A : Process {} fn main() {}",
+        ];
+        for src in cases {
+            let tokens = Lexer::new(src).tokenize().unwrap();
+            assert!(Parser::new(tokens).parse_program().is_err(), "src={}", src);
+        }
+    }
+
+    #[test]
+    fn override_signature_mismatch_reports_parent_signature() {
+        let src = "class A { fn get(self) -> i32 { return 1; } } class B : A { fn get(self) -> i64 { return 2i64; } } fn main() {}";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("覆盖签名不一致"), "{}", err.message);
+        assert!(err.message.contains("父类 A 原签名"), "{}", err.message);
+        assert!(err.message.contains("返回类型 i64 != i32"), "{}", err.message);
+    }
+
+    #[test]
+    fn default_ctor_zero_match_hints_parent_not_participating() {
+        let src = "class A { x: i32, fn default(x: i32) { self.x = x; } } class B : A { y: i32, fn default(y: i32) { self.x = 1; self.y = y; } } fn main() { let b: B = default(B, true); }";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let err = Parser::new(tokens).parse_program().unwrap_err();
+        assert!(err.message.contains("父类构造函数不参与匹配"), "{}", err.message);
+        assert!(err.message.contains("default(i32)"), "{}", err.message);
     }
 
     #[test]
