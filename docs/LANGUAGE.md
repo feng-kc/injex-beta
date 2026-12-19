@@ -290,6 +290,38 @@ fn main() {
   **解释器、`-m pkg` + `injex-runtime` 与 `-m elf/exe` 行为完全一致**。
 - impl 方法对 `class` 与 `struct` 同样有效；原生后端按第 9 节的 64 位布局处理 `self` 指针。
 
+### 内联方法与 default 构造函数（class 方法轮）
+
+`class` / `struct` 声明体内可直接写方法，parser 归一化为等价的 `StructDef` + `ImplBlock`；
+字段必须写在方法之前，内联方法与独立 `impl` 可共存：
+
+```
+class Point {
+    x: i32,
+    y: i32,
+    fn sum(self) -> i32 { return self.x + self.y; }
+    fn default(x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+    }
+}
+fn main() {
+    let p: Point = default(Point, 1, 2);
+    print(p.sum());
+    let q: Point = Point { x: 3, y: 4 };  // 字面量构造仍有效
+}
+```
+
+`default` 是无返回值构造函数：无 `self`、无返回类型、无 `return expr;`，调用时第一个参数是
+类型名（不是运行期值）。构造体只写函数体顶层的 `self.field = expr;`，必须覆盖**全部字段**
+（异常类含平铺的 `message`），缺失即编译错误，不提供隐式零值；构造体中禁止读取 `self`、
+调用 `self` 方法或构造自身类型，但允许 `throw` / `try` 做参数校验。
+
+同一 `impl` 可声明多个 `fn default`，按**参数类型序列**精确匹配（无隐式转换/整数提升）：
+唯一匹配通过；零匹配或多个匹配报编译错误并列出候选签名。仅返回类型不同不构成重载。
+本轮**只支持 `default` 重载**；普通 impl 方法与自由函数重载暂不支持。详细口径与限制见
+`CLASS_METHOD_DESIGN.md`、`KNOWN_ISSUES.md`。
+
 ## 11. Vec\<T\> 与 i64（v0.4 已修复限制）
 
 - **`i64`**：64 位整数，字面量后缀 `0i64`；整数字面量在 `i64` 上下文自动推断。

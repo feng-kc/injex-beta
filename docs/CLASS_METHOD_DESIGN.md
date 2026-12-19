@@ -1,8 +1,9 @@
 # class 别名 + 方法轮设计（已拍板，待实施）
 
 > 状态：设计拍板完成，尚未开工实现。继承仍留下一轮，本轮**不含用户类继承**。
-> 本文件只描述 `class` 作为 `struct` 别名与内联方法糖的落地口径；实现按独立 `fix` commit
-> 进行，三端对拍全绿后再报验收。
+> 本文件描述 `class` 作为 `struct` 别名、内联方法糖，以及追加的 `default` 构造函数与
+> `default` 重载的落地口径；实现按独立 `fix` commit 进行，三端对拍全绿后再报验收。
+> 本轮只支持 `default` 重载；普通 impl 方法与自由函数重载继续缓议。
 
 ## 1. 一句话结论
 
@@ -128,6 +129,75 @@ impl Point { fn sum(self) -> i32 { ... } }
 - `crates/injex-cli/tests/custom_types_smoke.rs`、`fmt_smoke.rs`、`sizeof_smoke.rs`。
 - `tests/struct_methods.ix`、`tests/class_interop.ix`、`tests/exceptions_basic.ix` 对应 CI 步骤。
 
+## 7A. default 构造函数与重载（本轮追加）
+
+### 7A.1 语法与红线
+
+```injex
+class Point {
+    x: i32,
+    y: i32,
+    fn default(x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+    }
+}
+
+fn main() {
+    let p: Point = default(Point, 1, 2);
+    let q: Point = Point { x: 3, y: 4 };   // 字面量构造仍有效
+}
+```
+
+1. `default` 是 `impl X` / 内联方法体中的特殊构造函数：**无 `self` 参数、无返回类型标注、
+   无 `return expr;`**。带 `self` 或返回类型（哪怕只靠返回类型区分）均编译期拒绝。
+2. 调用写作 `default(X, args...)`；第一个参数是**类型名**，不是运行期值，不参与传参。
+3. 构造体只写 `self.field = expr;`。所有字段必须在构造体中赋值，缺失字段即编译错误，
+   **不引入隐式零值**。`class X : Error` 的字段表含平铺的 `message`，同样必须赋值。
+4. 构造体中禁止读取 `self`、调用 `self` 方法、构造自身类型（`X { ... }` 或
+   `default(X, ...)`）；这些一律编译期拒绝，避免递归/半初始化对象。
+5. 构造体允许 `throw` / `try` / 普通语句用于参数校验；抛 `InvalidArgument` 等异常走既有
+   lowering，三端一致。
+6. `X { ... }` 字面量构造继续保留，`default` 是第二个入口，两者互不影响。
+7. 本轮不含继承；“构造函数与继承”留到下一轮继承设计文档回答。
+
+### 7A.2 脱糖与内部名
+
+- parser 把每个 `default` 归一化为普通函数 `__impl_X_default$n`（`n` 为该 impl 内
+  `default` 的声明序号，从 1 起），并补返回类型 `X`。
+- 每个**函数体顶层**的 `self.field = expr;` 变为对应字段的初始化表达式；其余语句按原顺序
+  保留，末尾补 `return X { ... };`。嵌套在 `if` / `while` / `try` 内的字段赋值编译期拒绝
+  （诊断明确提示），记录在 `KNOWN_ISSUES.md`，不静默忽略。
+- IR / 解释器 / native / wasm 不新增指令，复用现有 struct 字面量与普通函数路径；返回类型与
+  字段类型完整性由现有 lowering 二次校验。
+- 诊断始终显示源名 `default` 与可读参数类型签名，不暴露 `__impl_` 内部名。
+
+### 7A.3 重载与决议
+
+- 同一 `impl X` 可声明多个 `fn default`，以**参数类型序列**区分。
+- 调用时按实参的静态类型做**精确匹配**：无隐式转换、无整数提升、无 struct 子类型/父类型替换。
+- 唯一匹配 → 通过；零匹配或多个匹配 → 编译错误并**列出候选签名**，例如：
+  `default(X, 1) 无匹配；候选：default(i32)、default(string)`。
+- 仅返回类型不同不构成重载（构造函数本就禁止返回类型）；签名完全相同的两个 `default`
+  重复定义编译期拒绝。
+- **本轮只支持 `default` 重载**；普通 impl 方法与自由函数重载继续缓议，登记在
+  `KNOWN_ISSUES.md`。
+
+### 7A.4 追加三端对拍用例
+
+在 §7 的 `class_methods_smoke.rs` 中追加，每个用例仍跑 interp / native / wasm 并逐字节比较：
+
+| # | 用例 | 覆盖点 |
+| --- | --- | --- |
+| 9 | `fn default(x, y)` + `default(Point, 1, 2)` | 单构造函数、字段全覆盖、类型名首参不参与运行期传参 |
+| 10 | 缺字段 `fn default()`（结构体两字段） | 编译错误，无隐式零值 |
+| 11 | `fn default(n)` 内 `if n < 0 { throw InvalidArgument { message: ... }; }`，调用侧 `try/catch` | 构造体参数校验抛异常，三端一致 |
+| 12 | 构造体中 `default(X, ...)` / `X { ... }` / `self.x` 读取 | 自构造与半初始化读取均编译期拒绝 |
+| 13 | 三个 `default(i32)` / `default(string)` / `default(i64)` 重载 | 精确匹配、签名修饰名、三端返回值一致 |
+| 14 | `default(X, true)` 零匹配 / 两个同签名 `default` 重复 | 诊断列出候选签名，无 panic |
+| 15 | `class Boom : Error { fn default(code) { self.message = "boom"; self.code = code; } }`，`throw default(Boom, 7)` + catch | 异常类构造含平铺 `message`，字段完整性与 catch 不变 |
+| 16 | 同一类型既有字面量构造又有 `default` | 两个入口并存，字段与输出一致 |
+
 ## 8. 明确不做
 
 - 用户类继承、多态、虚函数、接口/trait。
@@ -135,6 +205,8 @@ impl Point { fn sum(self) -> i32 { ... } }
 - 对象头、vtable、方法表、引用计数。
 - FFI 布局承诺，或把 native 物理布局改成 wasm 规范布局。
 - 源码库导出 struct/class/impl：本轮仍只导出顶层 `fn`。
+- 普通 impl 方法与自由函数重载；仅 `default` 重载在本轮支持。
+- 构造函数中的嵌套字段赋值、读取/调用 `self`、构造自身类型；构造函数与继承的交互。
 - 改动 `ERR_MATCH_BITS` 地址、异常序号机制、prelude 顺序与 64 上限。
 
 ## 9. 验收与提交边界
