@@ -16,7 +16,7 @@
 | ISSUE-9 | `size_of()` 三后端不一致（IR/wasm 8 vs 原生物理 16） | **已修复**（自定义类型第一版，按现存 bug 记） |
 | ISSUE-10 | `Vec<Vec<T>>` 链式方法无法推断中间接收者类型 | **已修复**（filetypes 阶段 2 方案 A） |
 | ISSUE-11 | wasm `Vec<string>` 的 `set` / 数组字面量未复制源串，值被轮转槽覆盖 | **已修复**（filetypes 阶段 3） |
-| ISSUE-12 | json 源码库畸形输入降级为 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（已知限制，filetypes 阶段 3） |
+| ISSUE-12 | json 源码库畸形输入显式抛 `InvalidArgument`，消息是内部 tag 而非语法诊断 | **开放**（仅诊断质量限制，还债轮 4 已移除 parse_i32 降级） |
 | ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
 | ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **已修复**（还债轮 1） |
 | ISSUE-15 | wasm string 槽内容上限 124B，超长字面量静默截断 | **已修复**（还债轮 2，上限 252B） |
