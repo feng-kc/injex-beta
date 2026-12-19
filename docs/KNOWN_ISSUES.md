@@ -24,6 +24,7 @@
 | ISSUE-17 | 运行时栈反射不支持；`caller()` 只返回编译期静态注入的直接调用者 | **开放**（有意收窄，caller() 轮已登记语义边界） |
 | ISSUE-18 | 函数重载仅 `default` 构造函数支持；普通 impl 方法与自由函数重载未支持 | **开放**（有意收窄，class 轮只落 default 重载） |
 | ISSUE-19 | `default` 构造函数体只接受函数体顶层的 `self.field = expr;`；嵌套条件赋值未支持 | **开放**（有意收窄，class 轮登记；诊断明确拒绝，不静默忽略） |
+| ISSUE-20 | wasm `StructNew` 按字段数×4 分配且全用 `i32.store`，含 `i64` 字段时 wasm 校验失败 | **已修复**（class 轮混合字段对拍暴露，独立 fix commit） |
 
 ---
 
@@ -506,6 +507,21 @@
 - **理由**：脱糖把顶层字段赋值直接搬入 `return X { ... };`，无需引入隐式零值初始化；
   嵌套赋值若静默忽略会破坏“字段必须显式赋值”红线，因此宁可明确拒绝。
 - **状态**：开放（有意收窄）。如需条件赋值，须另设“局部槽 + 显式初值”方案并重新拍板。
+
+---
+
+## ISSUE-20：wasm `StructNew` 对 `i64` 字段用 `i32.store` ✅ 已修复（class 轮独立 fix）
+
+- **复现**：`struct Mix { a: i32, c: i64 }` + 字面量构造，仅 `-m pkg` 运行时报
+  `WebAssembly translation error: type mismatch: expected i32, found i64`；解释器与 native
+  正常。用普通 struct（无 class/default）同样复现，证明是既有缺陷而非 class 糖引入。
+- **根因**：`crates/injex-codegen/src/wasm.rs` 的 `StructNew` 按 `字段数 * 4` 分配实例块，
+  且无视字段 IR 类型一律 `i32.store`；`StructCopy` 则使用 IR 规范 `StructInfo.size`。
+- **修复**：`StructNew` 改用 `ix.structs[struct_id].size` 分配，并按字段 `IrType::I64`
+  选择 `i64.store`（memarg 对齐 3），其余保持 `i32.store`。
+- **验收**：`class_methods_smoke.rs` 的 `mixed_fields_class_layout_matches_three_backends`
+  含 `i32 / string / i64 / Vec<string>` 与 `size_of()`，三端逐字节对拍通过。
+- **状态**：已修复，独立提交。
 
 ---
 

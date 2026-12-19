@@ -83,9 +83,10 @@ impl Point { fn sum(self) -> i32 { ... } }
 
 - 用户可见的一致性通过字段读写结果与 `size_of()` 三端对拍保证；native 物理布局与 wasm
   规范布局本来就不承诺 FFI 一致，本轮不改变该决策。
-- 已知缝隙：`wasm::StructNew` 按 `字段数 * 4` 分配，而 `StructCopy` 使用 IR 规范 size；
-  含 `i64` / 自定义标量时可能出现物理分配缝隙。本轮新增混合字段对拍验证；若暴露差异，
-  作为独立 `fix` commit 处理，不把布局变更混进 class 糖。
+- 混合字段对拍暴露的既有缝隙已按独立 `fix` commit 修复：`wasm::StructNew` 原按
+  `字段数 * 4` 分配且所有字段走 `i32.store`，含 `i64` 字段时 wasm 校验失败；现改用 IR
+  规范 `StructInfo.size` 分配，并按字段 IR 类型选择 `i32.store` / `i64.store`，与
+  `StructCopy` 一致。详见 `KNOWN_ISSUES.md` ISSUE-20。
 - `docs/WASM_MEMORY_LAYOUT.md` 的 struct 区与 `ERR_MATCH_BITS` 地址表本轮不动，只补注
   “class 方法轮未改布局”。
 
