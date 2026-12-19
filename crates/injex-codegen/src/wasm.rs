@@ -104,14 +104,21 @@ const NWRITTEN: i32 = 32768;
 const HOST_STR_SLOT: i32 = 40960;
 /// 字符串内建结果槽：host 写入 string 内容+长度，或标量（i32/i64/f64）的字节表示。
 /// 位于 HOST_STR_SLOT(40960)+128 与 STRUCT 区(65536) 之间，不与其它固定槽重叠。
-const STR_RESULT_SLOT: i32 = 49152;
+const STR_RESULT_SLOT: i32 = 60000;
 /// 字符串值堆：Vec<string>.push 时把临时结果槽的内容复制到独立槽，
 /// 避免多个元素共享 STR_RESULT_SLOT / CONCAT 轮转槽导致串扰。
 /// bump 指针落在与 struct 区之间的空闲带，初值见 data section。
 const STR_HEAP_SP_ADDR: i32 = 41088;
 const STR_HEAP_BASE: i32 = 41092;
-#[allow(dead_code)] // 边界说明：堆不得越过 struct 区起点 65536。
-const STR_HEAP_END: i32 = 65536;
+// 边界说明：字符串值堆不得越过 STR_RESULT_SLOT（结果槽占用 128 字节）。
+const STR_HEAP_END: i32 = 60000;
+const _: () = assert!(STR_HEAP_END <= STR_RESULT_SLOT);
+/// string 内建结果的轮转槽池：避免每次调用都单调消耗 STR_HEAP。
+const STR_BUILTIN_POOL_BASE: i32 = 60128;
+const STR_BUILTIN_POOL_SLOTS: i32 = 32;
+const STR_BUILTIN_POOL_SP_ADDR: i32 = 64224;
+const _: () = assert!(STR_BUILTIN_POOL_BASE + STR_BUILTIN_POOL_SLOTS * STR_SLOT == STR_BUILTIN_POOL_SP_ADDR);
+const _: () = assert!(STR_BUILTIN_POOL_SP_ADDR + 4 <= STRUCT_BASE);
 /// Vec 返回的字符串内建结果区（方案 A，见 docs/VEC_WASM_ABI_DESIGN.md）：
 /// descriptor {data_ptr,len,cap} 固定槽 + 元素数据区 + Vec<string> 的 128 字节槽区。
 /// 放在 Vec 堆尾(262144) 与错误槽(300000) 之间，不与既有区重叠。
@@ -374,6 +381,8 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
     data.active(0, &ConstExpr::i32_const(CONCAT_SP_ADDR), 0i32.to_le_bytes());
     // 字符串值堆 bump 指针初值。
     data.active(0, &ConstExpr::i32_const(STR_HEAP_SP_ADDR), STR_HEAP_BASE.to_le_bytes());
+    // string 内建结果轮转槽计数器初值。
+    data.active(0, &ConstExpr::i32_const(STR_BUILTIN_POOL_SP_ADDR), 0i32.to_le_bytes());
     // 异常匹配位图表：每个 struct 槽 8 字节（u64 小端）。异常类预计算自身+
     // 祖先的 bit；非异常类为 0。SetError/ErrorMatches 按 struct id 查表。
     for (idx, bits) in ix.exception_match_bits.iter().enumerate() {
@@ -1651,11 +1660,36 @@ fn encode_str_call(
     if let Some(id) = id {
         let local = locals.get(*id)?;
         match callee {
-            // string 结果：槽指针本身就是值。
+            // string 结果：复制到独立堆槽，避免后续内建调用覆盖共享结果槽。
+            // 与函数返回 string / Vec.push(string) 的复制策略保持一致。
             "str_slice" | "str_trim" | "str_escape" | "str_unescape"
             | "to_string_i32" | "to_string_i64" | "to_string_u8"
             | "to_string_f64" | "to_string_bool" | "str_from_bytes" => {
+                // 从共享结果槽复制到 32 槽轮转池：既避免后续调用覆盖，
+                // 又不像 STR_HEAP 那样单调增长导致长程序耗尽堆区。
                 sink.i32_const(STR_RESULT_SLOT);
+                sink.local_set(locals.tmp_vec);
+                sink.i32_const(STR_BUILTIN_POOL_SP_ADDR);
+                sink.i32_load(memarg(2, 0));
+                sink.local_set(locals.tmp_newptr); // idx
+                sink.i32_const(STR_BUILTIN_POOL_SP_ADDR);
+                sink.local_get(locals.tmp_newptr);
+                sink.i32_const(1);
+                sink.i32_add();
+                sink.i32_const(STR_BUILTIN_POOL_SLOTS);
+                sink.i32_rem_u();
+                sink.i32_store(memarg(2, 0));
+                sink.i32_const(STR_BUILTIN_POOL_BASE);
+                sink.local_get(locals.tmp_newptr);
+                sink.i32_const(STR_SLOT);
+                sink.i32_mul();
+                sink.i32_add();
+                sink.local_set(locals.tmp_val); // target slot
+                sink.local_get(locals.tmp_val);
+                sink.local_get(locals.tmp_vec);
+                sink.i32_const(STR_SLOT);
+                sink.memory_copy(0, 0);
+                sink.local_get(locals.tmp_val);
             }
             // Vec 返回：宿主已把 {data_ptr,len,cap} 写入专用槽，槽地址即 Vec 值。
             "str_split" | "str_bytes" => {

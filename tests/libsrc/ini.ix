@@ -1,0 +1,177 @@
+// filetypes 阶段 2b：ini .ix 源码库（递归下降，纯字符串 API）。
+//
+// 公开函数（扁平行主序，与 csv/properties 同形态）：
+//   parse(text: string) -> Vec<string>          扁平 [section,k,v, section,k,v, ...]
+//   lookup(text: string, section: string, key: string) -> string  重复键后者覆盖前者
+//   write(triples: Vec<string>) -> string        三元组还原为 [section] + k=v 文本
+//
+// 语义：section 用 [name] 声明，其后的 key=value / key:value 归属该 section；
+// 空 section 用 "" 表示 header 之前的顶层键。注释 #/; 与空行忽略。
+// 各函数局部变量加函数前缀，规避源码库跨函数同名局部变量槽冲突。
+
+fn ieq(a: string, b: string) -> i32 {
+    if strlen(a) != strlen(b) { return 0; }
+    let ieq_n: i32 = 0;
+    while ieq_n < (strlen(a) + 0) {
+        if str_at(a, ieq_n) != str_at(b, ieq_n) { return 0; }
+        ieq_n = ieq_n + 1;
+    }
+    return 1;
+}
+
+fn istrip(line: string) -> string {
+    let is_n: i32 = strlen(line);
+    if is_n > 0 {
+        if u8_to_i32(str_at(line, is_n - 1)) == 13 {
+            return str_slice(line, 0, is_n - 1);
+        }
+    }
+    return line;
+}
+
+fn iignored(line: string) -> i32 {
+    let ig_n: i32 = strlen(line);
+    if ig_n == 0 { return 1; }
+    let ig_c: i32 = u8_to_i32(str_at(line, 0));
+    if ig_c == 35 { return 1; }
+    if ig_c == 59 { return 1; }
+    return 0;
+}
+
+fn isection(line: string) -> i32 {
+    let se_n: i32 = strlen(line);
+    if se_n < 2 { return 0; }
+    if u8_to_i32(str_at(line, 0)) != 91 { return 0; }
+    if u8_to_i32(str_at(line, se_n - 1)) != 93 { return 0; }
+    return 1;
+}
+
+fn ifind_sep(line: string) -> i32 {
+    let fs_e: i32 = str_find(line, "=");
+    let fs_c: i32 = str_find(line, ":");
+    if fs_e < 0 { return fs_c; }
+    if fs_c < 0 { return fs_e; }
+    if fs_c < (fs_e + 0) {
+        return fs_c;
+    } else {
+        return fs_e;
+    }
+}
+
+fn iunescape(s: string) -> string {
+    let uv_buf: string = "";
+    let uv_i: i32 = 0;
+    let uv_n: i32 = strlen(s);
+    while uv_i < (uv_n + 0) {
+        let uv_c: i32 = u8_to_i32(str_at(s, uv_i));
+        if uv_c == 92 {
+            if uv_i + 1 < (uv_n + 0) {
+                let uv_d: i32 = u8_to_i32(str_at(s, uv_i + 1));
+                if uv_d == 58 {
+                    uv_buf = uv_buf + ":";
+                } else if uv_d == 61 {
+                    uv_buf = uv_buf + "=";
+                } else if uv_d == 92 {
+                    uv_buf = uv_buf + "\\";
+                } else if uv_d == 110 {
+                    uv_buf = uv_buf + "\n";
+                } else if uv_d == 116 {
+                    uv_buf = uv_buf + "\t";
+                } else {
+                    let uv_tail: string = str_slice(s, uv_i + 1, uv_i + 2);
+                    uv_buf = uv_buf + "\\";
+                    uv_buf = uv_buf + uv_tail;
+                }
+                uv_i = uv_i + 2;
+            } else {
+                uv_buf = uv_buf + "\\";
+                uv_i = uv_i + 1;
+            }
+        } else {
+            uv_buf = uv_buf + str_slice(s, uv_i, uv_i + 1);
+            uv_i = uv_i + 1;
+        }
+    }
+    return uv_buf;
+}
+
+fn parse(text: string) -> Vec<string> {
+    let pa_out: Vec<string> = [];
+    let pa_lines: Vec<string> = str_split(text, "\n");
+    let pa_i: i32 = 0;
+    let pa_sec: string = "";
+    while pa_i < pa_lines.len() {
+        let pa_line: string = str_trim(istrip(pa_lines.get(pa_i)));
+        if iignored(pa_line) == 0 {
+            if isection(pa_line) == 1 {
+                pa_sec = str_trim(str_slice(pa_line, 1, strlen(pa_line) - 1));
+            } else {
+                let pa_sep: i32 = ifind_sep(pa_line);
+                if pa_sep > (0 + 0) {
+                    let pa_key: string = str_trim(str_slice(pa_line, 0, pa_sep));
+                    let pa_raw: string = str_slice(pa_line, pa_sep + 1, strlen(pa_line));
+                    pa_out.push(pa_sec);
+                    pa_out.push(pa_key);
+                    pa_out.push(iunescape(str_trim(pa_raw)));
+                }
+            }
+        }
+        pa_i = pa_i + 1;
+    }
+    return pa_out;
+}
+
+fn lookup(text: string, section: string, key: string) -> string {
+    let lk_triples: Vec<string> = parse(text);
+    let lk_found: string = "";
+    let lk_i: i32 = 0;
+    while lk_i < lk_triples.len() {
+        if ieq(lk_triples.get(lk_i), section) == 1 {
+            if ieq(lk_triples.get(lk_i + 1), key) == 1 {
+                lk_found = lk_triples.get(lk_i + 2);
+            }
+        }
+        lk_i = lk_i + 3;
+    }
+    return lk_found;
+}
+
+fn iescape(s: string) -> string {
+    let ev_buf: string = "";
+    let ev_i: i32 = 0;
+    let ev_n: i32 = strlen(s);
+    while ev_i < (ev_n + 0) {
+        let ev_c: i32 = u8_to_i32(str_at(s, ev_i));
+        if ev_c == 92 {
+            ev_buf = ev_buf + "\\\\";
+        } else if ev_c == 10 {
+            ev_buf = ev_buf + "\\n";
+        } else if ev_c == 9 {
+            ev_buf = ev_buf + "\\t";
+        } else {
+            ev_buf = ev_buf + str_slice(s, ev_i, ev_i + 1);
+        }
+        ev_i = ev_i + 1;
+    }
+    return ev_buf;
+}
+
+fn write(triples: Vec<string>) -> string {
+    let wr_out: string = "";
+    let wr_i: i32 = 0;
+    let wr_sec: string = "!__init__";
+    while wr_i < triples.len() {
+        if ieq(wr_sec, triples.get(wr_i)) == 0 {
+            wr_out = wr_out + "[";
+            wr_out = wr_out + triples.get(wr_i);
+            wr_out = wr_out + "]\n";
+            wr_sec = triples.get(wr_i);
+        }
+        wr_out = wr_out + triples.get(wr_i + 1);
+        wr_out = wr_out + "=";
+        wr_out = wr_out + iescape(triples.get(wr_i + 2));
+        wr_out = wr_out + "\n";
+        wr_i = wr_i + 3;
+    }
+    return wr_out;
+}

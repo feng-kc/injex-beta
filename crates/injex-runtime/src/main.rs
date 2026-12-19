@@ -29,7 +29,7 @@ const WASM_NAME: &str = "code/main.wasm";
 /// 与 codegen 约定一致：symbiosis 字符串槽的内容容量（长度字段偏移）。
 const STR_LEN_OFFSET: i32 = 124;
 /// 字符串内建结果槽（codegen 的 STR_RESULT_SLOT），写 string 槽或标量字节。
-const STR_RESULT_SLOT: i32 = 49152;
+const STR_RESULT_SLOT: i32 = 60000;
 /// Vec 返回字符串内建的固定结果区（与 codegen 一致，见 docs/VEC_WASM_ABI_DESIGN.md）。
 const STR_VEC_RESULT_SLOT: i32 = 270000;
 const STR_VEC_DATA_BASE: i32 = 270016;
