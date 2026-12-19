@@ -178,3 +178,61 @@ fn yaml_anchor_rejected_three_backends() {
     assert_eq!(norm(&wasm), ANCHOR_EXPECTED, "wasm 锚点用例输出与解释器不一致: {}", wasm);
     assert_eq!(norm(&native), ANCHOR_EXPECTED, "native 锚点用例输出与解释器不一致: {}", native);
 }
+
+// Bug 2 回归：序列内联对象嵌套两层以上（外层序列对象内含内层序列对象，各层多元素）。
+// 修复前：压入子帧后用更新后的 sp 回写数组计数，覆盖子帧 -> map-in-array / 索引错乱。
+const NESTED_FIXTURE: &str = r##"import "yaml";
+
+fn main() {
+    let src: string = "teams:\n  - name: a\n    members:\n      - name: b\n      - name: c\n  - name: d\n    members:\n      - name: e\n";
+    let rows: Vec<Vec<string> > = yaml::parse(src);
+    print(rows.len());
+    print(yaml::lookup(rows, "$.teams[0].name"));
+    print(yaml::lookup(rows, "$.teams[0].members[1].name"));
+    print(yaml::lookup(rows, "$.teams[1].name"));
+    print(yaml::lookup(rows, "$.teams[1].members[0].name"));
+    print(yaml::write(rows));
+}
+"##;
+
+const NESTED_EXPECTED: &str = "23\n\
+                               \"a\"\n\
+                               \"c\"\n\
+                               \"d\"\n\
+                               \"e\"\n\
+                               {\"teams\":[{\"name\":\"a\",\"members\":[{\"name\":\"b\"},{\"name\":\"c\"}]},{\"name\":\"d\",\"members\":[{\"name\":\"e\"}]}]}\n";
+
+#[test]
+fn yaml_nested_sequence_inline_objects_three_backends() {
+    let work = temp_dir("nested");
+    let fixture = work.join("yaml_nested.ix");
+    std::fs::write(&fixture, NESTED_FIXTURE).unwrap();
+    let fixture = fixture.to_str().unwrap();
+    let lib = lib_dir();
+
+    let interp = ok(&run_cli(&["run", fixture, "--lib-path", &lib]), "解释器 run yaml_nested.ix");
+    assert_eq!(norm(&interp), NESTED_EXPECTED, "解释器嵌套序列输出错误: {}", interp);
+
+    let pkg = work.join("yaml_nested.injx");
+    ok(
+        &run_cli(&["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap(), "--lib-path", &lib]),
+        "build -m pkg（嵌套序列）",
+    );
+    let wasm = ok(
+        &Command::new(runtime_bin()).arg(&pkg).output().expect("injx 包应可运行"),
+        "wasm runtime（嵌套序列）",
+    );
+
+    let exe = work.join(format!("yaml_nested{}", std::env::consts::EXE_SUFFIX));
+    ok(
+        &run_cli(&[
+            "build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap(),
+            "--lib-path", &lib,
+        ]),
+        "native build（嵌套序列）",
+    );
+    let native = ok(&Command::new(&exe).output().expect("原生产物应可运行"), "native 产物（嵌套序列）");
+
+    assert_eq!(norm(&wasm), NESTED_EXPECTED, "wasm 嵌套序列输出与解释器不一致: {}", wasm);
+    assert_eq!(norm(&native), NESTED_EXPECTED, "native 嵌套序列输出与解释器不一致: {}", native);
+}
