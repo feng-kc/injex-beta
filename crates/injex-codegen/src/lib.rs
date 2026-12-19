@@ -1037,7 +1037,7 @@ fn lower_instr<'ctx>(
                 .map_err(builder_err)?;
             values.insert(*id, v);
         }
-        Instr::FieldStore { base, offset, val } => {
+        Instr::FieldStore { base, offset, val, .. } => {
             let offset = resolve_native_field_offset(
                 base, *offset, structs, native_layouts, value_types,
             )?;

@@ -331,6 +331,8 @@ pub enum Instr {
         offset: u32,
         /// 待写入值。
         val: Operand,
+        /// 字段类型（决定后端 store 宽度）。
+        ty: IrType,
     },
     /// 结构体值拷贝（Copy 语义）：分配新实例并复制全部字节。
     StructCopy {
@@ -1688,11 +1690,12 @@ impl<'a> FnLowerer<'a> {
                             })?;
                             let (offset, fty) = (finfo.offset, finfo.ty.clone());
                             let val = self.lower_expr(rhs)?;
-                            let val = self.coerce_operand(val, fty, expr.pos)?;
+                            let val = self.coerce_operand(val, fty.clone(), expr.pos)?;
                             self.emit(Instr::FieldStore {
                                 base,
                                 offset,
                                 val: val.clone(),
+                                ty: fty,
                             });
                             return Ok(val);
                         }

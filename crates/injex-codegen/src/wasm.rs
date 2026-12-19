@@ -1474,12 +1474,15 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::FieldStore {
-            base, offset, val,
+            base, offset, val, ty,
         } => {
             lower_operand(base, locals, sink)?;
             lower_operand(val, locals, sink)?;
-            // 注意：i64 字段写入由 StructNew 处理；此处仅用于标量赋值场景。
-            sink.i32_store(memarg(2, *offset as u64));
+            if *ty == IrType::I64 {
+                sink.i64_store(memarg(3, *offset as u64));
+            } else {
+                sink.i32_store(memarg(2, *offset as u64));
+            }
         }
         Instr::StructCopy { id, src, size } => {
             // 源指针 -> tmp_struct；分配新块 → tmp_val；memory.copy(dst, src, size)。
