@@ -1,0 +1,20 @@
+// Vec<string> 下标越界必须抛可 catch 的 InvalidArgument（三端一致）。
+// 验收：injex run tests/vec_get_oob.ix
+//       injex build tests/vec_get_oob.ix -m pkg -o vec_get_oob.injx
+//       injex-runtime vec_get_oob.injx
+fn main() {
+    let v: Vec<string> = str_split("a,b", ",");
+    try {
+        print(v.get(2));
+    } catch e: InvalidArgument {
+        print("caught-vec-oob");
+    }
+    let bad: i32 = -1;
+    try {
+        print(v.get(bad));
+    } catch e: InvalidArgument {
+        print("caught-neg-oob");
+    }
+    print(v.get(0));
+    print("done");
+}

@@ -839,10 +839,12 @@ impl Interpreter {
                             let i = as_i64(values.get(1), expr.pos)?;
                             let items = vec.borrow();
                             if i < 0 || i as usize >= items.len() {
-                                return Err(RuntimeError {
-                                    pos: expr.pos,
-                                    message: format!("Vec 下标越界: {}（长度 {}）", i, items.len()),
-                                });
+                                let msg = format!("Vec 下标越界: {}（长度 {}）", i, items.len());
+                                let value = Value::Struct(
+                                    "InvalidArgument".to_owned(),
+                                    vec![Value::Str(msg)],
+                                );
+                                return Err(self.raise(value, expr.pos));
                             }
                             Ok(items[i as usize].clone())
                         }

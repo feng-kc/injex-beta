@@ -598,6 +598,7 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 | 3 | `str_split` 单段超过 124 字节 | 抛可 catch 的 `InvalidArgument`，不静默截断。 |
 | 4 | `str_from_bytes` 空 Vec | 返回空串；超长（>124 字节）抛 `InvalidArgument`。 |
 | 5 | `Vec<u8>` 元素布局 | wasm/native 均按 4 字节槽承载 `u8`，低 8 位为字节值，不是 1 字节紧凑数组。 |
+| 6 | `Vec<T>.get(i)` 越界 | 抛可 catch 的 `InvalidArgument`，含负数下标；解释器/native/wasm 三端一致。 |
 
 **已知限制**：当前 string 槽内容上限为 124 字节，`str_split` 段数上限为 148 段
 （数据区 1996 个指针槽与字符串槽区 148 个槽取小者）。这是已知限制而非最终语义；

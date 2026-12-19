@@ -1941,6 +1941,9 @@ impl<'a> FnLowerer<'a> {
                 let id = self.next_id();
                 self.types.insert(id, elem_ty.clone());
                 self.emit(Instr::VecGet { id, base, index, elem_ty });
+                // Vec 下标越界按拍板语义抛可 catch 的 InvalidArgument；
+                // 后端把错误写入错误槽后，由这里插入的 IsError 分派到 catch。
+                self.check_pending_error();
                 Ok(Operand::Var(id))
             }
             "__vec_push" => {

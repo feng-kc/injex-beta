@@ -1104,8 +1104,64 @@ fn lower_instr<'ctx>(
         }
         Instr::VecGet { id, base, index, elem_ty } => {
             let desc = as_pointer(lower_operand(ctx, base, values, string_ptrs)?)?;
-            let data = load_vec_data(ctx, builder, desc)?;
+            let len_slot = build_offset_ptr(ctx, builder, desc, 8, "vec_len_slot")?;
+            let len = builder
+                .build_load(ctx.i32_type(), len_slot, "vec_len")
+                .map_err(builder_err)?
+                .into_int_value();
             let index = lower_operand(ctx, index, values, string_ptrs)?.into_int_value();
+            let f = builder
+                .get_insert_block()
+                .and_then(|bb| bb.get_parent())
+                .ok_or_else(|| CodegenError { message: "Vec 下标检查缺少当前函数".to_owned() })?;
+            let oob_bb = ctx.append_basic_block(f, "vec_get_oob");
+            let ok_bb = ctx.append_basic_block(f, "vec_get_ok");
+            let done_bb = ctx.append_basic_block(f, "vec_get_done");
+
+            let neg = builder
+                .build_int_compare(IntPredicate::SLT, index, ctx.i32_type().const_zero(), "vec_idx_neg")
+                .map_err(builder_err)?;
+            let too_large = builder
+                .build_int_compare(IntPredicate::SGE, index, len, "vec_idx_oob")
+                .map_err(builder_err)?;
+            let oob = builder.build_or(neg, too_large, "vec_oob").map_err(builder_err)?;
+            builder
+                .build_conditional_branch(oob, oob_bb, ok_bb)
+                .map_err(builder_err)?;
+
+            // 越界：写可 catch 的 InvalidArgument 错误槽，结果为类型正确的零值。
+            builder.position_at_end(oob_bb);
+            let invalid_id = structs
+                .iter()
+                .position(|s| s.name == "InvalidArgument")
+                .ok_or_else(|| CodegenError { message: "缺少内置异常类 InvalidArgument".to_owned() })?;
+            let name_id = exception_name_string_ids
+                .get(invalid_id)
+                .copied()
+                .ok_or_else(|| CodegenError { message: "InvalidArgument 缺少类型名字符串".to_owned() })?;
+            let name_ptr = string_ptrs.get(&name_id).copied().ok_or_else(|| CodegenError {
+                message: "InvalidArgument 类型名指针缺失".to_owned(),
+            })?;
+            let msg_ptr = builder
+                .build_global_string_ptr("Vec 下标越界", "vec_oob_msg")
+                .map_err(builder_err)?
+                .as_pointer_value();
+            let instance = call_malloc(ctx, builder, module, ctx.i64_type().const_int(16, false), "vec_oob_instance")?;
+            builder.build_store(instance, msg_ptr).map_err(builder_err)?;
+            builder.build_store(error_slots.value, instance).map_err(builder_err)?;
+            builder
+                .build_store(error_slots.ty, ctx.i32_type().const_int(invalid_id as u64, false))
+                .map_err(builder_err)?;
+            builder.build_store(error_slots.msg, msg_ptr).map_err(builder_err)?;
+            builder.build_store(error_slots.name, name_ptr).map_err(builder_err)?;
+            builder
+                .build_store(error_slots.flag, ctx.i32_type().const_int(1, false))
+                .map_err(builder_err)?;
+            builder.build_unconditional_branch(done_bb).map_err(builder_err)?;
+
+            // 正常路径：保持原下标读取。
+            builder.position_at_end(ok_bb);
+            let data = load_vec_data(ctx, builder, desc)?;
             let slot = build_elem_ptr(
                 ctx,
                 builder,
@@ -1117,7 +1173,15 @@ fn lower_instr<'ctx>(
             let v = builder
                 .build_load(ir_basic_type(ctx, elem_ty), slot, "vec_get")
                 .map_err(builder_err)?;
-            values.insert(*id, v);
+            builder.build_unconditional_branch(done_bb).map_err(builder_err)?;
+
+            builder.position_at_end(done_bb);
+            let phi = builder
+                .build_phi(ir_basic_type(ctx, elem_ty), "vec_get_res")
+                .map_err(builder_err)?;
+            let zero = zero_value(ctx, elem_ty);
+            phi.add_incoming(&[(&zero, oob_bb), (&v, ok_bb)]);
+            values.insert(*id, phi.as_basic_value());
         }
         Instr::VecPush { base, item, elem_ty } => {
             // 原生端没有 bump 分配器：每次 push 都 malloc 新数据区、memcpy 旧元素，

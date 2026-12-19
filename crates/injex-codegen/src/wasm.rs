@@ -148,6 +148,10 @@ const ERR_MSG: i32 = 300016;
 /// 异常匹配位图表基址：每异常类 8 字节（u64），按 struct id 索引。
 /// SetError 时用 type_id 查表得到位图，ErrorMatches 测位完成继承链匹配。
 const ERR_MATCH_BITS_BASE: i32 = 300032;
+/// Vec 下标越界用的静态消息槽（128 字节 string 槽，codegen 写入 data section）。
+const VEC_OOB_MSG_SLOT: i32 = 301000;
+/// Vec 下标越界用的最小异常实例槽：偏移 0 保存指向消息槽的指针。
+const VEC_OOB_ERR_OBJ: i32 = 301128;
 
 fn ir_val_type(ty: &IrType) -> ValType {
     match ty {
@@ -379,6 +383,19 @@ pub fn emit_wasm(ix: &IxModule) -> Result<Vec<u8>, CodegenError> {
             bits.to_le_bytes(),
         );
     }
+    // Vec 下标越界异常：静态消息槽 + 最小异常实例（message 字段指向消息槽）。
+    let oob_msg = "Vec 下标越界".as_bytes();
+    let mut oob_slot = vec![0u8; STR_SLOT as usize];
+    oob_slot[..oob_msg.len()].copy_from_slice(oob_msg);
+    oob_slot[STR_LEN_OFFSET as usize..STR_LEN_OFFSET as usize + 4]
+        .copy_from_slice(&(oob_msg.len() as u32).to_le_bytes());
+    data.active(0, &ConstExpr::i32_const(VEC_OOB_MSG_SLOT), oob_slot);
+    data.active(
+        0,
+        &ConstExpr::i32_const(VEC_OOB_ERR_OBJ),
+        (VEC_OOB_MSG_SLOT as u32).to_le_bytes(),
+    );
+
     for (idx, s) in ix.strings.iter().enumerate() {
         let base = STR_BASE + (idx as i32) * STR_SLOT;
         let mut bytes = vec![0u8; STR_SLOT as usize];
@@ -1287,21 +1304,78 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::VecGet { id, base, index, elem_ty } => {
-            // data_ptr = descriptor.ptr
-            lower_operand(base, locals, sink)?;
-            sink.i32_load(memarg(2, 0));
-            // + index * esz
-            lower_operand(index, locals, sink)?;
-            sink.i32_const(elem_size(elem_ty));
-            sink.i32_mul();
-            sink.i32_add();
             let esz = elem_size(elem_ty);
-            if esz == 8 {
-                sink.i64_load(memarg(3, 0));
-            } else {
-                sink.i32_load(memarg(2, 0));
+            // descriptor 与 index 都只需计算一次，先落到临时 local。
+            lower_operand(base, locals, sink)?;
+            sink.local_set(locals.tmp_struct);
+            lower_operand(index, locals, sink)?;
+            sink.local_set(locals.tmp_vec);
+            sink.local_get(locals.tmp_struct);
+            sink.i32_load(memarg(2, 4)); // len
+            sink.local_set(locals.tmp_len);
+
+            // index < 0 || index >= len -> 写 InvalidArgument 错误槽。
+            sink.local_get(locals.tmp_vec);
+            sink.i32_const(0);
+            sink.i32_lt_s();
+            sink.local_get(locals.tmp_vec);
+            sink.local_get(locals.tmp_len);
+            sink.i32_ge_s();
+            sink.i32_or();
+            sink.if_(BlockType::Empty);
+            {
+                let invalid_id = ix
+                    .structs
+                    .iter()
+                    .position(|s| s.name == "InvalidArgument")
+                    .ok_or_else(|| err("缺少内置异常类 InvalidArgument"))?;
+                let name_id = ix
+                    .exception_name_string_ids
+                    .get(invalid_id)
+                    .copied()
+                    .ok_or_else(|| err("InvalidArgument 缺少类型名字符串"))?;
+                sink.i32_const(ERR_VALUE);
+                sink.i32_const(VEC_OOB_ERR_OBJ);
+                sink.i32_store(memarg(2, 0));
+                sink.i32_const(ERR_TYPE);
+                sink.i32_const(invalid_id as i32);
+                sink.i32_store(memarg(2, 0));
+                sink.i32_const(ERR_MSG);
+                sink.i32_const(VEC_OOB_MSG_SLOT);
+                sink.i32_store(memarg(2, 0));
+                sink.i32_const(ERR_NAME);
+                sink.i32_const(STR_BASE + (name_id as i32) * STR_SLOT);
+                sink.i32_store(memarg(2, 0));
+                sink.i32_const(ERR_FLAG);
+                sink.i32_const(1);
+                sink.i32_store(memarg(2, 0));
+                // 错误路径给结果 local 一个类型正确的零值；IsError 会分派到 catch。
+                match ir_val_type(elem_ty) {
+                    ValType::I32 => { sink.i32_const(0); }
+                    ValType::I64 => { sink.i64_const(0); }
+                    ValType::F64 => { sink.f64_const(Ieee64::from(0.0f64)); }
+                    _ => { sink.i32_const(0); }
+                }
+                sink.local_set(locals.get(*id)?);
             }
-            sink.local_set(locals.get(*id)?);
+            sink.else_();
+            {
+                // data_ptr = descriptor.ptr
+                sink.local_get(locals.tmp_struct);
+                sink.i32_load(memarg(2, 0));
+                // + index * esz
+                sink.local_get(locals.tmp_vec);
+                sink.i32_const(esz);
+                sink.i32_mul();
+                sink.i32_add();
+                if esz == 8 {
+                    sink.i64_load(memarg(3, 0));
+                } else {
+                    sink.i32_load(memarg(2, 0));
+                }
+                sink.local_set(locals.get(*id)?);
+            }
+            sink.end();
         }
         Instr::VecPush { base, item, elem_ty } => {
             // 引用语义的 push：len < cap 时原地写；否则按倍增策略扩容
