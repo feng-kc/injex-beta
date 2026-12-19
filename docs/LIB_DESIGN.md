@@ -562,6 +562,32 @@ runtime 语义。
   （value 为 JSON 字面量）。覆盖裸键值、点号键、表头、数组表（同名下标自增）、注释、
   类型化值（整数含 `_` 分隔、浮点、布尔、日期时间当字符串、基本串/字面串、数组、内联表）。
   三端逐字节对拍见 `crates/injex-cli/tests/toml_source_lib_smoke.rs`（功能与类型化值两例）。
+  功能用例的 `[[a]]` 同名表出现两次，覆盖数组表下标自增病灶。多行字符串 `"""`/`'''`
+  与数组异质类型等 TOML 特性**有意收窄**、本期不覆盖，避免语法膨胀。
+- **阶段 6 html/xml 开工前拍板（属性编码 + 语义面，沿用"先拍后写"）**：filetypes 仅剩
+  html/xml，一并收官；以下为开工前置拍板，先落文档再写实现。
+  - **属性编码**：采用用户建议的 **kind 编码 `s@attr`**，不采用 path 后缀。属性行
+    `[path, key, value, kind]`：`path` = 所属元素 path，`key` = JSON 引号包裹的属性名，
+    `value` = JSON 字面量属性值，`kind=s@attr`。理由：path 保持纯元素定位器，文本
+    （`lookup`）与属性（`attr`）职责分离，与 json/yaml/toml 用 kind 承载行类型判别一致；
+    path 后缀会把 `@...` 引入路径语法并与元素前缀匹配冲突。
+  - **元素行 kind**：`e{` 开元素、`e}` 闭元素、`e/` 自闭合元素（单事件行，保 write 回环，
+    不用 `e{`+`e}` 空对）。key 为 JSON 引号包裹的标签名；同名兄弟元素 path 以 `[i]` 下标区分。
+  - **文本**：`kind=s`，path = 当前元素 path，key 为空，value = JSON 字面量。
+  - **实体转义**：parse 解码 5 个命名实体 `&amp; &lt; &gt; &quot; &apos;`，write 反向编码；
+    数值/十六进制实体**有意收窄**、本期不覆盖。
+  - **CDATA / 注释 / 声明**：`kind=s@cdata`（内容原样、不解码实体，write 包 `<![CDATA[…]]>`）、
+    `kind=s@comment`、`kind=s@decl`，保留以保 write 回环。
+  - **有意收窄**：DOCTYPE 内部子集、命名空间展开、HTML 裸 void 标签（`<br>` 无 `/`）、
+    无引号属性值——本期不覆盖，避免语法膨胀。
+  - **还债轮输入清单（html/xml 收官后启动，本轮不动）**：ISSUE-14 帧隔离、124 字节槽、
+    `Vec<Vec<T>>` 缺口、`js_fail` 降级路径、wasm 内存地图边界复核。
+- **阶段 6 html/xml 已落地，filetypes 收官**：`tests/libsrc/html.ix` 以字符扫描直出扁平
+  token 行实现 `parse/lookup/attr/write`；属性以 `s@attr` 编进主序、元素 `e{/e}/e/`、
+  文本 `s`、CDATA/注释/声明各自 kind，同名兄弟以 `[i]` 下标区分。覆盖嵌套、属性（引号/
+  无引号）、自闭合、5 个命名实体解码、DOCTYPE 跳过与 write 回环。三端逐字节对拍见
+  `crates/injex-cli/tests/html_source_lib_smoke.rs`（HTML 功能 + XML 子集两例）。
+  至此 filetypes 六类格式（csv/ini/properties/json/yaml/toml + html/xml）全部落地。
 - **csv 已知形态限制（保留）**：扁平行主序 `Vec<string>` 最初用于规避 `Vec<Vec<T>>`
   方法调用推断缺口（见 §15.2.4）；该缺口已按方案 A 修复。按用户拍板，csv 已发布签名
   保持扁平，避免破坏消费者；json 等后续格式可直接采用自然二维形态。

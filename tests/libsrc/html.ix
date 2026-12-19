@@ -1,0 +1,496 @@
+// filetypes 阶段 6（收官）：html/xml .ix 源码库（扁平 token 行，纯字符串 API）。
+//
+// 公开函数（token 行结构与 json/yaml/toml 同构，每行 [path, key, value, kind]）：
+//   parse(s: string) -> Vec<Vec<string> >   字符扫描，产出扁平 token 行
+//   lookup(rows, path) -> string            取文本叶子（kind=s，重复 path 后者覆盖）
+//   attr(rows, path, name) -> string        取属性值（kind=s@attr，纯属性名入参）
+//   write(rows) -> string                   从 token 行重建 HTML/XML 文本
+//
+// kind 取值（开工前拍板，见 LIB_DESIGN §15.2 阶段 6）：
+//   e{ = 元素开、e} = 元素闭、e/ = 自闭合元素（key 为 JSON 引号包裹的标签名）；
+//   s = 文本内容、s@attr = 属性（path 为所属元素 path，key 为 JSON 引号包裹的属性名）、
+//   s@cdata = CDATA 内容、s@comment = 注释、s@decl = 声明。value 均为 JSON 字面量。
+// path 用 $.tag 拼接，同名兄弟以 [i] 下标区分（首个子元素不带下标）。
+//
+// 支持子集：嵌套元素、属性（引号/无引号）、文本、自闭合 <tag/>、CDATA、注释、声明、
+// DOCTYPE 跳过、5 个命名实体解码。数值实体/命名空间/HTML 裸 void 标签有意收窄。
+//
+// 语义挂账：124 字节行/标量上限、148 行上限由底层字符串 API 抛出可 catch 的 InvalidArgument。
+// 注意：解释器 call_user 只保存/恢复参数名，函数局部 let 存于共享槽且返回不恢复；
+// 因此每个函数的局部 let 一律使用全局唯一前缀（见 KNOWN_ISSUES.md ISSUE-14）。
+
+fn hm_fail(tag: string) -> string {
+    let f_bad: i32 = parse_i32(tag);
+    return "";
+}
+
+fn hm_eq(a: string, b: string) -> i32 {
+    if strlen(a) != strlen(b) { return 0; }
+    let e_i: i32 = 0;
+    while e_i < strlen(a) {
+        if str_at(a, e_i) != str_at(b, e_i) { return 0; }
+        e_i = e_i + 1;
+    }
+    return 1;
+}
+
+fn hm_byte(s: string, i: i32) -> i32 {
+    if i < 0 || i >= strlen(s) { return -1; }
+    return u8_to_i32(str_at(s, i));
+}
+
+fn hm_is_ws(c: i32) -> i32 {
+    if c == 32 || c == 9 || c == 10 || c == 13 { return 1; }
+    return 0;
+}
+
+fn hm_json(s: string) -> string {
+    return "\"" + s + "\"";
+}
+
+fn hm_unquote(s: string) -> string {
+    let uq_n: i32 = strlen(s);
+    if uq_n >= 2 {
+        let uq_c0: i32 = hm_byte(s, 0);
+        let uq_cl: i32 = hm_byte(s, uq_n - 1);
+        if uq_c0 == 34 && uq_cl == 34 { return str_slice(s, 1, uq_n - 1); }
+    }
+    return s;
+}
+
+fn hm_starts_at(s: string, i: i32, pre: string) -> i32 {
+    let sa_n: i32 = strlen(pre);
+    let sa_s: i32 = strlen(s);
+    if i + sa_n > (sa_s) { return 0; }
+    if hm_eq(str_slice(s, i, i + sa_n), pre) == 1 { return 1; }
+    return 0;
+}
+
+fn hm_find_from(s: string, sub: string, from: i32) -> i32 {
+    let hf_n: i32 = strlen(s);
+    if from >= (hf_n) { return -1; }
+    let hf_p: i32 = str_find(str_slice(s, from, hf_n), sub);
+    if hf_p == -1 { return -1; }
+    return from + hf_p;
+}
+
+// 解码 5 个命名实体；未识别的 & 原样保留。
+fn hm_decode_ent(s: string) -> string {
+    let hd_out: string = "";
+    let hd_i: i32 = 0;
+    let hd_n: i32 = strlen(s);
+    while hd_i < (hd_n + 0) {
+        if hm_byte(s, hd_i) == 38 {
+            if hm_starts_at(s, hd_i, "&amp;") == 1 {
+                hd_out = hd_out + "&";
+                hd_i = hd_i + 5;
+            } else if hm_starts_at(s, hd_i, "&lt;") == 1 {
+                hd_out = hd_out + "<";
+                hd_i = hd_i + 4;
+            } else if hm_starts_at(s, hd_i, "&gt;") == 1 {
+                hd_out = hd_out + ">";
+                hd_i = hd_i + 4;
+            } else if hm_starts_at(s, hd_i, "&quot;") == 1 {
+                hd_out = hd_out + "\"";
+                hd_i = hd_i + 6;
+            } else if hm_starts_at(s, hd_i, "&apos;") == 1 {
+                hd_out = hd_out + "'";
+                hd_i = hd_i + 6;
+            } else {
+                hd_out = hd_out + "&";
+                hd_i = hd_i + 1;
+            }
+        } else {
+            hd_out = hd_out + str_slice(s, hd_i, hd_i + 1);
+            hd_i = hd_i + 1;
+        }
+    }
+    return hd_out;
+}
+
+// write 侧反向编码，保证 parse/write 回环稳定。
+fn hm_encode_ent(s: string) -> string {
+    let en_out: string = "";
+    let en_i: i32 = 0;
+    let en_n: i32 = strlen(s);
+    while en_i < (en_n + 0) {
+        let en_c: i32 = hm_byte(s, en_i);
+        if en_c == 38 {
+            en_out = en_out + "&amp;";
+        } else if en_c == 60 {
+            en_out = en_out + "&lt;";
+        } else if en_c == 62 {
+            en_out = en_out + "&gt;";
+        } else if en_c == 34 {
+            en_out = en_out + "&quot;";
+        } else if en_c == 39 {
+            en_out = en_out + "&apos;";
+        } else {
+            en_out = en_out + str_slice(s, en_i, en_i + 1);
+        }
+        en_i = en_i + 1;
+    }
+    return en_out;
+}
+
+// 兄弟计数串 "tag=n;tag=n"：取 tag 已出现次数。
+fn hm_sib_get(cnt: string, tag: string) -> i32 {
+    let g_n: i32 = strlen(cnt);
+    let g_i: i32 = 0;
+    while g_i < (g_n + 0) {
+        let g_semi: i32 = str_find(str_slice(cnt, g_i, g_n), ";");
+        let g_end: i32 = g_n;
+        if g_semi != -1 { g_end = g_i + g_semi; }
+        let g_pair: string = str_slice(cnt, g_i, g_end);
+        let g_eq: i32 = str_find(g_pair, "=");
+        if g_eq != -1 {
+            if hm_eq(str_slice(g_pair, 0, g_eq), tag) == 1 {
+                return parse_i32(str_slice(g_pair, g_eq + 1, strlen(g_pair)));
+            }
+        }
+        if g_semi == -1 { g_i = g_n; } else { g_i = g_end + 1; }
+    }
+    return 0;
+}
+
+fn hm_sib_bump(cnt: string, tag: string) -> string {
+    let b_n: i32 = strlen(cnt);
+    let b_out: string = "";
+    let b_i: i32 = 0;
+    let b_found: i32 = 0;
+    while b_i < (b_n + 0) {
+        let b_semi: i32 = str_find(str_slice(cnt, b_i, b_n), ";");
+        let b_end: i32 = b_n;
+        if b_semi != -1 { b_end = b_i + b_semi; }
+        let b_pair: string = str_slice(cnt, b_i, b_end);
+        let b_eq: i32 = str_find(b_pair, "=");
+        if b_eq != -1 {
+            let b_t: string = str_slice(b_pair, 0, b_eq);
+            let b_c: i32 = parse_i32(str_slice(b_pair, b_eq + 1, strlen(b_pair)));
+            if hm_eq(b_t, tag) == 1 {
+                b_c = b_c + 1;
+                b_found = 1;
+            }
+            if strlen(b_out) > 0 { b_out = b_out + ";"; }
+            b_out = b_out + b_t + "=" + to_string(b_c);
+        }
+        if b_semi == -1 { b_i = b_n; } else { b_i = b_end + 1; }
+    }
+    if b_found == 0 {
+        if strlen(b_out) > 0 { b_out = b_out + ";"; }
+        b_out = b_out + tag + "=1";
+    }
+    return b_out;
+}
+
+fn hm_cur_path(stack: Vec<Vec<string> >, sp: i32) -> string {
+    if sp == 0 { return "$"; }
+    let cp_top: Vec<string> = stack.get(sp - 1);
+    return cp_top.get(1);
+}
+
+// 解析开始标签 inner（不含 <>，已 trim），产出元素行 + 属性行；开元素压栈返回新 sp。
+fn hm_open(out: Vec<Vec<string> >, stack: Vec<Vec<string> >, sp: i32, inner: string) -> i32 {
+    let ho_n: i32 = strlen(inner);
+    let ho_self: i32 = 0;
+    if ho_n > 0 {
+        if hm_byte(inner, ho_n - 1) == 47 { ho_self = 1; }
+    }
+    let ho_e: i32 = 0;
+    let ho_done: i32 = 0;
+    while ho_done == 0 && ho_e < (ho_n + 0) {
+        let ho_c: i32 = hm_byte(inner, ho_e);
+        if ho_c == 32 || ho_c == 9 || ho_c == 10 || ho_c == 13 || ho_c == 47 {
+            ho_done = 1;
+        } else {
+            ho_e = ho_e + 1;
+        }
+    }
+    let ho_tag: string = str_slice(inner, 0, ho_e);
+    let ho_par: string = "$";
+    let ho_cnt: string = "";
+    if sp > 0 {
+        let ho_top: Vec<string> = stack.get(sp - 1);
+        ho_par = ho_top.get(1);
+        ho_cnt = ho_top.get(2);
+    }
+    let ho_idx: i32 = hm_sib_get(ho_cnt, ho_tag);
+    let ho_path: string = ho_par + "." + ho_tag;
+    if ho_idx > 0 { ho_path = ho_path + "[" + to_string(ho_idx) + "]"; }
+    // 父帧的兄弟计数递增；子帧用全新空计数（计数按父作用域隔离）。
+    if sp > 0 {
+        let ho_top2: Vec<string> = stack.get(sp - 1);
+        let ho_par2: Vec<string> = [ho_top2.get(0), ho_top2.get(1), hm_sib_bump(ho_cnt, ho_tag)];
+        stack.set(sp - 1, ho_par2);
+    }
+    let ho_new_sp: i32 = sp;
+    if ho_self == 1 {
+        out.push([ho_path, hm_json(ho_tag), "", "e/"]);
+    } else {
+        out.push([ho_path, hm_json(ho_tag), "", "e{"]);
+        let ho_frame: Vec<string> = [ho_tag, ho_path, ""];
+        if sp < stack.len() {
+            stack.set(sp, ho_frame);
+        } else {
+            stack.push(ho_frame);
+        }
+        ho_new_sp = sp + 1;
+    }
+    // 属性：名字到 '=' 或空白，值支持引号/无引号。
+    let ho_lim: i32 = ho_n - ho_self;
+    let ho_a: i32 = ho_e;
+    while ho_a < (ho_lim + 0) {
+        let ho_ws: i32 = 1;
+        while ho_ws == 1 && ho_a < (ho_lim + 0) {
+            if hm_is_ws(hm_byte(inner, ho_a)) == 1 {
+                ho_a = ho_a + 1;
+            } else {
+                ho_ws = 0;
+            }
+        }
+        if ho_a < (ho_lim) {
+            let ho_ns: i32 = ho_a;
+            let ho_nd: i32 = 0;
+            while ho_nd == 0 && ho_a < (ho_lim + 0) {
+                let ho_c2: i32 = hm_byte(inner, ho_a);
+                if ho_c2 == 61 {
+                    ho_nd = 1;
+                } else {
+                    if hm_is_ws(ho_c2) == 1 { ho_nd = 1; } else { ho_a = ho_a + 1; }
+                }
+            }
+            let ho_name: string = str_slice(inner, ho_ns, ho_a);
+            let ho_w2: i32 = 1;
+            while ho_w2 == 1 && ho_a < (ho_lim + 0) {
+                if hm_is_ws(hm_byte(inner, ho_a)) == 1 {
+                    ho_a = ho_a + 1;
+                } else {
+                    ho_w2 = 0;
+                }
+            }
+            let ho_val: string = "";
+            if ho_a < (ho_lim) {
+                if hm_byte(inner, ho_a) == 61 {
+                    ho_a = ho_a + 1;
+                    let ho_w3: i32 = 1;
+                    while ho_w3 == 1 && ho_a < (ho_lim + 0) {
+                        if hm_is_ws(hm_byte(inner, ho_a)) == 1 {
+                            ho_a = ho_a + 1;
+                        } else {
+                            ho_w3 = 0;
+                        }
+                    }
+                    if ho_a < (ho_lim) {
+                        let ho_q: i32 = hm_byte(inner, ho_a);
+                        if ho_q == 34 || ho_q == 39 {
+                            ho_a = ho_a + 1;
+                            let ho_vs: i32 = ho_a;
+                            let ho_vd: i32 = 0;
+                            while ho_vd == 0 && ho_a < (ho_lim + 0) {
+                                if hm_byte(inner, ho_a) == (ho_q) {
+                                    ho_vd = 1;
+                                } else {
+                                    ho_a = ho_a + 1;
+                                }
+                            }
+                            ho_val = str_slice(inner, ho_vs, ho_a);
+                            if ho_a < (ho_lim) { ho_a = ho_a + 1; }
+                        } else {
+                            let ho_vs2: i32 = ho_a;
+                            let ho_vd2: i32 = 0;
+                            while ho_vd2 == 0 && ho_a < (ho_lim + 0) {
+                                if hm_is_ws(hm_byte(inner, ho_a)) == 1 {
+                                    ho_vd2 = 1;
+                                } else {
+                                    ho_a = ho_a + 1;
+                                }
+                            }
+                            ho_val = str_slice(inner, ho_vs2, ho_a);
+                        }
+                    }
+                }
+            }
+            if strlen(ho_name) > 0 {
+                out.push([ho_path, hm_json(ho_name), hm_json(hm_decode_ent(ho_val)), "s@attr"]);
+            }
+        }
+    }
+    return ho_new_sp;
+}
+
+// 闭合标签：从栈顶向下找同名帧，产出 e} 并把 sp 收到该帧之下。
+fn hm_close(out: Vec<Vec<string> >, stack: Vec<Vec<string> >, sp: i32, inner: string) -> i32 {
+    let hc_s: string = str_trim(inner);
+    let hc_n: i32 = strlen(hc_s);
+    if hc_n > 0 {
+        if hm_byte(hc_s, 0) == 47 { hc_s = str_trim(str_slice(hc_s, 1, hc_n)); }
+    }
+    let hc_found: i32 = 0;
+    let hc_k: i32 = sp - 1;
+    while hc_k >= 0 && hc_found == 0 {
+        let hc_f: Vec<string> = stack.get(hc_k);
+        if hm_eq(hc_f.get(0), hc_s) == 1 {
+            hc_found = 1;
+        } else {
+            hc_k = hc_k - 1;
+        }
+    }
+    let hc_target: i32 = hc_k;
+    if hc_found == 0 { hc_target = sp - 1; }
+    if hc_target >= 0 {
+        let hc_f2: Vec<string> = stack.get(hc_target);
+        out.push([hc_f2.get(1), hm_json(hc_f2.get(0)), "", "e}"]);
+        return hc_target;
+    }
+    return sp;
+}
+
+fn parse(src: string) -> Vec<Vec<string> > {
+    let p_out: Vec<Vec<string> > = [];
+    let p_stack: Vec<Vec<string> > = [];
+    let p_sp: i32 = 0;
+    let p_n: i32 = strlen(src);
+    let p_i: i32 = 0;
+    let p_more: i32 = 1;
+    while p_i < (p_n + 0) && p_more == 1 {
+        let p_lt: i32 = hm_find_from(src, "<", p_i);
+        if p_lt == -1 {
+            let p_tail: string = str_slice(src, p_i, p_n);
+            if strlen(str_trim(p_tail)) > 0 {
+                let p_path: string = hm_cur_path(p_stack, p_sp);
+                p_out.push([p_path, "", hm_json(hm_decode_ent(p_tail)), "s"]);
+            }
+            p_more = 0;
+        } else {
+            let p_txt: string = str_slice(src, p_i, p_lt);
+            if strlen(str_trim(p_txt)) > 0 {
+                let p_path: string = hm_cur_path(p_stack, p_sp);
+                p_out.push([p_path, "", hm_json(hm_decode_ent(p_txt)), "s"]);
+            }
+            if hm_starts_at(src, p_lt, "<!--") == 1 {
+                let p_end: i32 = hm_find_from(src, "-->", p_lt + 4);
+                if p_end == -1 { let p_z: string = hm_fail("comment-unterminated"); }
+                let p_raw: string = str_slice(src, p_lt + 4, p_end);
+                let p_path: string = hm_cur_path(p_stack, p_sp);
+                p_out.push([p_path, "", hm_json(p_raw), "s@comment"]);
+                p_i = p_end + 3;
+            } else if hm_starts_at(src, p_lt, "<![CDATA[") == 1 {
+                let p_end: i32 = hm_find_from(src, "]]>", p_lt + 9);
+                if p_end == -1 { let p_z: string = hm_fail("cdata-unterminated"); }
+                let p_raw: string = str_slice(src, p_lt + 9, p_end);
+                let p_path: string = hm_cur_path(p_stack, p_sp);
+                p_out.push([p_path, "", hm_json(p_raw), "s@cdata"]);
+                p_i = p_end + 3;
+            } else if hm_starts_at(src, p_lt, "<?") == 1 {
+                let p_end: i32 = hm_find_from(src, "?>", p_lt + 2);
+                if p_end == -1 { let p_z: string = hm_fail("decl-unterminated"); }
+                let p_raw: string = str_trim(str_slice(src, p_lt + 2, p_end));
+                let p_path: string = hm_cur_path(p_stack, p_sp);
+                p_out.push([p_path, "", hm_json(p_raw), "s@decl"]);
+                p_i = p_end + 2;
+            } else {
+                let p_gt: i32 = hm_find_from(src, ">", p_lt + 1);
+                if p_gt == -1 { let p_z: string = hm_fail("tag-unterminated"); }
+                let p_inner: string = str_trim(str_slice(src, p_lt + 1, p_gt));
+                if hm_starts_at(src, p_lt, "</") == 1 {
+                    let p_ci: string = str_slice(p_inner, 1, strlen(p_inner));
+                    p_sp = hm_close(p_out, p_stack, p_sp, p_ci);
+                } else if hm_starts_at(src, p_lt, "<!") == 1 {
+                    // DOCTYPE 等：跳过，不产 token。
+                } else {
+                    p_sp = hm_open(p_out, p_stack, p_sp, p_inner);
+                }
+                p_i = p_gt + 1;
+            }
+        }
+    }
+    while p_sp > 0 {
+        let p_top: Vec<string> = p_stack.get(p_sp - 1);
+        p_out.push([p_top.get(1), hm_json(p_top.get(0)), "", "e}"]);
+        p_sp = p_sp - 1;
+    }
+    return p_out;
+}
+
+fn lookup(rows: Vec<Vec<string> >, path: string) -> string {
+    let lu_found: string = "";
+    let lu_i: i32 = 0;
+    while lu_i < rows.len() {
+        let lu_row: Vec<string> = rows.get(lu_i);
+        if hm_eq(lu_row.get(0), path) == 1 {
+            if hm_eq(lu_row.get(3), "s") == 1 {
+                lu_found = lu_row.get(2);
+            }
+        }
+        lu_i = lu_i + 1;
+    }
+    return lu_found;
+}
+
+fn attr(rows: Vec<Vec<string> >, path: string, name: string) -> string {
+    let at_found: string = "";
+    let at_key: string = hm_json(name);
+    let at_i: i32 = 0;
+    while at_i < rows.len() {
+        let at_row: Vec<string> = rows.get(at_i);
+        if hm_eq(at_row.get(0), path) == 1 {
+            if hm_eq(at_row.get(3), "s@attr") == 1 {
+                if hm_eq(at_row.get(1), at_key) == 1 {
+                    at_found = at_row.get(2);
+                }
+            }
+        }
+        at_i = at_i + 1;
+    }
+    return at_found;
+}
+
+fn write(rows: Vec<Vec<string> >) -> string {
+    let w_out: string = "";
+    let w_i: i32 = 0;
+    let w_n: i32 = rows.len();
+    while w_i < (w_n + 0) {
+        let w_row: Vec<string> = rows.get(w_i);
+        let w_kind: string = w_row.get(3);
+        let w_path: string = w_row.get(0);
+        if hm_eq(w_kind, "e{") == 1 || hm_eq(w_kind, "e/") == 1 {
+            w_out = w_out + "<" + hm_unquote(w_row.get(1));
+            let w_j: i32 = w_i + 1;
+            let w_scan: i32 = 1;
+            while w_scan == 1 && w_j < (w_n + 0) {
+                let w_r2: Vec<string> = rows.get(w_j);
+                if hm_eq(w_r2.get(3), "s@attr") == 1 && hm_eq(w_r2.get(0), w_path) == 1 {
+                    w_out = w_out + " " + hm_unquote(w_r2.get(1)) + "=\"" + hm_encode_ent(hm_unquote(w_r2.get(2))) + "\"";
+                    w_j = w_j + 1;
+                } else {
+                    w_scan = 0;
+                }
+            }
+            if hm_eq(w_kind, "e/") == 1 {
+                w_out = w_out + "/>";
+            } else {
+                w_out = w_out + ">";
+            }
+            w_i = w_j;
+        } else if hm_eq(w_kind, "e}") == 1 {
+            w_out = w_out + "</" + hm_unquote(w_row.get(1)) + ">";
+            w_i = w_i + 1;
+        } else if hm_eq(w_kind, "s") == 1 {
+            w_out = w_out + hm_encode_ent(hm_unquote(w_row.get(2)));
+            w_i = w_i + 1;
+        } else if hm_eq(w_kind, "s@cdata") == 1 {
+            w_out = w_out + "<![CDATA[" + hm_unquote(w_row.get(2)) + "]]>";
+            w_i = w_i + 1;
+        } else if hm_eq(w_kind, "s@comment") == 1 {
+            w_out = w_out + "<!--" + hm_unquote(w_row.get(2)) + "-->";
+            w_i = w_i + 1;
+        } else if hm_eq(w_kind, "s@decl") == 1 {
+            w_out = w_out + "<?" + hm_unquote(w_row.get(2)) + "?>";
+            w_i = w_i + 1;
+        } else {
+            let w_z: string = hm_fail("write-unknown-kind");
+            w_i = w_i + 1;
+        }
+    }
+    return w_out;
+}
