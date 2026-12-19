@@ -20,6 +20,7 @@
 | ISSUE-13 | yaml 源码库不支持锚点/引用/合并键，命中即抛 `InvalidArgument` | **开放**（本期不支持，filetypes 阶段 4） |
 | ISSUE-14 | 解释器 `call_user` 只保存/恢复参数，`let` 局部变量共享槽、返回不恢复 | **已修复**（还债轮 1） |
 | ISSUE-15 | wasm string 槽内容上限 124B，超长字面量静默截断 | **已修复**（还债轮 2，上限 252B） |
+| ISSUE-16 | wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic | **开放**（还债轮 5 发现，既有缺陷，未改图） |
 
 ---
 
@@ -412,6 +413,43 @@
   - `string_api_smoke.rs::long_literal_wasm_diff`：295/297B 字面量解释器/native 通过，
     wasm 在函数入口抛 `InvalidArgument`，差异已登记。
 - **保留限制**：252B 仍是固定上限；无上限字符串要求动态分配，本轮按拍板不实施。
+
+---
+
+## ISSUE-16：wasm 异常匹配位图按 struct 数无界增长，高位异常类左移溢出 panic（还债轮 5 发现）
+
+> 状态：**开放 / 既有缺陷**。还债轮第 5 项复核 wasm 内存地图时发现；**未改图**（按拍板"发现重叠立即停下、记 KNOWN_ISSUES、不自行改图"）。
+> 该缺陷**先于**还债轮第①项即存在（`ERR_MATCH_BITS_BASE=300032`、`VEC_OOB_MSG_SLOT=301000` 两轮均未改），
+> 不是本次 string 槽扩容引入的回归。
+
+- **静态地图复核结论**：按 `docs/WASM_MEMORY_LAYOUT.md` §3 逐区核对 codegen 全部地址常量，
+  **30 个静态区两两不重叠**（相邻间隙均 ≥0），`STR_HEAP_END == 16*65536` 断言成立；
+  还债轮第①项的 map 重排本身没有引入静态重叠。嵌入 Vec 堆的 host 结果槽（180000/195000/196000）
+  属 §5.3 既有的有意重叠，非新增。
+- **发现的潜在越界（变量长度区）**：`ERR_MATCH_BITS` 在地图中登记为 64 项（300032~300544，
+  每项 8 字节 u64），但 `crates/injex-ir/src/lib.rs::lower_program` 用
+  `vec![0; structs.len()]` 按**全部 struct 数**分配，而非按异常类数；codegen 按每项 8 字节写入。
+  - struct 总数达到 122 时，位图写指针到 `300032 + 122*8 = 301008`，越过 `VEC_OOB_MSG_SLOT`（301000）
+    起点的固定异常槽带。由于 data section 写入顺序是先位图、后固定异常槽，实际被固定槽覆盖而不致
+    运行期错读，但仍属地图登记边界与代码写入量的不一致。
+  - 更严重的是 `crates/injex-ir/src/lib.rs:786` 的 `bits |= 1u64 << idx` 用 **struct 全局下标**做位移，
+    异常类数量虽被限制 ≤64，但**下标**未限制：prelude 注入 10 个 struct（8 异常类 + Process/Handle），
+    用户再声明 54 个 struct 后接一个 `class Boom : Error`，Boom 下标为 64，`1u64 << 64` 触发
+    `attempt to shift left with overflow` panic（解释器/编译期均 panic，wasm 包因构建失败而不存在）。
+    阈值实测：53 个用户 struct 时正常，54 个即 panic。
+- **影响**：普通程序（文件解析五库、字符串 API、fixture）远低于阈值，不受影响；仅在大量 struct
+  声明 + 高位异常类组合下触发，属编译期 panic，非 catch 异常。
+- **复现（panic 分支）**：
+  ```
+  // 54 个 struct P1..P54，随后：
+  class Boom : Error { code: i32 }
+  fn main() { try { throw Boom { code: 7, message: "x" }; }
+              catch e: Boom { print(e.code); } }
+  ```
+  `injex run` 在 IR lowering 处 panic；`build -m pkg` 同样 panic。
+- **后续方向（未实施）**：把位图位移改为按**异常类序号**（0..异常类数）而非 struct 全局下标，
+  或把位图区按 `structs.len()` 上移并新增上限断言；两条都涉及 IR 语义/内存地图，需独立立项，
+  本轮按"发现重叠立即停下、不自行改图"只登记不改。
 
 ---
 
