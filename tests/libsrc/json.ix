@@ -12,8 +12,7 @@
 // 解析时保留原始转义形式；124 字节/148 段边界由底层字符串 API 抛可 catch 的 InvalidArgument。
 
 fn js_fail(tag: string) -> string {
-    let bad: i32 = parse_i32(tag);
-    return "";
+    throw InvalidArgument { message: tag };
 }
 
 fn js_eq(a: string, b: string) -> i32 {

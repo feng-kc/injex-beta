@@ -167,6 +167,60 @@ const BOUNDARY_EXPECTED: &str = "at252 1\n\
                                  seg75 caught-limit\n\
                                  done\n";
 
+// 还债轮第 4 项：js_fail 必须显式抛 InvalidArgument，消息即内部 tag，
+// 不再经 parse_i32 降级为 "parse_i32 无法解析: ..."。三端逐字节对拍。
+fn write_malformed_fixture(dir: &Path) -> PathBuf {
+    let src = r##"import "json";
+fn main() {
+    try {
+        let rows: Vec<Vec<string> > = json::parse("1 2");
+        print("no-catch", rows.len());
+    } catch e: InvalidArgument {
+        print("caught", e.message);
+    }
+}
+"##;
+    let file = dir.join("json_malformed.ix");
+    std::fs::write(&file, src).unwrap();
+    file
+}
+
+#[test]
+fn json_malformed_explicit_throw_three_backends() {
+    let work = temp_dir("malformed");
+    let fixture = write_malformed_fixture(&work);
+    let fixture = fixture.to_str().unwrap();
+    let lib = lib_dir();
+
+    let interp = ok(
+        &run_cli(&["run", fixture, "--lib-path", &lib]),
+        "解释器 run json_malformed.ix",
+    );
+    assert_eq!(norm(&interp), "caught parse-eof\n", "解释器 js_fail 显式抛消息错误");
+
+    let pkg = work.join("json_malformed.injx");
+    ok(
+        &run_cli(&["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap(), "--lib-path", &lib]),
+        "build -m pkg",
+    );
+    let wasm = ok(
+        &Command::new(runtime_bin()).arg(&pkg).output().expect("injx 包应可运行"),
+        "wasm runtime",
+    );
+    assert_eq!(norm(&wasm), "caught parse-eof\n", "wasm js_fail 显式抛消息错误");
+
+    let exe = work.join(format!("json_malformed{}", std::env::consts::EXE_SUFFIX));
+    ok(
+        &run_cli(&[
+            "build", fixture, "-m", native_build_mode(), "-o", exe.to_str().unwrap(),
+            "--lib-path", &lib,
+        ]),
+        "native build",
+    );
+    let native = ok(&Command::new(&exe).output().expect("原生产物应可运行"), "native 产物");
+    assert_eq!(norm(&native), "caught parse-eof\n", "native js_fail 显式抛消息错误");
+}
+
 #[test]
 fn json_boundaries_three_backends() {
     let work = temp_dir("boundary");

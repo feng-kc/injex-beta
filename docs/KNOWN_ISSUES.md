@@ -318,23 +318,26 @@
 
 ---
 
-## ISSUE-12：json 源码库畸形输入降级为 `InvalidArgument`（已知限制）
+## ISSUE-12：json 源码库畸形输入抛 `InvalidArgument`（诊断质量已知限制）
 
-> 状态：**开放 / 已知限制**，非崩溃、非静默错误。三端行为一致，可 `catch`。
+> 状态：**开放 / 仅诊断质量限制**，非崩溃、非静默错误。三端行为一致，可 `catch`。
 
 - **触发条件**：`json::parse` / `json::write` 遇到语法不符的输入（如 `{ "a": }`、
   字符串未闭合、非法 `\uXXXX`、对象中缺冒号、数组/对象未闭合、尾部有多余字符等）。
-- **当前行为**：`tests/libsrc/json.ix` 的 `js_fail(tag)` 用 `parse_i32(tag)` 对非数字 tag
-  抛 `InvalidArgument`，作为"无条件抛可 catch 异常"的实现技巧。因此畸形输入会抛
-  `InvalidArgument`，调用方可 `catch e: InvalidArgument` 捕获。三端（解释器 / native /
-  wasm+runtime）实测一致（夹具：`{ "a": }` 三端均输出 `caught-invalid-argument`）。
-- **限制（未达标部分）**：异常消息是 `parse_i32 无法解析: <内部tag>`（如
-  `expect-mismatch`、`string-eof`、`object-loop`），不是面向用户的 JSON 语法诊断
-  （缺少出错位置、期望 token 说明）。这是显式栈迭代解析器为规避解释器递归局部槽冲突
-  而采用的降级路径。
+- **当前行为**：`tests/libsrc/json.ix` 的 `js_fail(tag)` 已改为**显式抛**
+  `throw InvalidArgument { message: tag };`，不再用 `parse_i32(tag)` 对非数字 tag 的隐式
+  降级技巧。因此畸形输入会抛 `InvalidArgument`，调用方可 `catch e: InvalidArgument` 捕获。
+  三端（解释器 / native / wasm+runtime）实测一致：夹具 `1 2` 触发 `js_fail("parse-eof")`，
+  三端均输出 `caught parse-eof`（异常消息即 tag 本身）。
+  - 还债轮第 4 项已移除 `parse_i32` 降级路径，改为显式 `throw`，与"显式失败"原则对齐。
+    注：库内另有 `parse_f64` 在数字字面量非法时抛 `InvalidArgument`（如 `{ "a": }`），
+    该路径本就是显式调用内建的结果，不属于 `js_fail` 降级技巧。
+- **限制（未达标部分）**：异常消息是内部 tag（如 `parse-eof`、`expect-mismatch`、
+  `string-eof`、`object-loop`），不是面向用户的 JSON 语法诊断（缺少出错位置、期望 token
+  说明）。这是显式栈迭代解析器为规避解释器递归局部槽冲突而采取的信息压缩。
 - **影响**：功能上可 catch、不崩溃、不静默吞错；仅有诊断质量债务。正常输入不受影响。
-- **后续方向**：待 Injex 支持自定义异常消息构造 / 库内 `throw` 后，把 tag 换成带位置的
-  JSON 语法错误；本期（filetypes 阶段 3）不实施，避免语法膨胀。
+- **后续方向**：解析器状态若携带行列位置，可把 tag 换成带位置的 JSON 语法错误；该项属
+  独立立项，避免语法膨胀，本轮（还债轮）不实施。
 
 ---
 
