@@ -1427,21 +1427,35 @@ fn encode_instr(
         }
         Instr::StructNew {
             id, fields,
+            struct_id,
             field_offsets,
             ..
         } => {
             if fields.len() != field_offsets.len() {
                 return Err(err("StructNew 字段与偏移数量不一致"));
             }
-            // 分配一块 size 字节的实例内存，指针留在栈上。
-            let size = field_offsets.len() as i32 * 4;
-            emit_struct_alloc(size, locals, sink);
-            // 用 tmp_struct 持有基址，逐字段 store。
+            let info = ix.structs.get(*struct_id).ok_or_else(|| {
+                err(format!("StructNew 引用未知 struct #{}", struct_id))
+            })?;
+            if info.fields.len() != fields.len() {
+                return Err(err("StructNew 字段与 struct 注册表数量不一致"));
+            }
+            // 与 StructCopy 一致使用 IR 规范 size，避免含 i64 字段时物理分配不足。
+            emit_struct_alloc(info.size as i32, locals, sink);
+            // 用 tmp_struct 持有基址，逐字段按 IR 类型选择 store 宽度。
             sink.local_set(locals.tmp_struct);
-            for (val, offset) in fields.iter().zip(field_offsets.iter()) {
+            for ((val, offset), finfo) in fields
+                .iter()
+                .zip(field_offsets.iter())
+                .zip(info.fields.iter())
+            {
                 sink.local_get(locals.tmp_struct);
                 lower_operand(val, locals, sink)?;
-                sink.i32_store(memarg(2, *offset as u64));
+                if finfo.ty == IrType::I64 {
+                    sink.i64_store(memarg(3, *offset as u64));
+                } else {
+                    sink.i32_store(memarg(2, *offset as u64));
+                }
             }
             sink.local_get(locals.tmp_struct);
             sink.local_set(locals.get(*id)?);
