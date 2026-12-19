@@ -31,6 +31,10 @@ CONCAT 槽、内建结果槽、`STR_HEAP` 独立槽、`STR_VEC_STRING` 区全部
 wasm 的静态字面量在含该字面量的函数入口抛不可 catch 的 `InvalidArgument`（见
 `docs/KNOWN_ISSUES.md` 还债轮第①项）。
 
+`caller()` 不新增内存区：直接调用者名通过 IR 末尾隐藏 `string` 形参在各函数间传递，
+wasm 侧就是一个普通 i32 槽指针，沿用静态字符串池 / 内建池的 252B 布局；既有 252B
+上限照旧适用。
+
 ## 3. 分区表（按地址升序）
 
 | 起始 | 结束（不含） | 区域 | 常量 / 管理者 | 说明 |

@@ -637,6 +637,28 @@ protocol（见 15.3）已无语言层阻塞，按独立立项排期。
 拍板口径下三端一致；标量夹具 `tests/string_api_scalar.ix` 与完整夹具 `tests/string_api.ix`
 均纳入 `string_api_smoke.rs` 三后端对拍。
 
+#### 15.2.2.1 caller()：编译期静态直接调用者（已实施）
+
+- **语法**：`caller()` 无参数，返回 `string`。它是内置 callee，沿用字符串内建的注册口径
+  （`injex_ir::str_signature`），不是关键字；用户自定义同名函数不能覆盖内建。
+- **实现**：调用点静态注入直接调用者名。除入口 `main` 外，每个用户函数在 IR 层多一个
+  末尾隐藏 `string` 形参；A→B 调用在实参求值后追加常量 `"A"`，B 内 `caller()` 直接读该
+  形参。源码库的 `lib::fn` 包装函数标记为转发，把收到的调用者名继续传给原函数，因此库内
+  `caller()` 看到真正的用户调用者。interp 用等价的调用者槽实现，三端语义一致。
+- **边界规则**：
+  1. 顶层入口 `main`（无调用者）调用 `caller()` 返回空字符串 `""`；显式调用 `main` 也按
+     入口语义返回 `""`。
+  2. 源码库函数（如 `yaml.ix`）被用户函数调用时，库函数内 `caller()` 返回该用户函数名；
+     库内部函数互调仍返回直接调用它的库函数名。
+  3. 内置 callee 没有 caller 语义：`caller()` 不会在字符串/数学内建内部求值，也不产生
+     错误路径；任何调用点都有确定返回值（最坏 `""`）。
+- **同一函数多次出现**：`caller()` 的值由调用方决定，与它在被调函数体内的位置无关；
+  A→B→A 递归链中 B 的 `caller()` 返回 `"A"`。
+- **三端对拍**：`crates/injex-cli/tests/caller_smoke.rs` 覆盖顶层 `""`、A→B 直接链、
+  源码库包装转发、A→B→A 递归，以及 `caller()` 结果参与拼接 / `==` / `strlen`；
+  interp / native / wasm 逐字节一致。string 比较在三端补齐：native 用 `strcmp`，wasm 按
+  现有 252B 槽逐字节比较，不新增内存区。
+
 #### 15.2.3 Vec 返回 ABI 拍板记录与 filetypes 约束
 
 4d4f914 的 `docs/VEC_WASM_ABI_DESIGN.md` 原标“待拍板”，现已全部拍板：
