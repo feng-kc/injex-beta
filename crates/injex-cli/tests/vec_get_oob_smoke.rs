@@ -112,14 +112,14 @@ fn vec_index_must_be_i32_not_i64() {
         assert!(!out.status.success(), "{} 应拒绝 i64 下标: {:?}", ctx, out);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("Vec 下标必须是 i32"),
-            "{} 缺少下标类型诊断: {}",
+            stderr.contains("Vec 下标必须是 i32，发现 i64；请写 0 或其他 i32 表达式"),
+            "{} 缺少 IR 层中文诊断: {}",
             ctx,
             stderr
         );
         assert!(
-            stderr.contains("[NOTE] 将0i64改为0"),
-            "{} 缺少 i64 下标 NOTE: {}",
+            !stderr.contains("LLVM 模块校验失败"),
+            "{} 不得暴露 LLVM 校验原文: {}",
             ctx,
             stderr
         );
@@ -134,6 +134,60 @@ fn vec_index_must_be_i32_not_i64() {
     let out = run_cli(&["run", src]);
     assert!(!out.status.success(), "u8 下标也应编译错: {:?}", out);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Vec 下标必须是 i32"), "u8 下标诊断: {}", stderr);
-    assert!(!stderr.contains("[NOTE] 将0i64改为0"), "u8 不应带 i64 NOTE: {}", stderr);
+    assert!(
+        stderr.contains("Vec 下标必须是 i32，发现 u8；请写 0 或其他 i32 表达式"),
+        "u8 下标诊断: {}",
+        stderr
+    );
+    assert!(!stderr.contains("LLVM 模块校验失败"), "不得暴露 LLVM 校验原文: {}", stderr);
+}
+
+/// ISSUE-25 原案闭环：playground 默认求和程序统一使用 i32（裸字面量默认 i32、
+/// len() 返回 i32、Vec 下标必须 i32），三后端都输出 10。
+#[test]
+fn corrected_sum_program_outputs_ten_across_backends() {
+    const SUM_SOURCE: &str = "fn main() {\n\
+  let xs: Vec<i32> = [1, 2, 3];\n\
+  xs.push(4);\n\
+  let sum: i32 = 0;\n\
+  let i: i32 = 0;\n\
+  while i < xs.len() {\n\
+    let v: i32 = xs.get(i);\n\
+    sum = sum + v;\n\
+    i = i + 1;\n\
+  }\n\
+  print(sum);\n\
+}\n";
+    const SUM_EXPECTED: &str = "10\n";
+
+    let dir = std::env::temp_dir().join(format!("injex-sum-i32-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sum.ix");
+    std::fs::write(&file, SUM_SOURCE).unwrap();
+    let src = file.to_str().unwrap();
+
+    let interp = ok(&run_cli(&["run", src]), "解释器 run");
+    assert_eq!(normalize(&interp), SUM_EXPECTED, "解释器求和错误: {}", interp);
+
+    let exe = dir.join(format!("sum{}", std::env::consts::EXE_SUFFIX));
+    let build_native = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", src, "-m", native_build_mode(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("native build 应成功");
+    ok(&build_native, "native build");
+    let native = ok(&Command::new(&exe).output().expect("native 产物应运行"), "native 产物");
+    assert_eq!(normalize(&native), SUM_EXPECTED, "原生求和错误: {}", native);
+
+    let pkg = dir.join("sum.injx");
+    let build_pkg = Command::new(env!("CARGO_BIN_EXE_injex"))
+        .args(["build", src, "-m", "pkg", "-o", pkg.to_str().unwrap()])
+        .output()
+        .expect("pkg build 应成功");
+    ok(&build_pkg, "pkg build");
+    let wasm = ok(
+        &Command::new(runtime_bin()).arg(&pkg).output().expect("injx 包应运行"),
+        "wasm runtime",
+    );
+    assert_eq!(normalize(&wasm), SUM_EXPECTED, "WASM 求和错误: {}", wasm);
 }

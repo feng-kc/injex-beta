@@ -585,9 +585,10 @@
   `i32` 的 `len` 比较，LLVM 模块校验报 `Both operands to ICmp instruction are not of the same type`
   （`icmp sge i64 0, i32 %vec_len`）。
 - **复现方式**：`injex build test.ix -m exe`，其中 `test.ix` 使用 `0i64` 作为 `Vec.get` 下标。
-- **状态/目标版本**：**已修复**。IR lowering 新增 `coerce_vec_index`：下标只接受 `i32`；
-  `i64` / `u8` 等非 `i32` 下标在 `run` 类型检查与 `build` IR lowering 阶段统一报
-  `Vec 下标必须是 i32；请写 0`（`i64` 另附 `[NOTE] 将0i64改为0`）。三端正常 `i32` 下标行为不变，
+- **状态/目标版本**：**已修复**。IR lowering 的 `coerce_vec_index` 覆盖 `__vec_get` / `__vec_set` 两条下标路径
+  （语言无独立迭代下标路径）；`i64` / `u8` 等非 `i32` 下标在 `run` 类型检查与 `build` IR lowering 阶段统一报
+  `Vec 下标必须是 i32，发现 i64；请写 0 或其他 i32 表达式`（`u8` 同理），诊断不含 `LLVM 模块校验失败`。
+  三端正常 `i32` 下标行为不变：裸整数字面量默认 `i32`、`len()` 返回 `i32`、修正版全 `i32` 求和程序输出 `10`；
   越界仍抛可 catch 的 `InvalidArgument`。
 
 ---
@@ -596,7 +597,7 @@
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
 - ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表继续挂账，fuel 仅 wasm 后端提供。
-- ISSUE-25 已修复：Vec 下标统一为 i32，非法下标在 IR 阶段拒绝，不再生成非法 LLVM IR。
+- ISSUE-25 已修复：Vec `get/set` 两条下标路径均在 IR 前置检查；非法下标不再生成非法 LLVM IR，修正版全 `i32` 求和三端输出 `10`。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
 - 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
   详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。
