@@ -375,6 +375,8 @@ fn main() {
 - **`Vec<T>`**：动态数组，T 为 `i32`/`i64`/`u8`/`bool`/`string`/已定义 struct/嵌套 Vec。
   字面量 `[a, b, ...]`。**引用语义**：赋值/传参共享同一底层数据（与 struct 的 Copy 语义不同）。
   内置方法：`v.len() -> i32`、`v.get(i) -> T`、`v.push(x)`、`v.set(i, x)`。
+  **`get/set` 的下标必须是 `i32`**；写 `xs.get(0)`，不要写 `xs.get(0i64)` 或 `xs.get(0u8)`——
+  元素类型与下标类型无关，非 `i32` 下标会在 IR lowering 阶段编译错，不会生成跨后端不一致的产物。
   `v.get(i)` 下标越界（含负数下标）抛可 catch 的 `InvalidArgument`，三后端一致。WASM 后端用 `{ptr,len,cap}` 堆描述符实现；解释器用共享数据实现；
   原生后端用 `malloc` 分配的 `{ptr:i64,len:i32,cap:i32}` 描述符实现。
 - v0.4 已修复：`Vec.push` 在 WASM 上按倍增策略扩容；`print(i64)` 不再截断到低 32 位；

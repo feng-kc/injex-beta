@@ -28,6 +28,7 @@
 | ISSUE-21 | wasm `FieldStore` 对 `i64` 字段写入用 `i32.store`，plain struct 字段赋值校验失败 | **已修复**（ISSUE-20 后续直接断言暴露，独立 fix commit） |
 | ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **开放**（有意挂账，本轮不实施） |
 | ISSUE-24 | fuel 仅 wasm/.injx 后端提供；解释器与原生无 fuel/watchdog | **开放**（后端能力差异，按拍板） |
+| ISSUE-25 | `Vec.get/set` 接受 i64 下标，原生后端生成 icmp i64/i32 非法 IR | **已修复**（IR lowering 统一 i32 下标） |
 
 ---
 
@@ -578,10 +579,23 @@
 
 ---
 
+## ISSUE-25：`Vec.get/set` 的 i64 下标导致原生后端非法 IR ✅ 已修复
+
+- **影响**：`let xs: Vec<i64> = [7i64]; xs.get(0i64)` 在解释器里能读出 `7`，但原生后端把 `i64` 下标直接与
+  `i32` 的 `len` 比较，LLVM 模块校验报 `Both operands to ICmp instruction are not of the same type`
+  （`icmp sge i64 0, i32 %vec_len`）。
+- **复现方式**：`injex build test.ix -m exe`，其中 `test.ix` 使用 `0i64` 作为 `Vec.get` 下标。
+- **状态/目标版本**：**已修复**。IR lowering 新增 `coerce_vec_index`：下标只接受 `i32`；
+  `i64` / `u8` 等非 `i32` 下标在 `run` 类型检查与 `build` IR lowering 阶段统一报
+  `Vec 下标必须是 i32；请写 0`。三端正常 `i32` 下标行为不变，越界仍抛可 catch 的 `InvalidArgument`。
+
+---
+
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
 - ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表继续挂账，fuel 仅 wasm 后端提供。
+- ISSUE-25 已修复：Vec 下标统一为 i32，非法下标在 IR 阶段拒绝，不再生成非法 LLVM IR。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
 - 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
   详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。

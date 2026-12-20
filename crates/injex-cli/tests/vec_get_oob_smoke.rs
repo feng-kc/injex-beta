@@ -88,3 +88,45 @@ fn vec_get_oob_matches_across_backends() {
     assert_eq!(normalize(&wasm), EXPECTED, "wasm 输出与解释器不一致");
     assert_eq!(normalize(&native), EXPECTED, "native 输出与解释器不一致");
 }
+
+#[test]
+fn vec_index_must_be_i32_not_i64() {
+    let dir = std::env::temp_dir().join(format!("injex-vec-index-type-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ix");
+    std::fs::write(
+        &file,
+        "fn main() {\n  let xs: Vec<i64> = [7i64];\n  let v: i64 = xs.get(0i64);\n  print(v);\n}\n",
+    )
+    .unwrap();
+    let src = file.to_str().unwrap();
+
+    let cases: [(&str, Vec<&str>); 3] = [
+        ("run", vec!["run", src]),
+        ("native build", vec!["build", src, "-m", native_build_mode(), "-o", "unused"]),
+        ("wasm build", vec!["build", src, "-m", "pkg", "-o", "unused.injx"]),
+    ];
+    for (ctx, args) in cases {
+        let out = run_cli(&args);
+        assert!(!out.status.success(), "{} 应拒绝 i64 下标: {:?}", ctx, out);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Vec 下标必须是 i32"),
+            "{} 缺少下标类型诊断: {}",
+            ctx,
+            stderr
+        );
+    }
+
+    // u8 下标同样拒绝：避免 IR 插入解释器看不到的提升，保持三端同源。
+    std::fs::write(
+        &file,
+        "fn main() {\n  let xs: Vec<i64> = [7i64];\n  print(xs.get(0u8));\n}\n",
+    )
+    .unwrap();
+    let out = run_cli(&["run", src]);
+    assert!(!out.status.success(), "u8 下标也应编译错: {:?}", out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Vec 下标必须是 i32"), "u8 下标诊断: {}", stderr);
+}

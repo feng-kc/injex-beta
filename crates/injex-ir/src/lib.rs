@@ -2135,6 +2135,21 @@ impl<'a> FnLowerer<'a> {
         self.types.get(&slot).cloned().unwrap_or(IrType::I32)
     }
 
+    /// Vec 下标只接受 i32：`run` 的 IR 类型检查与 build 三端代码生成必须同源，
+    /// 不在 IR 里插入解释器看不到的 u8→i32 提升；i64/u8 等一律明确拒绝。
+    fn coerce_vec_index(&mut self, index: Operand, pos: Position) -> Result<Operand, LowerError> {
+        match self.operand_type(&index) {
+            IrType::I32 => Ok(index),
+            other => Err(LowerError {
+                pos,
+                message: format!(
+                    "Vec 下标必须是 i32，发现 {}；请写 0（不要写 0i64/0u8，元素类型与下标类型无关）",
+                    other
+                ),
+            }),
+        }
+    }
+
     /// Vec 内置方法降级：__vec_len / __vec_get / __vec_push / __vec_set。
     fn lower_vec_call(
         &mut self,
@@ -2161,6 +2176,7 @@ impl<'a> FnLowerer<'a> {
             }
             "__vec_get" => {
                 let index = self.lower_expr(&args[1])?;
+                let index = self.coerce_vec_index(index, pos)?;
                 let id = self.next_id();
                 self.types.insert(id, elem_ty.clone());
                 self.emit(Instr::VecGet { id, base, index, elem_ty });
@@ -2177,6 +2193,7 @@ impl<'a> FnLowerer<'a> {
             }
             "__vec_set" => {
                 let index = self.lower_expr(&args[1])?;
+                let index = self.coerce_vec_index(index, pos)?;
                 let item = self.lower_expr(&args[2])?;
                 let item = self.coerce_operand(item, elem_ty.clone(), pos)?;
                 self.emit(Instr::VecSet { base, index, item, elem_ty });
