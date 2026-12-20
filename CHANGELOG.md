@@ -11,6 +11,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
   调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
 
+### Added（标准库批次 4：文档同步）
+
+- `docs/STDLIB.md` 补全函数清单：签名、语义、三端口径与所在 `.ixlib` 子模块，并登记批次 0 盘点表、
+  三端对拍索引与 5 项挂账（格式 v2、函数值/闭包、泛型、通用 format、循环依赖/版本/作用域）。
+- `docs/LANGUAGE.md` 第 6 节改为 `import` / `.ixlib` 语法：替换过期的 `use` 描述，登记 `build --lib`、
+  `--lib-path`、`lib::macro!(...)` 与三端装载口径；网站按任务书不动，等待用户拍板。
+
 ### Added（标准库批次 3：格式化最小版）
 
 - `dll.ixlib` 新增 `format_0/1/2/3!`：`{}` 占位符按顺序逐个替换，最多 3 个值，不修改 `print` 语法。

@@ -123,13 +123,29 @@ fn add(a: i32, b: i32) -> i32 {
 
 条件表达式结果必须为 `bool`。
 
-## 6. `use` 语句
+## 6. `import` 语句与 `.ixlib` 库
 
-用于导入模块。v0.3 仍为语法层接受、运行时忽略（`.ixlib` 库系统尚未实现，暂无实际导入语义）：
+顶层 `import "<lib>";` 用于导入库。库名是字符串字面量，裸标识符写法会报语法错误；`use` 已被确定性拒绝，
+不要再使用旧的 `use symbiosis;` 写法。内置模块（`symbiosis` / `std`）无需导入即可调用。
+
+最小库由 `macro_rules!` 组成，用 `injex build --lib <src.ix> -o <name>.ixlib` 打包；消费者通过
+`--lib-path <dir>` 让库可见，再用 `lib::macro!(...)` 调用：
 
 ```
-use symbiosis;
+import "dll";
+
+fn main() {
+    print(dll::math_abs!(-3.25));
+}
 ```
+
+装载链统一处理内置模块、源码库、缓存自愈、`.ixlib`、宏注入与跨库符号校验；`--lib-path` 优先级高于
+当前目录与 `~/.injex/cache`。`run`、`build -m exe/elf/macho`、`build -m pkg` 都在 lowering 前完成库装载与宏展开，
+因此三端都能带上库文件；`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。
+
+`.ixlib` 当前只存宏 token 流，不存可执行函数体；标准库根库 `dll.ixlib` 用宏名前缀 `math_/str_/int_/vec_/format_`
+登记子模块族。真正的 manifest 子模块声明与库内函数体需要格式 v2 + ABI 拍板，属挂账项。
+完整函数清单与三端口径见 [`STDLIB.md`](STDLIB.md)。
 
 ## 7. 内置函数
 
