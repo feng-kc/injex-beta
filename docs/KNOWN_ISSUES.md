@@ -26,7 +26,7 @@
 | ISSUE-19 | `default` 构造函数体只接受函数体顶层的 `self.field = expr;`；嵌套条件赋值未支持 | **开放**（有意收窄，class 轮登记；诊断明确拒绝，不静默忽略） |
 | ISSUE-20 | wasm `StructNew` 按字段数×4 分配且全用 `i32.store`，含 `i64` 字段时 wasm 校验失败 | **已修复**（class 轮混合字段对拍暴露，独立 fix commit） |
 | ISSUE-21 | wasm `FieldStore` 对 `i64` 字段写入用 `i32.store`，plain struct 字段赋值校验失败 | **已修复**（ISSUE-20 后续直接断言暴露，独立 fix commit） |
-| ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **设计已拍板，实施挂账**（规则见 `CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则） |
+| ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **已修复**（⑥ 已落地，含 parser/IR 决策点微调，见 `CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则） |
 | ISSUE-24 | fuel 仅 wasm/.injx 后端提供；解释器与原生无 fuel/watchdog | **开放**（后端能力差异，按拍板） |
 | ISSUE-25 | `Vec.get/set` 接受 i64 下标，原生后端生成 icmp i64/i32 非法 IR | **已修复**（IR lowering 统一 i32 下标） |
 | ISSUE-26 | 诊断修正建议机制缺失，建议类文本散落在错误主文 | **开放**（与 ISSUE-12 合并排期，统一错误码 + span + suggestion） |
@@ -560,15 +560,18 @@
 
 ---
 
-## ISSUE-23：自创标量 ⑥ 隐式转换声明表未实施（有意挂账）
+## ISSUE-23：自创标量 ⑥ 隐式转换声明表未实施 ✅ 已修复
 
-- **影响**：自创标量之间不能声明隐式转换；标量与内建整型、其他标量之间也不允许隐式混合。
-  需要跨类型时必须写显式 `x as T`，且 `as` 仅支持内建整型 ↔ 自创标量。
-- **复现方式**：`let a: U12 = 1u12; print(a + 1);` 编译错；`print(a as i32)` 合法。
-  `print(1u12 as U12)` 编译错（标量间无声明转换表）。
-- **状态/目标版本**：**设计已拍板，实施仍挂账**。规则见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则：
-  声明式 `implicit_to`、同符号窄→宽、不链式、IR 统一决策与候选清单、三端对拍口径。
-  本轮仍只落地显式 `as` 与运算符返回规则；`coerce_operand` / `coerce_to_type` 的内建红线不变。
+- **影响**：自创标量之间可按声明的直接边隐式升位；标量与内建整型之间仍不允许隐式混合，
+  跨 signed/unsigned 边界必须显式 `as`，内建类型之间的红线不变。
+- **复现方式**：声明 `type U12 = scalar(bits: 12, signed: false, implicit_to: [U16]);` 后，
+  `default(P, 4095u12)` 可命中 `default(U16)` 并生成 IR `CastOp::ScalarToScalar`；
+  `let a: U12 = 1u12; print(a + 1);` 仍编译错；`implicit_to: [U12]` / 重复目标 / 跨符号 / 非更宽目标编译错。
+- **状态/目标版本**：**已修复**。规则见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则：
+  声明式 `implicit_to`、同符号窄→宽、不链式、歧义候选清单、三端对拍口径。
+  实现微调：parser 产出带 `implicit: true` 的 AST Cast 供解释器与 IR 同源执行，IR 校验直接边并登记
+  `ScalarToScalar` 与 32/64 物理类型，三后端不自行推断；dispatch 简化为精确匹配 > 直接边两层。
+  验收见 `custom_scalar_implicit_cast_smoke.rs` 与 IR 单测 `implicit_scalar_edge_lowers_cross_boundary_cast`。
 
 ## ISSUE-24：fuel 仅 wasm/.injx 后端提供（后端能力差异）
 
@@ -634,7 +637,7 @@
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
-- ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表设计已拍板但实施继续挂账，fuel 仅 wasm 后端提供。
+- ISSUE-23 已修复：⑥ 隐式转换表落地（含 parser/IR 决策点微调）；ISSUE-24 仍为有意收窄，fuel 仅 wasm 后端提供。
 - ISSUE-25 已修复：Vec `get/set` 两条下标路径均在 IR 前置检查；非法下标不再生成非法 LLVM IR，修正版全 `i32` 求和三端输出 `10`。
 - ISSUE-26 开放：诊断修正建议机制缺失，与 ISSUE-12 合并排期；新诊断只写事实，建议类输出由未来的错误码 + span + suggestion 机制统一收编。
 - ISSUE-27 已修复：解释器 i64 算术与 IR/wasm 分派补齐，全 i64 求和三端输出 `10`。

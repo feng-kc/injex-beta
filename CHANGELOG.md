@@ -7,8 +7,22 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ### Added（设计拍板）
 
-- ⑥ 隐式转换表（ISSUE-23）完成设计拍板：声明式 `implicit_to`、同符号窄→宽、不链式、IR 统一推断、
-  候选清单歧义报错与三端对拍口径；实施仍挂账。详见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则。
+- ⑥ 隐式转换表（ISSUE-23）完成设计拍板并已实施：声明式 `implicit_to`、同符号窄→宽、不链式、
+  候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
+  调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
+
+### Added（自创标量类型 ⑥：隐式转换声明表）
+
+- **`implicit_to` 声明与校验**：`type U12 = scalar(bits: 12, signed: false, implicit_to: [U16, U34]);`
+  支持前向引用；自转换、重复目标、未知目标、跨 signed/unsigned 边界与非更宽目标编译期拒绝，
+  自环/环一并拒绝。只保留直接边，不传递展开。
+- **候选选择与三端同源**：精确匹配 > 直接边两层调度；多候选直接边并列编译错并列出候选签名/目标。
+  parser 产出带 `implicit: true` 的 AST Cast 供解释器与 IR 同源执行，IR 校验直接边并登记
+  `Instr::Cast { op: CastOp::ScalarToScalar { from, to } }`，native/wasm 只执行已选定 Cast。
+  跨 32/64 物理边界按源形状裁剪 → 符号/零扩展 → 目标形状裁剪，三端逐字节一致。
+- **回归**：新增 `custom_scalar_implicit_cast_smoke.rs`（8 项：升位/跨边界、二元直接边、`as` 优先、
+  两类歧义候选清单、不链式、`U12 + 5` 漂移回归、声明校验）与 IR 单测
+  `implicit_scalar_edge_lowers_cross_boundary_cast`；ISSUE-23 关闭。
 
 ### Fixed（Vec 下标类型）
 
