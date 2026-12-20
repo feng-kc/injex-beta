@@ -100,6 +100,8 @@ pub struct CustomScalarInfo {
     pub name: String,
     pub bits: u32,
     pub signed: bool,
+    /// 声明的直接隐式转换目标（类型名，parser 已校验）。
+    pub implicit_to: Vec<String>,
 }
 
 impl CustomScalarInfo {
@@ -138,6 +140,18 @@ pub fn custom_by_suffix<'a>(customs: &'a [CustomScalarInfo], suffix: &str) -> Op
     customs.iter().find(|c| c.suffix() == suffix)
 }
 
+/// 按 (bits, signed) 形状查自创标量类型；同形状声明在收集期已拒绝。
+pub fn custom_by_shape<'a>(
+    customs: &'a [CustomScalarInfo],
+    shape: &(u32, bool),
+) -> Option<&'a CustomScalarInfo> {
+    customs.iter().find(|c| c.bits == shape.0 && c.signed == shape.1)
+}
+
+fn scalar_shape(shape: &(u32, bool)) -> String {
+    format!("{}{}", if shape.1 { 'i' } else { 'u' }, shape.0)
+}
+
 /// 收集自创标量声明；bit 宽限于 1..=64，重名与同后缀声明一并拒绝。
 pub fn collect_custom_scalar_infos(program: &Program) -> Result<Vec<CustomScalarInfo>, LowerError> {
     let mut out: Vec<CustomScalarInfo> = Vec::new();
@@ -155,7 +169,12 @@ pub fn collect_custom_scalar_infos(program: &Program) -> Result<Vec<CustomScalar
                 message: format!("自创标量 '{}' 重复定义", decl.name),
             });
         }
-        let info = CustomScalarInfo { name: decl.name.clone(), bits: decl.bits, signed: decl.signed };
+        let info = CustomScalarInfo {
+            name: decl.name.clone(),
+            bits: decl.bits,
+            signed: decl.signed,
+            implicit_to: decl.implicit_to.clone(),
+        };
         if out.iter().any(|c| c.suffix() == info.suffix()) {
             return Err(LowerError {
                 pos: decl.pos,
@@ -450,6 +469,8 @@ pub enum CastOp {
     U8ToScalar { bits: u32, signed: bool },
     /// i64 -> 自创标量（按目标 bits/signed 截断/裁剪）。
     I64ToScalar { bits: u32, signed: bool },
+    /// 自创标量 -> 自创标量（声明的直接边，按源/目标 bits/signed 裁剪）。
+    ScalarToScalar { from: (u32, bool), to: (u32, bool) },
 }
 
 impl CastOp {
@@ -460,6 +481,7 @@ impl CastOp {
             CastOp::I32ToScalar { bits, .. }
             | CastOp::U8ToScalar { bits, .. }
             | CastOp::I64ToScalar { bits, .. } if *bits > 32 => IrType::I64,
+            CastOp::ScalarToScalar { to: (bits, _), .. } if *bits > 32 => IrType::I64,
             _ => IrType::I32,
         }
     }
@@ -1182,6 +1204,15 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    fn custom_name_by_shape(&self, shape: &(u32, bool), pos: Position) -> Result<String, LowerError> {
+        custom_by_shape(self.customs, shape)
+            .map(|c| c.name.clone())
+            .ok_or_else(|| LowerError {
+                pos,
+                message: format!("未定义的自创标量形状 {}", scalar_shape(shape)),
+            })
+    }
+
     fn slot_for(&self, name: &str, pos: Position) -> Result<VarId, LowerError> {
         self.locals
             .get(name)
@@ -1520,7 +1551,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::CustomLit { value, suffix } => {
                 custom_const_operand(*value, suffix, self.customs, expr.pos)
             }
-            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } => {
+            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar, .. } => {
                 let val = self.lower_expr(inner)?;
                 let (op, out_ty) = match (src_scalar, dst_scalar) {
                     (Some((bits, signed)), None) => match **ty {
@@ -1541,6 +1572,35 @@ impl<'a> FnLowerer<'a> {
                             message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
                         }),
                     },
+                    (Some(from), Some(to)) => {
+                        if from.0 >= to.0 || from.1 != to.1 {
+                            return Err(LowerError {
+                                pos: expr.pos,
+                                message: format!(
+                                    "隐式转换须为同符号性窄到宽：{} -> {}",
+                                    scalar_shape(from), scalar_shape(to)
+                                ),
+                            });
+                        }
+                        let src_name = self.custom_name_by_shape(from, expr.pos)?;
+                        let dst_name = self.custom_name_by_shape(to, expr.pos)?;
+                        let has_edge = self
+                            .customs
+                            .iter()
+                            .find(|c| c.name == src_name)
+                            .is_some_and(|c| c.implicit_to.contains(&dst_name));
+                        if !has_edge {
+                            return Err(LowerError {
+                                pos: expr.pos,
+                                message: format!(
+                                    "标量 '{}' 未声明到 '{}' 的直接 implicit_to 边",
+                                    src_name, dst_name
+                                ),
+                            });
+                        }
+                        let op = CastOp::ScalarToScalar { from: *from, to: *to };
+                        (op, op.result_type())
+                    }
                     _ => return Err(LowerError {
                         pos: expr.pos,
                         message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
@@ -2598,6 +2658,38 @@ mod tests {
         let err = lower_program(&program).unwrap_err();
         assert!(err.message.contains("无法推断"), "{}", err.message);
         assert!(err.message.contains("宏展开"), "{}", err.message);
+    }
+
+    #[test]
+    fn implicit_scalar_edge_lowers_cross_boundary_cast() {
+        let src = r#"
+            type U12 = scalar(bits: 12, signed: false, implicit_to: [U34]);
+            type U34 = scalar(bits: 34, signed: false);
+            struct P { v: U34 }
+            impl P { fn default(v: U34) { self.v = v; } }
+            fn main() { let p: P = default(P, 4095u12); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let casts: Vec<_> = module
+            .functions
+            .iter()
+            .flat_map(|f| f.blocks.iter())
+            .flat_map(|b| b.instrs.iter())
+            .filter_map(|i| match i {
+                Instr::Cast { op, .. } => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(casts.len(), 1, "应只插入一条标量隐式转换: {:?}", casts);
+        match casts[0] {
+            CastOp::ScalarToScalar { from, to } => {
+                assert_eq!(*from, (12, false));
+                assert_eq!(*to, (34, false));
+            }
+            other => panic!("期望 ScalarToScalar，实际 {:?}", other),
+        }
     }
 
     #[test]

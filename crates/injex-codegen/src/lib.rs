@@ -754,6 +754,19 @@ fn mask_i64<'ctx>(
     builder.build_int_sub(x, ty.const_int(sign_bit as u64, false), "scalar_sext64").map_err(builder_err)
 }
 
+fn mask_scalar_native<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    v: IntValue<'ctx>,
+    shape: &(u32, bool),
+) -> Result<IntValue<'ctx>, CodegenError> {
+    if shape.0 > 32 {
+        mask_i64(ctx, builder, v, shape.0, shape.1)
+    } else {
+        mask_i32(ctx, builder, v, shape.0, shape.1)
+    }
+}
+
 fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
     let result = match instr {
         Instr::Load { id, ty, .. }
@@ -1344,6 +1357,22 @@ fn lower_instr<'ctx>(
                         mask_i32(ctx, builder, t, *bits, *signed)?
                     } else {
                         mask_i64(ctx, builder, v, *bits, *signed)?
+                    }
+                }
+                CastOp::ScalarToScalar { from, to } => {
+                    let src = mask_scalar_native(ctx, builder, v, from)?;
+                    if from.0 <= 32 && to.0 > 32 {
+                        let ext = if from.1 {
+                            builder.build_int_s_extend(src, i64ty, "scalar_sext64").map_err(builder_err)?
+                        } else {
+                            builder.build_int_z_extend(src, i64ty, "scalar_zext64").map_err(builder_err)?
+                        };
+                        mask_i64(ctx, builder, ext, to.0, to.1)?
+                    } else if from.0 > 32 && to.0 <= 32 {
+                        let t = builder.build_int_truncate(src, i32ty, "scalar64_trunc").map_err(builder_err)?;
+                        mask_i32(ctx, builder, t, to.0, to.1)?
+                    } else {
+                        mask_scalar_native(ctx, builder, src, to)?
                     }
                 }
             };

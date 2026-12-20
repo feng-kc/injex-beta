@@ -314,6 +314,8 @@ pub enum ExprKind {
         src_scalar: Option<(u32, bool)>,
         /// 目标侧若是自创标量，携带 (bits, signed)。
         dst_scalar: Option<(u32, bool)>,
+        /// parser 为隐式转换插入的 Cast；显式 `as` 为 false。
+        implicit: bool,
     },
 }
 
@@ -498,6 +500,8 @@ pub struct TypeDecl {
     pub bits: u32,
     /// 是否有符号。
     pub signed: bool,
+    /// 声明式隐式转换直接目标（类型名，收集后解析）。
+    pub implicit_to: Vec<String>,
     /// 位置。
     pub pos: Position,
 }
@@ -598,6 +602,7 @@ impl Parser {
             prepare_inheritance(&mut program.items)?;
             prepare_default_ctors(&mut program.items)?;
             validate_program(&program)?;
+            validate_implicit_to(&program)?;
             validate_overrides(&program)?;
             normalize_calls(&mut program)?;
             validate_no_inheritance_cast(&program)?;
@@ -783,9 +788,40 @@ impl Parser {
                 })
             }
         };
+        let mut implicit_to = Vec::new();
+        if self.eat(&TokenKind::Comma) {
+            match self.bump() {
+                TokenKind::Ident(s) if s == "implicit_to" => {}
+                other => {
+                    return Err(ParseError {
+                        pos: self.peek_pos(),
+                        message: format!("scalar 第三个参数须为 implicit_to，发现 {}", other),
+                    })
+                }
+            }
+            self.expect(&TokenKind::Colon)?;
+            self.expect(&TokenKind::LBracket)?;
+            if !self.check(&TokenKind::RBracket) {
+                loop {
+                    match self.bump() {
+                        TokenKind::Ident(target) => implicit_to.push(target),
+                        other => {
+                            return Err(ParseError {
+                                pos: self.peek_pos(),
+                                message: format!("implicit_to 目标须为自创标量类型名，发现 {}", other),
+                            })
+                        }
+                    }
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RBracket)?;
+        }
         self.expect(&TokenKind::RParen)?;
         self.eat(&TokenKind::Semicolon);
-        Ok(TypeDecl { name, bits, signed, pos })
+        Ok(TypeDecl { name, bits, signed, implicit_to, pos })
     }
 
     fn parse_macro_def(&mut self) -> Result<MacroDef, ParseError> {
@@ -1249,6 +1285,7 @@ impl Parser {
                         ty: Box::new(ty),
                         src_scalar: None,
                         dst_scalar: None,
+                        implicit: false,
                     },
                     pos: epos,
                 };
@@ -1949,6 +1986,77 @@ fn prepare_inheritance(items: &mut [Item]) -> Result<(), ParseError> {
 /// - 字段重复
 /// - 未知类型（含未定义的 struct）
 /// - 递归定义（含间接递归）
+fn validate_implicit_to(program: &Program) -> Result<(), ParseError> {
+    let mut infos: HashMap<String, (u32, bool, Vec<String>, Position)> = HashMap::new();
+    for item in &program.items {
+        if let Item::TypeDecl(decl) = item {
+            infos.insert(
+                decl.name.clone(),
+                (decl.bits, decl.signed, decl.implicit_to.clone(), decl.pos),
+            );
+        }
+    }
+    for (name, (bits, signed, targets, pos)) in &infos {
+        let mut seen = HashSet::new();
+        for target in targets {
+            if target == name {
+                return Err(ParseError {
+                    pos: *pos,
+                    message: format!("自创标量 '{}' 的 implicit_to 含自转换", name),
+                });
+            }
+            if !seen.insert(target.clone()) {
+                return Err(ParseError {
+                    pos: *pos,
+                    message: format!("自创标量 '{}' 的 implicit_to 目标 '{}' 重复", name, target),
+                });
+            }
+            let Some((target_bits, target_signed, _, _)) = infos.get(target) else {
+                return Err(ParseError {
+                    pos: *pos,
+                    message: format!("自创标量 '{}' 的 implicit_to 目标 '{}' 未声明", name, target),
+                });
+            };
+            if *target_signed != *signed {
+                return Err(ParseError {
+                    pos: *pos,
+                    message: format!(
+                        "自创标量 '{}' 的 implicit_to 目标 '{}' 跨越 signed/unsigned 边界",
+                        name, target
+                    ),
+                });
+            }
+            if *target_bits <= *bits {
+                return Err(ParseError {
+                    pos: *pos,
+                    message: format!(
+                        "自创标量 '{}' 的 implicit_to 目标 '{}' 不是更宽类型（{} -> {}）",
+                        name, target, bits, target_bits
+                    ),
+                });
+            }
+        }
+        let mut stack: Vec<(String, Vec<String>)> = vec![(name.clone(), vec![name.clone()])];
+        while let Some((current, path)) = stack.pop() {
+            let Some((_, _, nexts, _)) = infos.get(&current) else { continue };
+            for next in nexts {
+                if path.contains(next) {
+                    let mut cycle = path.clone();
+                    cycle.push(next.clone());
+                    return Err(ParseError {
+                        pos: *pos,
+                        message: format!("implicit_to 声明存在环：{}", cycle.join(" -> ")),
+                    });
+                }
+                let mut extended = path.clone();
+                extended.push(next.clone());
+                stack.push((next.clone(), extended));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_program(program: &Program) -> Result<(), ParseError> {
     // 1. 收集 struct 定义，检查重名与字段重复。
     let mut defs: HashMap<String, &StructDef> = HashMap::new();
@@ -2336,6 +2444,7 @@ struct NormCtx<'a> {
     fmt_methods: &'a std::collections::HashSet<String>,
     custom_scalar_names: &'a std::collections::HashSet<String>,
     custom_scalar_info: &'a HashMap<String, (u32, bool)>,
+    implicit_to: &'a HashMap<String, Vec<String>>,
     defaults: &'a HashMap<String, Vec<DefaultCtorInfo>>,
 }
 
@@ -2895,11 +3004,13 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         struct_fields.keys().cloned().collect();
     let mut custom_scalar_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut custom_scalar_info: HashMap<String, (u32, bool)> = HashMap::new();
+    let mut implicit_to: HashMap<String, Vec<String>> = HashMap::new();
     for item in &program.items {
         if let Item::TypeDecl(decl) = item {
             custom_type_names.insert(decl.name.clone());
             custom_scalar_names.insert(decl.name.clone());
             custom_scalar_info.insert(decl.name.clone(), (decl.bits, decl.signed));
+            implicit_to.insert(decl.name.clone(), decl.implicit_to.clone());
         }
     }
     // __fmt__ 沿父链继承：任一祖先声明即让后代走格式化脱糖。
@@ -2976,6 +3087,68 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         }
     }
 
+    fn direct_implicit_info(from: &str, to: &str, ctx: &NormCtx<'_>) -> Option<(u32, bool)> {
+        let has_edge = ctx.implicit_to.get(from)?.iter().any(|target| target == to);
+        has_edge.then(|| ctx.custom_scalar_info.get(from).copied()).flatten()
+    }
+
+    /// 二元标量运算的候选目标：两侧各自精确命中或经一条直接边命中的标量类型。
+    fn implicit_binary_targets(lhs: &str, rhs: &str, ctx: &NormCtx<'_>) -> Vec<String> {
+        let mut candidates = vec![lhs.to_owned(), rhs.to_owned()];
+        for source in [lhs, rhs] {
+            if let Some(targets) = ctx.implicit_to.get(source) {
+                for target in targets {
+                    if !candidates.contains(target) {
+                        candidates.push(target.clone());
+                    }
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|target| {
+                (lhs == target || direct_implicit_info(lhs, target, ctx).is_some())
+                    && (rhs == target || direct_implicit_info(rhs, target, ctx).is_some())
+            })
+            .collect()
+    }
+
+    fn arg_matches_param(actual: &Option<Type>, param: &Type, ctx: &NormCtx<'_>) -> bool {
+        if actual.as_ref() == Some(param) {
+            return true;
+        }
+        matches!((actual, param), (Some(Type::Named(from)), Type::Named(to))
+            if direct_implicit_info(from, to, ctx).is_some())
+    }
+
+    fn coerce_arg_via_implicit(
+        arg: &mut Expr,
+        actual: &Option<Type>,
+        param: &Type,
+        ctx: &NormCtx<'_>,
+    ) -> Result<(), ParseError> {
+        if actual.as_ref() == Some(param) {
+            return Ok(());
+        }
+        if let (Some(Type::Named(from)), Type::Named(to)) = (actual, param) {
+            if let Some(src) = direct_implicit_info(from, to, ctx) {
+                let Some(dst) = ctx.custom_scalar_info.get(to).copied() else {
+                    return Ok(());
+                };
+                let inner = arg.clone();
+                arg.kind = ExprKind::Cast {
+                    expr: Box::new(inner),
+                    ty: Box::new(Type::Named(to.clone())),
+                    src_scalar: Some(src),
+                    dst_scalar: Some(dst),
+                    implicit: true,
+                };
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     fn is_builtin_int(ty: &Type) -> bool {
         matches!(ty, Type::I32 | Type::U8 | Type::I64)
     }
@@ -3004,25 +3177,76 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 let lhs_scalar = scalar_info_of_expr(&object, env, ctx);
                 let rhs_scalar = scalar_info_of_expr(&arg, env, ctx);
 
-                if let Some((ref type_name, scalar_info)) = lhs_scalar {
-                    if rhs_scalar.as_ref().map(|(n, _)| n) != Some(type_name) {
+                if let Some((lhs_name, lhs_info)) = lhs_scalar.clone() {
+                    let Some((rhs_name, rhs_info)) = rhs_scalar.clone() else {
                         return Err(ParseError {
                             pos: expr.pos,
                             message: format!(
-                                "自创标量运算不支持与内建整型或其他标量隐式混合：{} {} {}；请写同类型标量（如 a {} b）",
-                                lhs_ty.map(|t| t.to_string()).unwrap_or_else(|| type_name.clone()),
+                                "自创标量运算不支持与内建整型或其他标量隐式混合：要求两侧存在直接 implicit_to 边；实际为 {} {} {}（{} 与 {}）",
+                                lhs_name,
                                 operator.symbol(),
                                 rhs_ty.map(|t| t.to_string()).unwrap_or_else(|| "未知类型".to_owned()),
-                                operator.symbol()
+                                lhs_name,
+                                "内建类型".to_owned()
                             ),
                         });
+                    };
+                    let targets = implicit_binary_targets(&lhs_name, &rhs_name, ctx);
+                    let target_name = if lhs_name == rhs_name {
+                        lhs_name.clone()
+                    } else if targets.len() == 1 {
+                        targets[0].clone()
+                    } else if targets.is_empty() {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "自创标量运算不支持与内建整型或其他标量隐式混合：要求两侧存在直接 implicit_to 边；实际为 {} {} {}（{} 与 {}）",
+                                lhs_name, operator.symbol(), rhs_name, lhs_name, rhs_name
+                            ),
+                        });
+                    } else {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "自创标量运算歧义：{} {} {}；候选目标：{}",
+                                lhs_name,
+                                operator.symbol(),
+                                rhs_name,
+                                targets.join(", ")
+                            ),
+                        });
+                    };
+                    let target_info = ctx
+                        .custom_scalar_info
+                        .get(&target_name)
+                        .copied()
+                        .unwrap_or(lhs_info);
+                    if lhs_name != target_name {
+                        let inner = object.clone();
+                        object.kind = ExprKind::Cast {
+                            expr: Box::new(inner),
+                            ty: Box::new(Type::Named(target_name.clone())),
+                            src_scalar: Some(lhs_info),
+                            dst_scalar: Some(target_info),
+                            implicit: true,
+                        };
                     }
-                    let Some(info) = methods.lookup(type_name, operator.method_name()) else {
+                    if rhs_name != target_name {
+                        let inner = arg.clone();
+                        arg.kind = ExprKind::Cast {
+                            expr: Box::new(inner),
+                            ty: Box::new(Type::Named(target_name.clone())),
+                            src_scalar: Some(rhs_info),
+                            dst_scalar: Some(target_info),
+                            implicit: true,
+                        };
+                    }
+                    let Some(info) = methods.lookup(&target_name, operator.method_name()) else {
                         return Err(ParseError {
                             pos: expr.pos,
                             message: format!(
                                 "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
-                                type_name, operator.symbol(), operator.method_name(), operator.example()
+                                target_name, operator.symbol(), operator.method_name(), operator.example()
                             ),
                         });
                     };
@@ -3048,9 +3272,10 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         let inner = expr.clone();
                         expr.kind = ExprKind::Cast {
                             expr: Box::new(inner),
-                            ty: Box::new(Type::Named(type_name.clone())),
+                            ty: Box::new(Type::Named(target_name.clone())),
                             src_scalar: None,
-                            dst_scalar: Some(scalar_info),
+                            dst_scalar: Some(target_info),
+                            implicit: true,
                         };
                     }
                     return Ok(());
@@ -3140,8 +3365,9 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         expr: Box::new(inner),
                         ty: Box::new(Type::Named(type_name)),
                         src_scalar: None,
-                        dst_scalar: Some(scalar_info),
-                    };
+                            dst_scalar: Some(scalar_info),
+                            implicit: true,
+                        };
                     return Ok(());
                 }
                 if !matches!(&ty, Some(Type::Named(n)) if structs.contains(n)) {
@@ -3172,7 +3398,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 }
             }
         }
-        if let ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } = &mut expr.kind {
+        if let ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar, implicit } = &mut expr.kind {
             norm_expr(inner, env, ctx)?;
             let src = scalar_info_of_expr(inner, env, ctx);
             let dst = scalar_info_of_type(ty.as_ref(), ctx);
@@ -3180,7 +3406,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             let src_builtin = src.is_none()
                 && inner_ty.as_ref().is_some_and(is_builtin_int);
             let dst_builtin = is_builtin_int(ty.as_ref());
-            if !((src.is_some() && dst_builtin) || (src_builtin && dst.is_some())) {
+            if !*implicit && !((src.is_some() && dst_builtin) || (src_builtin && dst.is_some())) {
                 let src_name = src
                     .as_ref()
                     .map(|(n, _)| n.clone())
@@ -3318,7 +3544,11 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                     if let Some(Expr { kind: ExprKind::Var(ty_name), .. }) = args.first() {
                         let arg_types: Vec<Option<Type>> = args[1..]
                             .iter()
-                            .map(|a| infer_type(a, env, methods, fields))
+                            .map(|a| {
+                                scalar_info_of_expr(a, env, ctx)
+                                    .map(|(name, _)| Type::Named(name))
+                                    .or_else(|| infer_type(a, env, methods, fields))
+                            })
                             .collect();
                         let shown_args = arg_types
                             .iter()
@@ -3326,21 +3556,27 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                             .collect::<Vec<_>>()
                             .join(", ");
                         if let Some(candidates) = defaults.get(ty_name) {
-                            let mut matched: Option<&DefaultCtorInfo> = None;
-                            let mut ambiguous = false;
+                            let mut exact: Option<&DefaultCtorInfo> = None;
+                            let mut exact_ambiguous = false;
+                            let mut converted: Option<&DefaultCtorInfo> = None;
+                            let mut converted_ambiguous = false;
                             for c in candidates {
                                 if c.param_types.len() != arg_types.len() {
                                     continue;
                                 }
-                                if c.param_types
-                                    .iter()
-                                    .zip(arg_types.iter())
-                                    .all(|(p, a)| a.as_ref() == Some(p))
-                                {
-                                    if matched.is_some() {
-                                        ambiguous = true;
+                                let pairs = c.param_types.iter().zip(arg_types.iter());
+                                if pairs.clone().all(|(p, a)| a.as_ref() == Some(p)) {
+                                    if exact.is_some() {
+                                        exact_ambiguous = true;
                                     }
-                                    matched = Some(c);
+                                    exact = Some(c);
+                                } else if c.param_types.iter().zip(arg_types.iter())
+                                    .all(|(p, a)| arg_matches_param(a, p, ctx))
+                                {
+                                    if converted.is_some() {
+                                        converted_ambiguous = true;
+                                    }
+                                    converted = Some(c);
                                 }
                             }
                             let candidate_list = candidates
@@ -3348,7 +3584,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 .map(|c| c.signature.clone())
                                 .collect::<Vec<_>>()
                                 .join("、");
-                            if ambiguous {
+                            if exact_ambiguous || (exact.is_none() && converted_ambiguous) {
                                 return Err(ParseError {
                                     pos: expr.pos,
                                     message: format!(
@@ -3357,7 +3593,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                     ),
                                 });
                             }
-                            let Some(chosen) = matched else {
+                            let Some(chosen) = exact.or(converted) else {
                                 let parent_hint = if methods.has_parent(ty_name) {
                                     "；父类构造函数不参与匹配"
                                 } else {
@@ -3372,7 +3608,14 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 });
                             };
                             let callee = chosen.mangled.clone();
-                            let rest = args[1..].to_vec();
+                            let mut rest = args[1..].to_vec();
+                            for ((arg, actual), param) in rest
+                                .iter_mut()
+                                .zip(arg_types.iter())
+                                .zip(chosen.param_types.iter())
+                            {
+                                coerce_arg_via_implicit(arg, actual, param, ctx)?;
+                            }
                             *name = callee;
                             *args = rest;
                             return Ok(());
@@ -3518,6 +3761,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         fmt_methods: &fmt_methods,
         custom_scalar_names: &custom_scalar_names,
         custom_scalar_info: &custom_scalar_info,
+        implicit_to: &implicit_to,
         defaults: &defaults,
     };
     let empty = HashMap::new();

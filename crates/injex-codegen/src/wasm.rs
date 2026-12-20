@@ -200,6 +200,14 @@ fn mask_i64_sink(sink: &mut InstructionSink<'_>, bits: u32, signed: bool) {
     }
 }
 
+fn mask_scalar_sink(sink: &mut InstructionSink<'_>, shape: &(u32, bool)) {
+    if shape.0 > 32 {
+        mask_i64_sink(sink, shape.0, shape.1);
+    } else {
+        mask_i32_sink(sink, shape.0, shape.1);
+    }
+}
+
 fn ir_val_type(ty: &IrType) -> ValType {
     match ty {
         IrType::I64 => ValType::I64,
@@ -1922,6 +1930,18 @@ fn encode_instr(
                         mask_i32_sink(sink, *bits, *signed);
                     } else {
                         mask_i64_sink(sink, *bits, *signed);
+                    }
+                }
+                CastOp::ScalarToScalar { from, to } => {
+                    mask_scalar_sink(sink, from);
+                    if from.0 <= 32 && to.0 > 32 {
+                        if from.1 { sink.i64_extend_i32_s(); } else { sink.i64_extend_i32_u(); }
+                        mask_i64_sink(sink, to.0, to.1);
+                    } else if from.0 > 32 && to.0 <= 32 {
+                        sink.i32_wrap_i64();
+                        mask_i32_sink(sink, to.0, to.1);
+                    } else {
+                        mask_scalar_sink(sink, to);
                     }
                 }
             }

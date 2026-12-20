@@ -659,7 +659,7 @@ impl Interpreter {
             ExprKind::FloatLit(v) => Ok(Value::F64(*v)),
             // 自创标量字面量第①步按 i32 承载。
             ExprKind::CustomLit { value, suffix } => self.custom_value(*value, suffix, expr.pos),
-            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } => {
+            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar, .. } => {
                 let value = self.eval(inner)?;
                 let raw = match value {
                     Value::Int(n) | Value::I64(n) => n,
@@ -685,6 +685,11 @@ impl Interpreter {
                     (None, Some((bits, signed))) => {
                         let masked = Self::mask_scalar(*bits, *signed, raw);
                         Ok(if *bits > 32 { Value::I64(masked) } else { Value::Int(masked) })
+                    }
+                    (Some(from), Some(to)) => {
+                        let masked = Self::mask_scalar(from.0, from.1, raw);
+                        let out = Self::mask_scalar(to.0, to.1, masked);
+                        Ok(if to.0 > 32 { Value::I64(out) } else { Value::Int(out) })
                     }
                     _ => Err(RuntimeError {
                         pos: expr.pos,
