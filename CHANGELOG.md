@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（设计拍板）
+
+- ⑥ 隐式转换表（ISSUE-23）完成设计拍板：声明式 `implicit_to`、同符号窄→宽、不链式、IR 统一推断、
+  候选清单歧义报错与三端对拍口径；实施仍挂账。详见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则。
+
 ### Fixed（Vec 下标类型）
 
 - **`Vec.get/set` 下标统一为 `i32`**：`i64` / `u8` 等非 `i32` 下标在 IR lowering 阶段明确编译错，

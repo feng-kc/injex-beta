@@ -26,7 +26,7 @@
 | ISSUE-19 | `default` 构造函数体只接受函数体顶层的 `self.field = expr;`；嵌套条件赋值未支持 | **开放**（有意收窄，class 轮登记；诊断明确拒绝，不静默忽略） |
 | ISSUE-20 | wasm `StructNew` 按字段数×4 分配且全用 `i32.store`，含 `i64` 字段时 wasm 校验失败 | **已修复**（class 轮混合字段对拍暴露，独立 fix commit） |
 | ISSUE-21 | wasm `FieldStore` 对 `i64` 字段写入用 `i32.store`，plain struct 字段赋值校验失败 | **已修复**（ISSUE-20 后续直接断言暴露，独立 fix commit） |
-| ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **开放**（有意挂账，本轮不实施） |
+| ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **设计已拍板，实施挂账**（规则见 `CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则） |
 | ISSUE-24 | fuel 仅 wasm/.injx 后端提供；解释器与原生无 fuel/watchdog | **开放**（后端能力差异，按拍板） |
 | ISSUE-25 | `Vec.get/set` 接受 i64 下标，原生后端生成 icmp i64/i32 非法 IR | **已修复**（IR lowering 统一 i32 下标） |
 | ISSUE-26 | 诊断修正建议机制缺失，建议类文本散落在错误主文 | **开放**（与 ISSUE-12 合并排期，统一错误码 + span + suggestion） |
@@ -565,9 +565,9 @@
   需要跨类型时必须写显式 `x as T`，且 `as` 仅支持内建整型 ↔ 自创标量。
 - **复现方式**：`let a: U12 = 1u12; print(a + 1);` 编译错；`print(a as i32)` 合法。
   `print(1u12 as U12)` 编译错（标量间无声明转换表）。
-- **状态/目标版本**：开放（有意挂账）。本轮按授权范围只落地显式 `as` 与运算符返回规则，
-  不实施 `docs/CUSTOM_SCALAR_DECISIONS.md` 第二步 1c 的路线 2（声明表 + 优先级 + 歧义规则）。
-  `coerce_operand` / `coerce_to_type` 的内建红线不变。
+- **状态/目标版本**：**设计已拍板，实施仍挂账**。规则见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则：
+  声明式 `implicit_to`、同符号窄→宽、不链式、IR 统一决策与候选清单、三端对拍口径。
+  本轮仍只落地显式 `as` 与运算符返回规则；`coerce_operand` / `coerce_to_type` 的内建红线不变。
 
 ## ISSUE-24：fuel 仅 wasm/.injx 后端提供（后端能力差异）
 
@@ -619,7 +619,7 @@
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
-- ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表继续挂账，fuel 仅 wasm 后端提供。
+- ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表设计已拍板但实施继续挂账，fuel 仅 wasm 后端提供。
 - ISSUE-25 已修复：Vec `get/set` 两条下标路径均在 IR 前置检查；非法下标不再生成非法 LLVM IR，修正版全 `i32` 求和三端输出 `10`。
 - ISSUE-26 开放：诊断修正建议机制缺失，与 ISSUE-12 合并排期；新诊断只写事实，建议类输出由未来的错误码 + span + suggestion 机制统一收编。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
