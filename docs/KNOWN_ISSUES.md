@@ -587,7 +587,8 @@
 - **复现方式**：`injex build test.ix -m exe`，其中 `test.ix` 使用 `0i64` 作为 `Vec.get` 下标。
 - **状态/目标版本**：**已修复**。IR lowering 新增 `coerce_vec_index`：下标只接受 `i32`；
   `i64` / `u8` 等非 `i32` 下标在 `run` 类型检查与 `build` IR lowering 阶段统一报
-  `Vec 下标必须是 i32；请写 0`。三端正常 `i32` 下标行为不变，越界仍抛可 catch 的 `InvalidArgument`。
+  `Vec 下标必须是 i32；请写 0`（`i64` 另附 `[NOTE] 将0i64改为0`）。三端正常 `i32` 下标行为不变，
+  越界仍抛可 catch 的 `InvalidArgument`。
 
 ---
 

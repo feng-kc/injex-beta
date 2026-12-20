@@ -2140,13 +2140,13 @@ impl<'a> FnLowerer<'a> {
     fn coerce_vec_index(&mut self, index: Operand, pos: Position) -> Result<Operand, LowerError> {
         match self.operand_type(&index) {
             IrType::I32 => Ok(index),
-            other => Err(LowerError {
-                pos,
-                message: format!(
-                    "Vec 下标必须是 i32，发现 {}；请写 0（不要写 0i64/0u8，元素类型与下标类型无关）",
-                    other
-                ),
-            }),
+            other => {
+                let note = if other == IrType::I64 { " [NOTE] 将0i64改为0" } else { "" };
+                Err(LowerError {
+                    pos,
+                    message: format!("Vec 下标必须是 i32，发现 {}；请写 0{}", other, note),
+                })
+            }
         }
     }
 

@@ -117,6 +117,12 @@ fn vec_index_must_be_i32_not_i64() {
             ctx,
             stderr
         );
+        assert!(
+            stderr.contains("[NOTE] 将0i64改为0"),
+            "{} 缺少 i64 下标 NOTE: {}",
+            ctx,
+            stderr
+        );
     }
 
     // u8 下标同样拒绝：避免 IR 插入解释器看不到的提升，保持三端同源。
@@ -129,4 +135,5 @@ fn vec_index_must_be_i32_not_i64() {
     assert!(!out.status.success(), "u8 下标也应编译错: {:?}", out);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("Vec 下标必须是 i32"), "u8 下标诊断: {}", stderr);
+    assert!(!stderr.contains("[NOTE] 将0i64改为0"), "u8 不应带 i64 NOTE: {}", stderr);
 }
