@@ -112,8 +112,14 @@ fn vec_index_must_be_i32_not_i64() {
         assert!(!out.status.success(), "{} 应拒绝 i64 下标: {:?}", ctx, out);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("Vec 下标必须是 i32，发现 i64；请写 0 或其他 i32 表达式"),
+            stderr.contains("Vec 下标必须是 i32，发现 i64；元素类型与下标类型无关"),
             "{} 缺少 IR 层中文诊断: {}",
+            ctx,
+            stderr
+        );
+        assert!(
+            !stderr.contains("请写 0"),
+            "{} 不得夹带手工修正建议: {}",
             ctx,
             stderr
         );
@@ -135,10 +141,11 @@ fn vec_index_must_be_i32_not_i64() {
     assert!(!out.status.success(), "u8 下标也应编译错: {:?}", out);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("Vec 下标必须是 i32，发现 u8；请写 0 或其他 i32 表达式"),
+        stderr.contains("Vec 下标必须是 i32，发现 u8；元素类型与下标类型无关"),
         "u8 下标诊断: {}",
         stderr
     );
+    assert!(!stderr.contains("请写 0"), "u8 不得夹带手工修正建议: {}", stderr);
     assert!(!stderr.contains("LLVM 模块校验失败"), "不得暴露 LLVM 校验原文: {}", stderr);
 }
 

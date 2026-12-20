@@ -2143,7 +2143,7 @@ impl<'a> FnLowerer<'a> {
             other => Err(LowerError {
                 pos,
                 message: format!(
-                    "Vec 下标必须是 i32，发现 {}；请写 0 或其他 i32 表达式",
+                    "Vec 下标必须是 i32，发现 {}；元素类型与下标类型无关",
                     other
                 ),
             }),

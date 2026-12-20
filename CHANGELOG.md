@@ -8,9 +8,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 ### Fixed（Vec 下标类型）
 
 - **`Vec.get/set` 下标统一为 `i32`**：`i64` / `u8` 等非 `i32` 下标在 IR lowering 阶段明确编译错，
-  诊断统一为 `Vec 下标必须是 i32，发现 i64/u8；请写 0 或其他 i32 表达式`，不含 LLVM 校验原文。
+  诊断统一为 `Vec 下标必须是 i32，发现 i64/u8；元素类型与下标类型无关`，不含 LLVM 校验原文，也不再夹带手工修正建议。
   新增 `vec_get_oob_smoke.rs` 负例（run / native build / wasm build 三路一致拒绝 `0i64` / `0u8`）与
   修正版全 `i32` 求和闭环（裸字面量默认 `i32`、`len()` 返回 `i32`、下标 `i32`，三端输出 `10`）。
+
+### Changed（诊断文案）
+
+- IR 错误只保留事实与语义说明；下标修正建议等手工提示统一登记 ISSUE-26，与 ISSUE-12 合并排期到未来的错误码 + span + suggestion 机制。
 
 ### Changed（自创标量类型：设计变更）
 
