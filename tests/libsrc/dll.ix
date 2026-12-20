@@ -1,0 +1,17 @@
+// 标准库最小根库：沿用现有“库 = 宏包装内建”的 .ixlib 机制，不引入新语法、不新开 dispatch。
+// 由 `injex build --lib tests/libsrc/dll.ix -o <dir>/dll.ixlib` 打包；
+// 子模块族用宏名前缀登记：math_ / str_ / int_。
+// 说明：.ixlib 当前只存宏 token 流，不含可执行函数体；根库声明子模块的 manifest 元数据属格式 v2，挂账。
+
+macro_rules! math_abs   { ($x:expr) => { math_abs($x) } }
+macro_rules! math_floor { ($x:expr) => { math_floor($x) } }
+macro_rules! math_ceil  { ($x:expr) => { math_ceil($x) } }
+macro_rules! math_sqrt  { ($x:expr) => { math_sqrt($x) } }
+macro_rules! math_pow   { ($a:expr, $b:expr) => { math_pow($a, $b) } }
+
+macro_rules! str_len  { ($s:expr) => { strlen($s) } }
+macro_rules! str_trim { ($s:expr) => { str_trim($s) } }
+macro_rules! str_find { ($s:expr, $sub:expr) => { str_find($s, $sub) } }
+
+macro_rules! int_to_string { ($x:expr) => { to_string($x) } }
+macro_rules! int_parse_i32 { ($s:expr) => { parse_i32($s) } }

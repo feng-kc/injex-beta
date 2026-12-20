@@ -11,6 +11,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
   调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
 
+### Added（标准库批次 0：盘点与 .ixlib 骨架）
+
+- 新增 `docs/STDLIB.md` 基线盘点表：按实现/测试/docs 三态登记现有内建函数、源码库宏与待增量项。
+- 登记既有 `.ixlib` 等价机制（`import "lib"; lib::macro!(...)` + `injex build --lib`），沿用现有装载链，
+  不新增库语法或 dispatch。新增最小根库 `tests/libsrc/dll.ix`（构建为 `dll.ixlib`，宏名前缀 `math_/str_/int_`
+  登记子模块族）与消费样例 `examples/12_stdlib_root.ix`。
+- `stdlib_root_lib_smoke.rs` 三端对拍：解释器、原生、WASM（pkg）均经 `--lib-path` 装载 `dll.ixlib` 并输出一致。
+  manifest 子模块元数据与 `.ixlib` 可执行函数体按格式/ABI 拍板红线登记挂账，不实施。
+
 ### Added（自创标量类型 ⑥：隐式转换声明表）
 
 - **`implicit_to` 声明与校验**：`type U12 = scalar(bits: 12, signed: false, implicit_to: [U16, U34]);`
