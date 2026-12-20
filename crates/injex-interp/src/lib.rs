@@ -293,10 +293,7 @@ impl Interpreter {
         }
     }
 
-    fn is_error_subclass(&self, actual: &str, expected: &str) -> bool {
-        if expected == "Error" {
-            return true;
-        }
+    fn is_struct_subclass(&self, actual: &str, expected: &str) -> bool {
         let mut current = Some(actual.to_owned());
         while let Some(name) = current {
             if name == expected {
@@ -305,6 +302,10 @@ impl Interpreter {
             current = self.structs.get(&name).and_then(|def| def.parent.clone());
         }
         false
+    }
+
+    fn is_error_subclass(&self, actual: &str, expected: &str) -> bool {
+        expected == "Error" || self.is_struct_subclass(actual, expected)
     }
 
     fn std_error_value(err: StdError) -> Value {
@@ -1003,9 +1004,21 @@ impl Interpreter {
                     message: format!("调用未定义的函数 '{}'", name),
                 })?;
                 // 按形参类型做校验 / 上下文推断；struct clone 保证值拷贝语义。
+                // 继承方法脱糖后的 `__impl_*` 调用允许祖先 struct 实参；用户函数仍严格匹配。
                 let mut checked = Vec::new();
                 for (v, p) in values.iter().zip(f.params.iter()) {
-                    let cv = coerce_to_type(v.clone(), &p.ty, expr.pos, &self.custom_scalars)?;
+                    let cv = if name.starts_with("__impl_") {
+                        match (v, &p.ty) {
+                            (Value::Struct(actual, _), AstType::Named(expected))
+                                if self.is_struct_subclass(actual, expected) =>
+                            {
+                                v.clone()
+                            }
+                            _ => coerce_to_type(v.clone(), &p.ty, expr.pos, &self.custom_scalars)?,
+                        }
+                    } else {
+                        coerce_to_type(v.clone(), &p.ty, expr.pos, &self.custom_scalars)?
+                    };
                     checked.push(match cv {
                         Value::Struct(_, _) => cv.clone(),
                         other => other,

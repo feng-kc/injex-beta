@@ -589,6 +589,7 @@ impl Parser {
             validate_program(&program)?;
             validate_overrides(&program)?;
             normalize_calls(&mut program)?;
+            validate_no_inheritance_cast(&program)?;
             validate_throw_types(&program)?;
             Ok(())
         })();
@@ -847,9 +848,16 @@ impl Parser {
         let pos = self.peek_pos();
         self.bump(); // struct / class
         let (name, _) = self.expect_ident()?;
-        // `class Child : Parent { ... }`：本阶段只允许 Parent 为 Error 或其子类。
+        // `class Child : Parent { ... }`：只支持单继承，Parent 在继承展开阶段统一校验。
         let parent = if self.eat(&TokenKind::Colon) {
-            Some(self.expect_ident()?.0)
+            let parent_name = self.expect_ident()?.0;
+            if self.check(&TokenKind::Comma) {
+                return Err(ParseError {
+                    pos: self.peek_pos(),
+                    message: format!("class '{}' 只支持单继承，不能写多个父类", name),
+                });
+            }
+            Some(parent_name)
         } else {
             None
         };
@@ -2460,6 +2468,204 @@ fn validate_overrides(program: &Program) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// 继承类型间禁止隐式向上/向下转型（无运行时类型标签，静默截断会破坏 Copy 语义）。
+fn validate_no_inheritance_cast(program: &Program) -> Result<(), ParseError> {
+    let methods = collect_methods(program);
+    let fields = collect_struct_fields(program);
+    let mut fn_sigs: HashMap<String, Vec<Type>> = HashMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            fn_sigs.insert(
+                f.name.clone(),
+                f.params.iter().map(|p| p.ty.clone()).collect(),
+            );
+        }
+    }
+
+    fn is_ancestor(a: &str, b: &str, parents: &HashMap<String, String>) -> bool {
+        let mut cur = parents.get(b).map(|s| s.as_str());
+        while let Some(p) = cur {
+            if p == a {
+                return true;
+            }
+            cur = parents.get(p).map(|s| s.as_str());
+        }
+        false
+    }
+
+    fn check_assign(
+        expected: &Type,
+        expr: &Expr,
+        env: &HashMap<String, Type>,
+        methods: &MethodTable,
+        fields: &HashMap<String, HashMap<String, Type>>,
+        parents: &HashMap<String, String>,
+    ) -> Result<(), ParseError> {
+        let Type::Named(target) = expected else { return Ok(()) };
+        let Some(Type::Named(source)) = infer_type(expr, env, methods, fields) else {
+            return Ok(());
+        };
+        if source != *target
+            && (is_ancestor(target, &source, parents) || is_ancestor(&source, target, parents))
+        {
+            return Err(ParseError {
+                pos: expr.pos,
+                message: format!(
+                    "继承类型间无隐式转换：需要 {}，发现 {}（请显式构造目标类型或用继承方法）",
+                    target, source
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_expr(
+        expr: &Expr,
+        env: &HashMap<String, Type>,
+        methods: &MethodTable,
+        fields: &HashMap<String, HashMap<String, Type>>,
+        parents: &HashMap<String, String>,
+        fn_sigs: &HashMap<String, Vec<Type>>,
+    ) -> Result<(), ParseError> {
+        // 方法调用归一化后的内部名允许祖先实参；用户函数实参必须精确匹配。
+        if let ExprKind::Call { name, args } = &expr.kind {
+            if !name.starts_with("__impl_") {
+                if let Some(params) = fn_sigs.get(name) {
+                    for (expected, arg) in params.iter().zip(args.iter()) {
+                        check_assign(expected, arg, env, methods, fields, parents)?;
+                    }
+                }
+            }
+        }
+        match &expr.kind {
+            ExprKind::Call { args, .. } => {
+                for a in args {
+                    check_expr(a, env, methods, fields, parents, fn_sigs)?;
+                }
+            }
+            ExprKind::MethodCall { object, args, .. } => {
+                check_expr(object, env, methods, fields, parents, fn_sigs)?;
+                for a in args {
+                    check_expr(a, env, methods, fields, parents, fn_sigs)?;
+                }
+            }
+            ExprKind::StructLiteral { fields: inits, .. } => {
+                for (_, e) in inits {
+                    check_expr(e, env, methods, fields, parents, fn_sigs)?;
+                }
+            }
+            ExprKind::FieldAccess { object, .. } | ExprKind::Unary { operand: object, .. } => {
+                check_expr(object, env, methods, fields, parents, fn_sigs)?;
+            }
+            ExprKind::VecLiteral { items } => {
+                for e in items {
+                    check_expr(e, env, methods, fields, parents, fn_sigs)?;
+                }
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                check_expr(lhs, env, methods, fields, parents, fn_sigs)?;
+                check_expr(rhs, env, methods, fields, parents, fn_sigs)?;
+            }
+            ExprKind::IntLit(_)
+            | ExprKind::U8Lit(_)
+            | ExprKind::I64Lit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::CustomLit { .. }
+            | ExprKind::StrLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::Var(_)
+            | ExprKind::SizeOf(_) => {}
+        }
+        Ok(())
+    }
+
+    fn walk_block(
+        block: &Block,
+        env: &HashMap<String, Type>,
+        methods: &MethodTable,
+        fields: &HashMap<String, HashMap<String, Type>>,
+        parents: &HashMap<String, String>,
+        fn_sigs: &HashMap<String, Vec<Type>>,
+    ) -> Result<(), ParseError> {
+        let mut local = env.clone();
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(decl) => {
+                    check_assign(&decl.ty, &decl.init, &local, methods, fields, parents)?;
+                    check_expr(&decl.init, &local, methods, fields, parents, fn_sigs)?;
+                    local.insert(decl.name.clone(), decl.ty.clone());
+                }
+                Stmt::Expr(e) => {
+                    if let ExprKind::Binary { op: BinOp::Assign, lhs, rhs } = &e.kind {
+                        if let ExprKind::Var(name) = &lhs.kind {
+                            if let Some(ty) = local.get(name).cloned() {
+                                check_assign(&ty, rhs, &local, methods, fields, parents)?;
+                            }
+                        }
+                    }
+                    check_expr(e, &local, methods, fields, parents, fn_sigs)?;
+                }
+                Stmt::Return { value: Some(e), .. } => {
+                    check_expr(e, &local, methods, fields, parents, fn_sigs)?;
+                }
+                Stmt::Throw { value, .. } => {
+                    check_expr(value, &local, methods, fields, parents, fn_sigs)?;
+                }
+                Stmt::If { cond, then, otherwise, .. } => {
+                    check_expr(cond, &local, methods, fields, parents, fn_sigs)?;
+                    walk_block(then, &local, methods, fields, parents, fn_sigs)?;
+                    if let Some(o) = otherwise {
+                        walk_block(o, &local, methods, fields, parents, fn_sigs)?;
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    check_expr(cond, &local, methods, fields, parents, fn_sigs)?;
+                    walk_block(body, &local, methods, fields, parents, fn_sigs)?;
+                }
+                Stmt::Try { body, catches, .. } => {
+                    walk_block(body, &local, methods, fields, parents, fn_sigs)?;
+                    for c in catches {
+                        let mut cenv = local.clone();
+                        cenv.insert(c.var.clone(), c.ty.clone());
+                        walk_block(&c.body, &cenv, methods, fields, parents, fn_sigs)?;
+                    }
+                }
+                Stmt::Return { value: None, .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    let empty = HashMap::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                let mut env = empty.clone();
+                for p in &f.params {
+                    env.insert(p.name.clone(), p.ty.clone());
+                }
+                walk_block(&f.body, &env, &methods, &fields, &methods.parents, &fn_sigs)?;
+            }
+            Item::Impl(block) => {
+                for m in &block.methods {
+                    let mut env = empty.clone();
+                    for p in &m.params {
+                        let ty = if p.ty == Type::SelfType {
+                            Type::Named(block.type_name.clone())
+                        } else {
+                            p.ty.clone()
+                        };
+                        env.insert(p.name.clone(), ty);
+                    }
+                    walk_block(&m.body, &env, &methods, &fields, &methods.parents, &fn_sigs)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// 从顶层定义收集 struct 字段表。
 fn collect_struct_fields(program: &Program) -> HashMap<String, HashMap<String, Type>> {
     let mut out: HashMap<String, HashMap<String, Type>> = HashMap::new();
@@ -3041,7 +3247,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 message: format!("构造函数须用 default({}, ...) 调用，不能用 '::'", ty_name),
                             });
                         }
-                        let info = methods.lookup(&ty_name, method).ok_or_else(|| {
+                        let info = methods.lookup(ty_name, method).ok_or_else(|| {
                             ParseError {
                                 pos: expr.pos,
                                 message: format!("struct '{}' 没有关联函数 '{}'", ty_name, method),

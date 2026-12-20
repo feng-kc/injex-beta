@@ -1894,7 +1894,11 @@ impl<'a> FnLowerer<'a> {
                 let mut vals = Vec::new();
                 for (arg, expected) in args.iter().zip(param_types.iter()) {
                     let v = self.lower_expr_expected(arg, Some(expected))?;
-                    let v = self.coerce_operand(v, expected.clone(), arg.pos)?;
+                    let v = if name.starts_with("__impl_") {
+                        self.coerce_method_arg(v, expected.clone(), arg.pos)?
+                    } else {
+                        self.coerce_operand(v, expected.clone(), arg.pos)?
+                    };
                     vals.push(self.copy_if_struct(v));
                 }
                 // 用户函数（非入口 main）：实参求值完成后、调用指令前静态注入直接调用者名。
@@ -2140,6 +2144,27 @@ impl<'a> FnLowerer<'a> {
             size,
         });
         Operand::Var(id)
+    }
+
+    /// 继承方法分派专用实参校验：子类实例的祖先字段是内存前缀，可作为祖先 struct 传入。
+    /// 仅用于 parser 脱糖出的 `__impl_*` 内部方法调用；用户函数/赋值仍走严格 `coerce_operand`。
+    fn coerce_method_arg(
+        &mut self,
+        val: Operand,
+        expected: IrType,
+        pos: Position,
+    ) -> Result<Operand, LowerError> {
+        let actual = self.operand_type(&val);
+        if let (IrType::Struct(actual_id), IrType::Struct(expected_id)) = (&actual, &expected) {
+            let mut cur = self.structs.get(*actual_id).and_then(|s| s.parent);
+            while let Some(parent_id) = cur {
+                if parent_id == *expected_id {
+                    return Ok(val);
+                }
+                cur = self.structs.get(parent_id).and_then(|s| s.parent);
+            }
+        }
+        self.coerce_operand(val, expected, pos)
     }
 
     /// 显式转换点由内置函数提供；此处只处理上下文推断（如 `let b: u8 = 5;`）
