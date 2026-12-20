@@ -235,8 +235,8 @@ fn make(pid: i32) -> Process {
 
 ## 10. impl 方法与 self（v0.3 阶段二）
 
-struct 可以绑定 `impl` 块来定义方法（Rust 风格），**不支持继承 / 跨文件 impl / 泛型方法 / trait**；
-运算符重载仅限第 3 节列出的固定白名单，且只映射为方法调用。
+struct 可以绑定 `impl` 块来定义方法（Rust 风格），支持单继承（见 §10.2），
+但仍不支持跨文件 impl / 泛型方法 / trait；运算符重载仅限第 3 节列出的固定白名单，且只映射为方法调用。
 
 ### 定义与调用
 
@@ -322,6 +322,35 @@ fn main() {
 本轮**只支持 `default` 重载**；普通 impl 方法与自由函数重载暂不支持。详细口径与限制见
 `CLASS_METHOD_DESIGN.md`、`KNOWN_ISSUES.md`。
 
+### 单继承（继承轮）
+
+`class` / `struct` 可写 `: Parent` 单继承，`: Error` 只是同一机制的特例：
+
+```injex
+class Base {
+    x: i32,
+    fn get(self) -> i32 { return self.x; }
+}
+class Child : Base {
+    y: i32,
+    fn sum(self) -> i32 { return self.x + self.y; }
+}
+fn main() {
+    let c: Child = Child { x: 3, y: 4 };
+    print(c.get());  // 3：继承方法
+    print(c.sum());  // 7
+}
+```
+
+- 只支持单继承；`class C : A, B`、继承环、`Handle` / `Process` 作父类均编译期报错。
+- 父链字段按祖先优先平铺进子类；不允许字段遮蔽。子类 `default` 必须给平铺后的全部字段赋值。
+- 方法从接收者声明类型沿父链静态查找；同名方法覆盖要求参数与返回类型完全一致，无 `super`。
+- `default` 构造函数不继承、不叠加、不屏蔽；候选集只含当前类型自己声明的 `default`。
+- **不提供隐式向上/向下转型**：`let b: Base = child;`、反向赋值以及把子类传给声明为祖先
+  类型的普通函数参数都编译期报错；字段访问与继承方法调用不需要转换。
+- 不引入多态、vtable、引用语义、`instanceof`；异常匹配继续走既有错误链位图。
+  完整设计见 `INHERITANCE_DESIGN.md`。
+
 ## 11. Vec\<T\> 与 i64（v0.4 已修复限制）
 
 - **`i64`**：64 位整数，字面量后缀 `0i64`；整数字面量在 `i64` 上下文自动推断。
@@ -355,8 +384,9 @@ class Io : Error {}
 class InvalidArgument : Error {}
 ```
 
-用户只能让异常类单继承 `Error`（或已有 `Error` 子类）；`Error.message` 会被平铺到子类字段表。
-异常子类仍是普通 class/Copy 语义，`impl X` 照常可用；没有虚函数或运行时多态。
+用户类可单继承 `Error`（或已有 `Error` 子类），也可按 §10.2 单继承其他用户类；
+`Error.message` 会被平铺到子类字段表。`is_error` 沿父链传递，异常子类仍是普通
+class/Copy 语义，`impl X` 照常可用；没有虚函数或运行时多态。
 
 ### 12.2 throw / try / catch
 
