@@ -30,6 +30,7 @@
 | ISSUE-24 | fuel 仅 wasm/.injx 后端提供；解释器与原生无 fuel/watchdog | **开放**（后端能力差异，按拍板） |
 | ISSUE-25 | `Vec.get/set` 接受 i64 下标，原生后端生成 icmp i64/i32 非法 IR | **已修复**（IR lowering 统一 i32 下标） |
 | ISSUE-26 | 诊断修正建议机制缺失，建议类文本散落在错误主文 | **开放**（与 ISSUE-12 合并排期，统一错误码 + span + suggestion） |
+| ISSUE-27 | 解释器不支持 i64 算术（add/sub/mul/div/rem/比较/neg） | **已修复**（三端 i64 对拍） |
 
 ---
 
@@ -616,12 +617,27 @@
 
 ---
 
+## ISSUE-27：解释器不支持 i64 算术 ✅ 已修复
+
+- **影响**：`let a: i64 = 10i64; let b: i64 = 3i64; print(a + b);` 在解释器报
+  `'+' 不支持 i64 与 i64`，`- * / %` 与 `< > <= >=` 同样缺 I64 分支；IR 还把 i64 算术结果错标为 `I32`，
+  wasm 整数路径硬编码 `i32.*` 指令，导致三端无法同源。
+- **复现方式**：`injex run` 含 i64 算术的程序；原生/WASM 构建也会因 IR 结果类型错标而失败或打印错误。
+- **状态/目标版本**：**已修复**。解释器 `apply_binop` / `int_op` / 比较 / 一元 neg 补齐 I64 分支；
+  IR `lower_binop` 为 i64 运算登记 `IrType::I64`（比较为 `Bool`），wasm 按 `operand_ty` 分派 `i64.*`；
+  native 发射层宽度无关，无需改动。i64 与 i32 混合仍明确拒绝（事实诊断，不含手工建议）。
+- **验收**：`crates/injex-cli/tests/i64_smoke.rs` 三端逐字节对拍覆盖四则、取模、比较、neg、
+  超过 2^32 的打印与全 i64 求和程序输出 `10`；混合负例断言 `i64 不做隐式转换`。
+
+---
+
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
 - ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表设计已拍板但实施继续挂账，fuel 仅 wasm 后端提供。
 - ISSUE-25 已修复：Vec `get/set` 两条下标路径均在 IR 前置检查；非法下标不再生成非法 LLVM IR，修正版全 `i32` 求和三端输出 `10`。
 - ISSUE-26 开放：诊断修正建议机制缺失，与 ISSUE-12 合并排期；新诊断只写事实，建议类输出由未来的错误码 + span + suggestion 机制统一收编。
+- ISSUE-27 已修复：解释器 i64 算术与 IR/wasm 分派补齐，全 i64 求和三端输出 `10`。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
 - 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
   详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。

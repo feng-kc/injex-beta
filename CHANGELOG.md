@@ -17,6 +17,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   新增 `vec_get_oob_smoke.rs` 负例（run / native build / wasm build 三路一致拒绝 `0i64` / `0u8`）与
   修正版全 `i32` 求和闭环（裸字面量默认 `i32`、`len()` 返回 `i32`、下标 `i32`，三端输出 `10`）。
 
+### Fixed（ISSUE-27：解释器 i64 算术）
+
+- 解释器补齐 i64 `+ - * / %`、六种比较与一元 neg；IR 为 i64 运算登记正确结果类型，
+  wasm 按 `operand_ty` 分派 i64 指令，native 发射层无需改动。新增 `i64_smoke.rs` 三端对拍
+  （含全 i64 求和输出 `10`）与 i64/i32 混合负例。
+
 ### Changed（诊断文案）
 
 - IR 错误只保留事实与语义说明；下标修正建议等手工提示统一登记 ISSUE-26，与 ISSUE-12 合并排期到未来的错误码 + span + suggestion 机制。

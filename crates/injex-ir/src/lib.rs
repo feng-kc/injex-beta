@@ -1082,7 +1082,7 @@ fn const_operand(
             ..
         } => match &operand.kind {
             ExprKind::IntLit(v) => Ok(Operand::ConstI32(-v)),
-            ExprKind::I64Lit(v) => Ok(Operand::ConstI64(-v)),
+            ExprKind::I64Lit(v) => Ok(Operand::ConstI64(v.wrapping_neg())),
             ExprKind::FloatLit(v) => Ok(Operand::ConstF64(-v)),
             ExprKind::CustomLit { value, suffix } => {
                 custom_const_operand(-value, suffix, customs, expr.pos)
@@ -2464,6 +2464,48 @@ fn lower_binop(
         };
         let (binop, result_ty) = mapped;
         return Ok((binop, result_ty, IrType::F64));
+    }
+    // i64 算术三端同源：结果类型与操作数类型都必须是 I64，比较结果为 Bool。
+    if *lhs_ty == IrType::I64 || *rhs_ty == IrType::I64 {
+        if *lhs_ty != *rhs_ty {
+            return Err(LowerError {
+                pos,
+                message: format!("运算符不支持 {} 与 {}（i64 不做隐式转换）", lhs_ty, rhs_ty),
+            });
+        }
+        let (binop, result_ty) = match op {
+            AstBinOp::Add => (BinOp::Add, IrType::I64),
+            AstBinOp::Sub => (BinOp::Sub, IrType::I64),
+            AstBinOp::Mul => (BinOp::Mul, IrType::I64),
+            AstBinOp::Div => (BinOp::Div, IrType::I64),
+            AstBinOp::Mod => (BinOp::Mod, IrType::I64),
+            AstBinOp::Eq => (BinOp::Eq, IrType::Bool),
+            AstBinOp::Ne => (BinOp::Ne, IrType::Bool),
+            AstBinOp::Lt => (BinOp::Lt, IrType::Bool),
+            AstBinOp::Gt => (BinOp::Gt, IrType::Bool),
+            AstBinOp::Le => (BinOp::Le, IrType::Bool),
+            AstBinOp::Ge => (BinOp::Ge, IrType::Bool),
+            AstBinOp::BitAnd | AstBinOp::BitOr | AstBinOp::BitXor | AstBinOp::Shl
+            | AstBinOp::Shr => {
+                return Err(LowerError {
+                    pos,
+                    message: "位运算暂不支持 i64 操作数".to_owned(),
+                })
+            }
+            AstBinOp::And | AstBinOp::Or => {
+                return Err(LowerError {
+                    pos,
+                    message: "内部错误：逻辑运算不应在此处 lower".to_owned(),
+                })
+            }
+            AstBinOp::Assign => {
+                return Err(LowerError {
+                    pos,
+                    message: "内部错误：赋值已单独处理".to_owned(),
+                })
+            }
+        };
+        return Ok((binop, result_ty, IrType::I64));
     }
     let mapped = match op {
         AstBinOp::Add => (BinOp::Add, IrType::I32),

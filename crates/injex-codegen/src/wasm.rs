@@ -1314,6 +1314,27 @@ fn encode_instr(
             }
             lower_operand(lhs, locals, sink)?;
             lower_operand(rhs, locals, sink)?;
+            if *operand_ty == IrType::I64 {
+                match op {
+                    BinOp::Add => sink.i64_add(),
+                    BinOp::Sub => sink.i64_sub(),
+                    BinOp::Mul => sink.i64_mul(),
+                    BinOp::Div => sink.i64_div_s(),
+                    BinOp::Mod => sink.i64_rem_s(),
+                    BinOp::Eq => sink.i64_eq(),
+                    BinOp::Ne => sink.i64_ne(),
+                    BinOp::Lt => sink.i64_lt_s(),
+                    BinOp::Gt => sink.i64_gt_s(),
+                    BinOp::Le => sink.i64_le_s(),
+                    BinOp::Ge => sink.i64_ge_s(),
+                    BinOp::And | BinOp::Or | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                    | BinOp::Shl | BinOp::Shr => {
+                        return Err(err("位运算暂不支持 i64 操作数"));
+                    }
+                };
+                sink.local_set(locals.get(*id)?);
+                return Ok(());
+            }
             match op {
                 BinOp::Add => {
                     sink.i32_add();

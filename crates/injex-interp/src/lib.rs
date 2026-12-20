@@ -777,7 +777,7 @@ impl Interpreter {
                 match op {
                     UnOp::Neg => match v {
                         Value::Int(n) => Ok(Value::Int(-n)),
-                        Value::I64(n) => Ok(Value::I64(-n)),
+                        Value::I64(n) => Ok(Value::I64(n.wrapping_neg())),
                         Value::F64(n) => Ok(Value::F64(-n)),
                         other => Err(RuntimeError {
                             pos: expr.pos,
@@ -1157,6 +1157,10 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
                 .checked_add(b)
                 .map(Value::Int)
                 .ok_or_else(|| err("整数加法溢出".to_owned())),
+            (Value::I64(a), Value::I64(b)) => a
+                .checked_add(b)
+                .map(Value::I64)
+                .ok_or_else(|| err("整数加法溢出".to_owned())),
             (Value::F64(a), Value::F64(b)) => Ok(Value::F64(a + b)),
             (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{}{}", a, b))),
             (a, b) => Err(err(format!(
@@ -1181,13 +1185,13 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
             if let (&Value::F64(a), &Value::F64(b)) = (&l, &r) {
                 return Ok(Value::F64(a / b));
             }
-            if matches!(&r, Value::Int(0)) {
+            if matches!(&r, Value::Int(0) | Value::I64(0)) {
                 return Err(err("除数为零".to_owned()));
             }
             int_op(op, l, r, pos, i64::checked_div)
         }
         BinOp::Mod => {
-            if matches!(&r, Value::Int(0)) {
+            if matches!(&r, Value::Int(0) | Value::I64(0)) {
                 return Err(err("取模运算的除数为零".to_owned()));
             }
             int_op(op, l, r, pos, i64::checked_rem)
@@ -1196,6 +1200,13 @@ fn apply_binop(op: BinOp, l: Value, r: Value, pos: Position) -> Result<Value, Ru
         BinOp::Ne => Ok(Value::Bool(l != r)),
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => match (l, r) {
             (Value::Int(a), Value::Int(b)) => Ok(Value::Bool(match op {
+                BinOp::Lt => a < b,
+                BinOp::Gt => a > b,
+                BinOp::Le => a <= b,
+                BinOp::Ge => a >= b,
+                _ => unreachable!(),
+            })),
+            (Value::I64(a), Value::I64(b)) => Ok(Value::Bool(match op {
                 BinOp::Lt => a < b,
                 BinOp::Gt => a > b,
                 BinOp::Le => a <= b,
@@ -1253,6 +1264,12 @@ fn int_op(
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => f(a, b)
             .map(Value::Int)
+            .ok_or_else(|| RuntimeError {
+                pos,
+                message: format!("整数运算 '{}' 溢出", op_symbol(op)),
+            }),
+        (Value::I64(a), Value::I64(b)) => f(a, b)
+            .map(Value::I64)
             .ok_or_else(|| RuntimeError {
                 pos,
                 message: format!("整数运算 '{}' 溢出", op_symbol(op)),
