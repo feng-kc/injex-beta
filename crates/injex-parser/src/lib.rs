@@ -587,6 +587,7 @@ impl Parser {
             prepare_inheritance(&mut program.items)?;
             prepare_default_ctors(&mut program.items)?;
             validate_program(&program)?;
+            validate_overrides(&program)?;
             normalize_calls(&mut program)?;
             validate_throw_types(&program)?;
             Ok(())
@@ -2254,9 +2255,49 @@ fn validate_program(program: &Program) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// 方法索引：声明方法表 + 父链，支持沿祖先链静态查找。
+struct MethodTable {
+    methods: HashMap<(String, String), MethodInfo>,
+    parents: HashMap<String, String>,
+}
+
+impl MethodTable {
+    /// 从类型自身开始沿父链查找同名方法。
+    fn lookup(&self, type_name: &str, method: &str) -> Option<&MethodInfo> {
+        let mut cur = Some(type_name);
+        while let Some(t) = cur {
+            if let Some(info) = self.methods.get(&(t.to_owned(), method.to_owned())) {
+                return Some(info);
+            }
+            cur = self.parents.get(t).map(|s| s.as_str());
+        }
+        None
+    }
+
+    /// 从父类型开始查找，返回声明类型与方法信息（用于覆盖校验）。
+    fn lookup_from_parent(&self, type_name: &str, method: &str) -> Option<(String, &MethodInfo)> {
+        let mut cur = self.parents.get(type_name).map(|s| s.as_str());
+        while let Some(t) = cur {
+            if let Some(info) = self.methods.get(&(t.to_owned(), method.to_owned())) {
+                return Some((t.to_owned(), info));
+            }
+            cur = self.parents.get(t).map(|s| s.as_str());
+        }
+        None
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &MethodInfo> {
+        self.methods.values()
+    }
+
+    fn has_parent(&self, type_name: &str) -> bool {
+        self.parents.contains_key(type_name)
+    }
+}
+
 /// 调用归一化所需的只读上下文，避免 norm_expr / norm_block 参数过长。
 struct NormCtx<'a> {
-    methods: &'a HashMap<(String, String), MethodInfo>,
+    methods: &'a MethodTable,
     fields: &'a HashMap<String, HashMap<String, Type>>,
     structs: &'a std::collections::HashSet<String>,
     fmt_methods: &'a std::collections::HashSet<String>,
@@ -2264,10 +2305,12 @@ struct NormCtx<'a> {
     defaults: &'a HashMap<String, Vec<DefaultCtorInfo>>,
 }
 
-/// 方法信息（用于调用归一化与语义校验）。
+/// 方法信息（用于调用归一化、覆盖校验与语义校验）。
 #[derive(Debug, Clone)]
 struct MethodInfo {
     has_self: bool,
+    /// 声明参数类型（self 记为 `SelfType`），用于覆盖签名一致性检查。
+    param_types: Vec<Type>,
     ret: Option<Type>,
     mangled: String,
     pos: Position,
@@ -2322,25 +2365,99 @@ pub fn mangle_method(type_name: &str, method: &str) -> String {
     format!("__impl_{}_{}", type_name, method)
 }
 
-/// 收集所有 impl 方法，键为 (struct 名, 方法名)。
-fn collect_methods(program: &Program) -> HashMap<(String, String), MethodInfo> {
-    let mut out = HashMap::new();
+/// 收集所有 impl 方法与父链，键为 (struct 名, 方法名)。
+fn collect_methods(program: &Program) -> MethodTable {
+    let mut methods = HashMap::new();
+    let mut parents = HashMap::new();
     for item in &program.items {
-        if let Item::Impl(block) = item {
-            for m in &block.methods {
-                out.insert(
-                    (block.type_name.clone(), m.name.clone()),
-                    MethodInfo {
-                        has_self: m.params.first().map(|p| p.ty == Type::SelfType).unwrap_or(false),
-                        ret: m.ret.clone(),
-                        mangled: mangle_method(&block.type_name, &m.name),
-                        pos: m.pos,
-                    },
-                );
+        match item {
+            Item::Struct(def) => {
+                if let Some(parent) = &def.parent {
+                    parents.insert(def.name.clone(), parent.clone());
+                }
             }
+            Item::Impl(block) => {
+                for m in &block.methods {
+                    methods.insert(
+                        (block.type_name.clone(), m.name.clone()),
+                        MethodInfo {
+                            has_self: m.params.first().map(|p| p.ty == Type::SelfType).unwrap_or(false),
+                            param_types: m.params.iter().map(|p| p.ty.clone()).collect(),
+                            ret: m.ret.clone(),
+                            mangled: mangle_method(&block.type_name, &m.name),
+                            pos: m.pos,
+                        },
+                    );
+                }
+            }
+            _ => {}
         }
     }
-    out
+    MethodTable { methods, parents }
+}
+
+/// 覆盖签名校验：子类同名方法必须与祖先签名完全一致，并明确指出父类原签名与差异。
+fn validate_overrides(program: &Program) -> Result<(), ParseError> {
+    let methods = collect_methods(program);
+
+    fn signature(name: &str, params: &[Type], ret: &Option<Type>) -> String {
+        let ps = params.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
+        match ret {
+            Some(r) => format!("fn {}({}) -> {}", name, ps, r),
+            None => format!("fn {}({})", name, ps),
+        }
+    }
+
+    for item in &program.items {
+        let Item::Impl(block) = item else { continue };
+        for m in &block.methods {
+            // default 构造函数不参与方法覆盖（也不被继承）。
+            if m.name.starts_with("default$") {
+                continue;
+            }
+            let Some((parent_name, parent)) = methods.lookup_from_parent(&block.type_name, &m.name)
+            else {
+                continue;
+            };
+            let child_params: Vec<Type> = m.params.iter().map(|p| p.ty.clone()).collect();
+            if child_params == parent.param_types && m.ret == parent.ret {
+                continue;
+            }
+            let mut diffs = Vec::new();
+            if child_params.len() != parent.param_types.len() {
+                diffs.push(format!(
+                    "参数个数：父类 {} 个、子类 {} 个",
+                    parent.param_types.len(),
+                    child_params.len()
+                ));
+            } else {
+                for (i, (p, c)) in parent.param_types.iter().zip(child_params.iter()).enumerate() {
+                    if p != c {
+                        diffs.push(format!("第 {} 个参数：父类 {}、子类 {}", i + 1, p, c));
+                    }
+                }
+            }
+            if parent.ret != m.ret {
+                diffs.push(format!(
+                    "返回类型：父类 {}、子类 {}",
+                    parent.ret.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "无".to_owned()),
+                    m.ret.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "无".to_owned()),
+                ));
+            }
+            return Err(ParseError {
+                pos: m.pos,
+                message: format!(
+                    "方法 '{}' 覆盖 '{}' 的签名不一致：父类原签名 {}；子类签名 {}；差异：{}",
+                    m.name,
+                    parent_name,
+                    signature(&m.name, &parent.param_types, &parent.ret),
+                    signature(&m.name, &child_params, &m.ret),
+                    diffs.join("；")
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// 从顶层定义收集 struct 字段表。
@@ -2361,7 +2478,7 @@ fn collect_struct_fields(program: &Program) -> HashMap<String, HashMap<String, T
 fn infer_type(
     expr: &Expr,
     env: &HashMap<String, Type>,
-    methods: &HashMap<(String, String), MethodInfo>,
+    methods: &MethodTable,
     fields: &HashMap<String, HashMap<String, Type>>,
 ) -> Option<Type> {
     match &expr.kind {
@@ -2396,7 +2513,7 @@ fn infer_type(
                 };
             }
             let tname = match base { Type::Named(n) => n, _ => return None };
-            methods.get(&(tname, name.clone()))?.ret.clone()
+            methods.lookup(&tname, name)?.ret.clone()
         }
         ExprKind::Call { name, args } => {
             // Vec 内置方法归一化后的调用名：__vec_get 返回元素类型，__vec_len 返回 i32。
@@ -2413,11 +2530,11 @@ fn infer_type(
                 _ => {}
             }
             // 关联函数 / 修饰名：从方法表查返回类型。
-            if let Some(info) = methods.values().find(|m| m.mangled == *name) {
+            if let Some(info) = methods.iter().find(|m| m.mangled == *name) {
                 return info.ret.clone();
             }
             if let Some((ty, method)) = name.split_once("::") {
-                return methods.get(&(ty.to_owned(), method.to_owned()))?.ret.clone();
+                return methods.lookup(ty, method)?.ret.clone();
             }
             None
         }
@@ -2457,7 +2574,7 @@ fn validate_throw_types(program: &Program) -> Result<(), ParseError> {
         block: &Block,
         env: &HashMap<String, Type>,
         defs: &HashMap<String, &StructDef>,
-        methods: &HashMap<(String, String), MethodInfo>,
+        methods: &MethodTable,
         fields: &HashMap<String, HashMap<String, Type>>,
     ) -> Result<(), ParseError> {
         let mut local = env.clone();
@@ -2547,10 +2664,11 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             custom_scalar_names.insert(decl.name.clone());
         }
     }
-    let fmt_methods: std::collections::HashSet<String> = methods
+    // __fmt__ 沿父链继承：任一祖先声明即让后代走格式化脱糖。
+    let fmt_methods: std::collections::HashSet<String> = custom_type_names
         .iter()
-        .filter(|((_ty, method), _)| method == "__fmt__")
-        .map(|((ty, _), _)| ty.clone())
+        .filter(|ty| methods.lookup(ty, "__fmt__").is_some())
+        .cloned()
         .collect();
     // 修饰名不得与顶层函数重名。
     let fn_names: std::collections::HashSet<String> = program
@@ -2558,7 +2676,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         .iter()
         .filter_map(|it| match it { Item::Fn(f) => Some(f.name.clone()), _ => None })
         .collect();
-    for info in methods.values() {
+    for info in methods.iter() {
         if fn_names.contains(&info.mangled) {
             return Err(ParseError {
                 pos: info.pos,
@@ -2625,7 +2743,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                     let Type::Named(type_name) = lhs_ty.clone().unwrap() else {
                         unreachable!()
                     };
-                    if !methods.contains_key(&(type_name.clone(), operator.method_name().to_owned())) {
+                    if methods.lookup(&type_name, operator.method_name()).is_none() {
                         return Err(ParseError {
                             pos: expr.pos,
                             message: format!(
@@ -2677,7 +2795,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 }
                 {
                     let Type::Named(type_name) = ty.clone().unwrap() else { unreachable!() };
-                    if !methods.contains_key(&(type_name.clone(), operator.method_name().to_owned())) {
+                    if methods.lookup(&type_name, operator.method_name()).is_none() {
                         return Err(ParseError {
                             pos: expr.pos,
                             message: format!(
@@ -2777,7 +2895,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         message: format!("构造函数须用 default({}, ...) 调用，不能用 '.'", ty_name),
                     });
                 }
-                let info = methods.get(&(ty_name.clone(), name.clone())).ok_or_else(|| {
+                let info = methods.lookup(&ty_name, name).ok_or_else(|| {
                     let message = match origin {
                         Some(op) => format!(
                             "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
@@ -2850,11 +2968,16 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 });
                             }
                             let Some(chosen) = matched else {
+                                let parent_hint = if methods.has_parent(ty_name) {
+                                    "；父类构造函数不参与匹配"
+                                } else {
+                                    ""
+                                };
                                 return Err(ParseError {
                                     pos: expr.pos,
                                     message: format!(
-                                        "default({}, {}) 无匹配构造函数；候选：{}",
-                                        ty_name, shown_args, candidate_list
+                                        "default({}, {}) 无匹配构造函数；候选：{}{}",
+                                        ty_name, shown_args, candidate_list, parent_hint
                                     ),
                                 });
                             };
@@ -2865,9 +2988,17 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                             return Ok(());
                         }
                         if structs.contains(ty_name) {
+                            let parent_hint = if methods.has_parent(ty_name) {
+                                "；父类构造函数不参与匹配"
+                            } else {
+                                ""
+                            };
                             return Err(ParseError {
                                 pos: expr.pos,
-                                message: format!("类型 '{}' 没有 default 构造函数", ty_name),
+                                message: format!(
+                                    "类型 '{}' 没有 default 构造函数{}",
+                                    ty_name, parent_hint
+                                ),
                             });
                         }
                     }
@@ -2910,7 +3041,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                                 message: format!("构造函数须用 default({}, ...) 调用，不能用 '::'", ty_name),
                             });
                         }
-                        let info = methods.get(&(ty_name.to_owned(), method.to_owned())).ok_or_else(|| {
+                        let info = methods.lookup(&ty_name, method).ok_or_else(|| {
                             ParseError {
                                 pos: expr.pos,
                                 message: format!("struct '{}' 没有关联函数 '{}'", ty_name, method),
