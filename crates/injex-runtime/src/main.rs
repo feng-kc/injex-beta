@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{anyhow, Context, Result};
-use wasmtime::{Caller, Engine, Linker, Memory, Module, Store};
+use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, Trap};
 use wasmtime_wasi::p1::{add_to_linker_sync, WasiP1Ctx};
 use wasmtime_wasi::WasiCtxBuilder;
 use zip::ZipArchive;
@@ -39,6 +39,20 @@ const STR_VEC_DATA_BASE: i32 = 270016;
 const STR_VEC_DATA_END: i32 = 278000;
 const STR_VEC_STRING_BASE: i32 = 280000;
 const STR_VEC_STRING_END: i32 = 299000;
+/// 默认 wasm fuel 预算：显著高于 tests/bench/throughput.ix 的 1000 万次循环。
+const DEFAULT_WASM_FUEL: u64 = 1_000_000_000;
+/// 实例化阶段的独立预算：只覆盖 wasm 初始化指令，不参与入口函数预算。
+const INIT_FUEL: u64 = 10_000_000;
+/// 仅用于回归测试/调试的 fuel 覆盖入口；未设置或非法时回退到 DEFAULT_WASM_FUEL。
+const WASM_FUEL_ENV: &str = "INJEX_FUEL";
+
+fn wasm_fuel_budget() -> u64 {
+    std::env::var(WASM_FUEL_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_WASM_FUEL)
+}
 
 struct HostState {
     wasi: WasiP1Ctx,
@@ -107,7 +121,10 @@ fn run() -> Result<ExitCode> {
         ));
     }
 
-    let engine = Engine::default();
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    let engine = Engine::new(&config)
+        .map_err(|e| anyhow!("创建 wasm Engine 失败: {:#}", e))?;
     let module = Module::from_binary(&engine, &wasm_bytes)
         .map_err(|e| anyhow!("编译 wasm 模块失败: {:#}", e))?;
 
@@ -128,17 +145,31 @@ fn run() -> Result<ExitCode> {
             symbiosis: Arc::new(Mutex::new(HostContext::new(permissions))),
         },
     );
+    // 实例化阶段只需少量 fuel 跑初始化指令；预算在进入入口函数时才生效。
+    store
+        .set_fuel(INIT_FUEL)
+        .map_err(|e| anyhow!("设置 wasm fuel 失败: {:#}", e))?;
 
     let instance = linker
         .instantiate(&mut store, &module)
         .map_err(|e| anyhow!("实例化 wasm 模块失败: {:#}", e))?;
 
+    store
+        .set_fuel(wasm_fuel_budget())
+        .map_err(|e| anyhow!("设置 wasm fuel 失败: {:#}", e))?;
+
     let func = instance
         .get_typed_func::<(), i32>(&mut store, &entry)
         .map_err(|e| anyhow!("找不到入口函数 '{}'（应为 () -> i32）: {:#}", entry, e))?;
 
-    func.call(&mut store, ())
-        .map_err(|e| anyhow!("执行入口函数失败: {:#}", e))?;
+    match func.call(&mut store, ()) {
+        Ok(_) => {}
+        Err(e) if matches!(e.downcast_ref::<Trap>(), Some(&Trap::OutOfFuel)) => {
+            eprintln!("Uncaught OutOfFuel: fuel 耗尽（疑似死循环）");
+            return Ok(ExitCode::from(1));
+        }
+        Err(e) => return Err(anyhow!("执行入口函数失败: {:#}", e)),
+    }
 
     // 检查未捕获的 Injex 异常（错误槽由 codegen/runtime 共享的固定地址）。
     if let Some(msg) = read_uncaught(&mut store, &instance)? {
@@ -986,6 +1017,11 @@ fn register_str(linker: &mut Linker<HostState>) -> Result<()> {
 mod tests {
     use super::*;
     use injex_std::PermissionClass;
+
+    #[test]
+    fn default_fuel_budget_is_above_throughput_workload() {
+        const { assert!(DEFAULT_WASM_FUEL >= 200_000_000) };
+    }
 
     #[test]
     fn parse_permissions_reads_extra() {

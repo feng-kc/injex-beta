@@ -614,6 +614,7 @@ mod tests {
             TokenKind::KwChar,
             TokenKind::KwConst,
             TokenKind::KwType,
+            TokenKind::KwAs,
             TokenKind::IntCustom(42, "u12".to_owned()),
             TokenKind::BitAnd,
             TokenKind::BitOr,
@@ -638,8 +639,9 @@ mod tests {
         assert_eq!(TokenKind::BitAnd.code(), 68);
         assert_eq!(TokenKind::Shr.code(), 72);
         assert_eq!(TokenKind::Float(0).code(), 73); // 新增稳定码值，不复用旧码值
+        assert_eq!(TokenKind::KwAs.code(), 74); // `as` 追加码值，既有编码不变，不 bump ixlib 版本
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(74).is_none());
+        assert!(TokenKind::from_code(75).is_none());
     }
 
     #[test]

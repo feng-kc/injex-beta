@@ -64,6 +64,26 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 - **自创标量强制声明**：自创标量必须显式声明 `__fmt__` 才能 `print`，否则解析期报错；输出形式属用户语义。
   新增 `fmt_smoke.rs`：默认格式 / 显式 `__fmt__` / 自创标量的三后端对拍与两类拒绝用例。
 
+### Added（自创标量类型 ⑦：wasm fuel）
+
+- **wasm/.injx 燃料预算**：runtime 用 wasmtime 51.0.1 的 `Config::consume_fuel(true)` +
+  `Store::set_fuel(N)`（该版本没有 `add_fuel` API）；实例化阶段用较小的 `INIT_FUEL`，实例化完成后
+  设为 `INJEX_FUEL` 环境变量指定的预算（默认 1,000,000,000）。死循环触发 `Trap::OutOfFuel`，
+  由 runtime 输出 `Uncaught OutOfFuel: fuel 耗尽（疑似死循环）` 并以退出码 1 结束。
+- **后端能力差异**：解释器 fuel 与原生 watchdog 按拍板继续挂账；深递归栈溢出不在 fuel 覆盖范围。
+  新增 `wasm_fuel_smoke.rs`：正常程序三端对拍 + 仅 wasm 端 fuel 耗尽断言。
+
+### Added（自创标量正式化：运算符返回规则 + 显式 `as`）
+
+- **同标量运算回卷**：运算符两侧必须是同一自创标量类型；非比较运算结果按目标标量位宽掩码回卷
+  （`4095u12 + 1u12 == 0`），位运算按位宽掩码、`shl` 溢出位丢弃；比较/eq 方法必须返回 `bool`；
+  unsigned 标量的一元 `-` 编译错。标量 × 内建整型无隐式混合，须写 `as`。
+- **显式转换 `x as T`**：新增 `KwAs` token；仅内建整型（`i32/u8/i64`）↔ 自创标量，按位模式截断/符号扩展，
+  不进入重载、不是函数、不抛运行时错误。扩展既有 `CastOp`，解释器与 native / WASM 三端同语义；
+  标量 ↔ `f64`/`string`/struct/class 及标量间无声明转换均编译期拒绝。
+- **边界不变**：不实施 ⑥ 隐式转换声明表；`size_of` 仍返回逻辑字节数，FFI / 布局 v2 立场不变。
+  `custom_scalar_ops_smoke.rs` 扩为 7 项三端对拍与负例。
+
 ### Added（platform-macos 节 2：macOS symbiosis 真实系统调用）
 
 - **平台后端分层**：系统调用集中到 `crates/injex-std/src/backend/platform/{linux,windows,macos,unsupported}.rs`，

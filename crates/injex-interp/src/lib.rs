@@ -625,6 +625,16 @@ impl Interpreter {
         }
     }
 
+    fn mask_scalar(bits: u32, signed: bool, value: i64) -> i64 {
+        if bits >= 64 { return value; }
+        let modulus = 1i128 << bits;
+        let mut masked = (value as i128) & (modulus - 1);
+        if signed && masked >= (1i128 << (bits - 1)) {
+            masked -= modulus;
+        }
+        masked as i64
+    }
+
     /// 自定义后缀字面量按逻辑位宽裁剪；>32 位物理承载为 i64。
     fn custom_value(&self, value: i64, suffix: &str, pos: Position) -> Result<Value, RuntimeError> {
         let Some(custom) = injex_ir::custom_by_suffix(&self.custom_scalars, suffix) else {
@@ -649,6 +659,39 @@ impl Interpreter {
             ExprKind::FloatLit(v) => Ok(Value::F64(*v)),
             // 自创标量字面量第①步按 i32 承载。
             ExprKind::CustomLit { value, suffix } => self.custom_value(*value, suffix, expr.pos),
+            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } => {
+                let value = self.eval(inner)?;
+                let raw = match value {
+                    Value::Int(n) | Value::I64(n) => n,
+                    Value::U8(n) => n as i64,
+                    other => return Err(RuntimeError {
+                        pos: expr.pos,
+                        message: format!("as 不支持值类型 {}", other.type_name()),
+                    }),
+                };
+                match (src_scalar, dst_scalar) {
+                    (Some((bits, signed)), None) => {
+                        let masked = Self::mask_scalar(*bits, *signed, raw);
+                        match ty.as_ref() {
+                            AstType::I32 => Ok(Value::Int(masked)),
+                            AstType::U8 => Ok(Value::U8(masked as u8)),
+                            AstType::I64 => Ok(Value::I64(masked)),
+                            _ => Err(RuntimeError {
+                                pos: expr.pos,
+                                message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
+                            }),
+                        }
+                    }
+                    (None, Some((bits, signed))) => {
+                        let masked = Self::mask_scalar(*bits, *signed, raw);
+                        Ok(if *bits > 32 { Value::I64(masked) } else { Value::Int(masked) })
+                    }
+                    _ => Err(RuntimeError {
+                        pos: expr.pos,
+                        message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
+                    }),
+                }
+            }
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();

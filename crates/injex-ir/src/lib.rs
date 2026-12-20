@@ -438,6 +438,31 @@ pub enum CastOp {
     I32ToU8,
     /// `i64 -> i32`（截断到低 32 位，仅用于 print）。
     I64ToI32,
+    /// 自创标量 -> i32（按 bits/signed 掩码或符号扩展）。
+    ScalarToI32 { bits: u32, signed: bool },
+    /// 自创标量 -> u8（先按标量语义裁剪，再取低 8 位）。
+    ScalarToU8 { bits: u32, signed: bool },
+    /// 自创标量 -> i64（按 bits/signed 掩码或符号扩展）。
+    ScalarToI64 { bits: u32, signed: bool },
+    /// i32 -> 自创标量（按目标 bits/signed 截断/扩展）。
+    I32ToScalar { bits: u32, signed: bool },
+    /// u8 -> 自创标量（零扩展后按目标 bits/signed 裁剪）。
+    U8ToScalar { bits: u32, signed: bool },
+    /// i64 -> 自创标量（按目标 bits/signed 截断/裁剪）。
+    I64ToScalar { bits: u32, signed: bool },
+}
+
+impl CastOp {
+    /// cast 结果的物理类型；自创标量 >32 位用 i64 槽，其余用 i32 槽。
+    pub fn result_type(&self) -> IrType {
+        match self {
+            CastOp::ScalarToI64 { .. } => IrType::I64,
+            CastOp::I32ToScalar { bits, .. }
+            | CastOp::U8ToScalar { bits, .. }
+            | CastOp::I64ToScalar { bits, .. } if *bits > 32 => IrType::I64,
+            _ => IrType::I32,
+        }
+    }
 }
 
 /// 基本块终止符。
@@ -964,6 +989,7 @@ fn expr_contains_caller(expr: &Expr) -> bool {
             expr_contains_caller(lhs) || expr_contains_caller(rhs)
         }
         ExprKind::Unary { operand, .. } => expr_contains_caller(operand),
+        ExprKind::Cast { expr: inner, .. } => expr_contains_caller(inner),
         ExprKind::IntLit(_)
         | ExprKind::U8Lit(_)
         | ExprKind::I64Lit(_)
@@ -1493,6 +1519,37 @@ impl<'a> FnLowerer<'a> {
             ExprKind::FloatLit(v) => Ok(Operand::ConstF64(*v)),
             ExprKind::CustomLit { value, suffix } => {
                 custom_const_operand(*value, suffix, self.customs, expr.pos)
+            }
+            ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } => {
+                let val = self.lower_expr(inner)?;
+                let (op, out_ty) = match (src_scalar, dst_scalar) {
+                    (Some((bits, signed)), None) => match **ty {
+                        AstType::I32 => (CastOp::ScalarToI32 { bits: *bits, signed: *signed }, IrType::I32),
+                        AstType::U8 => (CastOp::ScalarToU8 { bits: *bits, signed: *signed }, IrType::I32),
+                        AstType::I64 => (CastOp::ScalarToI64 { bits: *bits, signed: *signed }, IrType::I64),
+                        _ => return Err(LowerError {
+                            pos: expr.pos,
+                            message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
+                        }),
+                    },
+                    (None, Some((bits, signed))) => match self.operand_type(&val) {
+                        IrType::I32 => (CastOp::I32ToScalar { bits: *bits, signed: *signed }, CastOp::I32ToScalar { bits: *bits, signed: *signed }.result_type()),
+                        IrType::U8 => (CastOp::U8ToScalar { bits: *bits, signed: *signed }, CastOp::U8ToScalar { bits: *bits, signed: *signed }.result_type()),
+                        IrType::I64 => (CastOp::I64ToScalar { bits: *bits, signed: *signed }, CastOp::I64ToScalar { bits: *bits, signed: *signed }.result_type()),
+                        _ => return Err(LowerError {
+                            pos: expr.pos,
+                            message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
+                        }),
+                    },
+                    _ => return Err(LowerError {
+                        pos: expr.pos,
+                        message: "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量".to_owned(),
+                    }),
+                };
+                let id = self.next_id();
+                self.types.insert(id, out_ty);
+                self.emit(Instr::Cast { id, op, val });
+                Ok(Operand::Var(id))
             }
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
             ExprKind::VecLiteral { items } => {

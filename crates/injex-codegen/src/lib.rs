@@ -720,6 +720,40 @@ fn resolve_native_field_offset(
 }
 
 /// 记录每条产生值的指令结果类型，供后续字段访问定位所属 struct。
+fn mask_i32<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    v: IntValue<'ctx>,
+    bits: u32,
+    signed: bool,
+) -> Result<IntValue<'ctx>, CodegenError> {
+    if bits == 0 || bits >= 32 { return Ok(v); }
+    let ty = ctx.i32_type();
+    let mask = (1u64 << bits) - 1;
+    let masked = builder.build_and(v, ty.const_int(mask, false), "scalar_mask").map_err(builder_err)?;
+    if !signed { return Ok(masked); }
+    let sign_bit = 1u64 << (bits - 1);
+    let x = builder.build_xor(masked, ty.const_int(sign_bit, false), "scalar_sign_xor").map_err(builder_err)?;
+    builder.build_int_sub(x, ty.const_int(sign_bit, false), "scalar_sext").map_err(builder_err)
+}
+
+fn mask_i64<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    v: IntValue<'ctx>,
+    bits: u32,
+    signed: bool,
+) -> Result<IntValue<'ctx>, CodegenError> {
+    if bits == 0 || bits >= 64 { return Ok(v); }
+    let ty = ctx.i64_type();
+    let mask = (1u128 << bits) - 1;
+    let masked = builder.build_and(v, ty.const_int(mask as u64, false), "scalar_mask64").map_err(builder_err)?;
+    if !signed { return Ok(masked); }
+    let sign_bit = 1u128 << (bits - 1);
+    let x = builder.build_xor(masked, ty.const_int(sign_bit as u64, false), "scalar_sign_xor64").map_err(builder_err)?;
+    builder.build_int_sub(x, ty.const_int(sign_bit as u64, false), "scalar_sext64").map_err(builder_err)
+}
+
 fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
     let result = match instr {
         Instr::Load { id, ty, .. }
@@ -734,14 +768,7 @@ fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
         }
         Instr::VecLen { id, .. } => Some((*id, IrType::I32)),
         Instr::VecGet { id, elem_ty, .. } => Some((*id, elem_ty.clone())),
-        Instr::Cast { id, op, .. } => {
-            let ty = match op {
-                injex_ir::CastOp::U8ToI32 | injex_ir::CastOp::I32ToU8 | injex_ir::CastOp::I64ToI32 => {
-                    IrType::I32
-                }
-            };
-            Some((*id, ty))
-        }
+        Instr::Cast { id, op, .. } => Some((*id, op.result_type())),
         _ => None,
     };
     if let Some((id, ty)) = result {
@@ -1249,20 +1276,75 @@ fn lower_instr<'ctx>(
             builder.build_store(slot, item).map_err(builder_err)?;
         }
         Instr::Cast { id, op, val } => {
-            // u8 在 LLVM 侧以 i32 承载：u8_to_i32 恒等，i32_to_u8 截断到低 8 位。
+            use injex_ir::CastOp;
             let v = lower_operand(ctx, val, values, string_ptrs)?.into_int_value();
+            let i32ty = ctx.i32_type();
+            let i64ty = ctx.i64_type();
             let result = match op {
-                injex_ir::CastOp::U8ToI32 => v,
-                injex_ir::CastOp::I32ToU8 => {
-                    let mask = ctx.i32_type().const_int(255, false);
-                    builder
-                        .build_and(v, mask, "u8_trunc")
-                        .map_err(builder_err)?
+                CastOp::U8ToI32 => v,
+                CastOp::I32ToU8 => {
+                    builder.build_and(v, i32ty.const_int(255, false), "u8_trunc").map_err(builder_err)?
                 }
-                injex_ir::CastOp::I64ToI32 => {
-                    builder
-                        .build_int_truncate(v, ctx.i32_type(), "i64_trunc")
-                        .map_err(builder_err)?
+                CastOp::I64ToI32 => {
+                    builder.build_int_truncate(v, i32ty, "i64_trunc").map_err(builder_err)?
+                }
+                CastOp::ScalarToI32 { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32(ctx, builder, v, *bits, *signed)?
+                    } else {
+                        let masked = mask_i64(ctx, builder, v, *bits, *signed)?;
+                        builder.build_int_truncate(masked, i32ty, "scalar64_trunc").map_err(builder_err)?
+                    }
+                }
+                CastOp::ScalarToU8 { bits, signed } => {
+                    let m = if *bits <= 32 {
+                        mask_i32(ctx, builder, v, *bits, *signed)?
+                    } else {
+                        let masked = mask_i64(ctx, builder, v, *bits, *signed)?;
+                        builder.build_int_truncate(masked, i32ty, "scalar64_trunc").map_err(builder_err)?
+                    };
+                    builder.build_and(m, i32ty.const_int(255, false), "u8_trunc").map_err(builder_err)?
+                }
+                CastOp::ScalarToI64 { bits, signed } => {
+                    if *bits <= 32 {
+                        let masked = mask_i32(ctx, builder, v, *bits, *signed)?;
+                        if *signed {
+                            builder.build_int_s_extend(masked, i64ty, "scalar_sext64").map_err(builder_err)?
+                        } else {
+                            builder.build_int_z_extend(masked, i64ty, "scalar_zext64").map_err(builder_err)?
+                        }
+                    } else {
+                        mask_i64(ctx, builder, v, *bits, *signed)?
+                    }
+                }
+                CastOp::I32ToScalar { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32(ctx, builder, v, *bits, *signed)?
+                    } else {
+                        let ext = if *signed {
+                            builder.build_int_s_extend(v, i64ty, "i32_sext64").map_err(builder_err)?
+                        } else {
+                            builder.build_int_z_extend(v, i64ty, "i32_zext64").map_err(builder_err)?
+                        };
+                        mask_i64(ctx, builder, ext, *bits, *signed)?
+                    }
+                }
+                CastOp::U8ToScalar { bits, signed } => {
+                    let u = mask_i32(ctx, builder, v, 8, false)?;
+                    if *bits <= 32 {
+                        mask_i32(ctx, builder, u, *bits, *signed)?
+                    } else {
+                        let ext = builder.build_int_z_extend(u, i64ty, "u8_zext64").map_err(builder_err)?;
+                        mask_i64(ctx, builder, ext, *bits, *signed)?
+                    }
+                }
+                CastOp::I64ToScalar { bits, signed } => {
+                    if *bits <= 32 {
+                        let t = builder.build_int_truncate(v, i32ty, "i64_trunc").map_err(builder_err)?;
+                        mask_i32(ctx, builder, t, *bits, *signed)?
+                    } else {
+                        mask_i64(ctx, builder, v, *bits, *signed)?
+                    }
                 }
             };
             values.insert(*id, result.into());

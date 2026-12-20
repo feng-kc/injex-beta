@@ -8,11 +8,11 @@ use std::process::{Command, Output};
 
 const SOURCE: &str = "type U12 = scalar(bits: 12, signed: false);\n\
 impl U12 {\n\
-  fn and(self, o: i32) -> i32 { return 12 & o; }\n\
-  fn or(self, o: i32) -> i32 { return 12 | o; }\n\
-  fn xor(self, o: i32) -> i32 { return 12 ^ o; }\n\
-  fn shl(self, o: i32) -> i32 { return 1 << o; }\n\
-  fn shr(self, o: i32) -> i32 { return 256 >> o; }\n\
+  fn and(self, o: U12) -> i32 { return 12 & (o as i32); }\n\
+  fn or(self, o: U12) -> i32 { return 12 | (o as i32); }\n\
+  fn xor(self, o: U12) -> i32 { return 12 ^ (o as i32); }\n\
+  fn shl(self, o: U12) -> i32 { return 1 << (o as i32); }\n\
+  fn shr(self, o: U12) -> i32 { return 256 >> (o as i32); }\n\
 }\n\
 fn main() {\n\
   print(12 & 10);\n\
@@ -24,11 +24,11 @@ fn main() {\n\
   print(true && false);\n\
   print(true || false);\n\
   let a: U12 = 12u12;\n\
-  print(a & 10);\n\
-  print(a | 10);\n\
-  print(a ^ 10);\n\
-  print(a << 4);\n\
-  print(a >> 4);\n\
+  print((a & 10u12) as i32);\n\
+  print((a | 10u12) as i32);\n\
+  print((a ^ 10u12) as i32);\n\
+  print((a << 4u12) as i32);\n\
+  print((a >> 4u12) as i32);\n\
 }\n";
 
 const EXPECTED: &str = "8\n14\n6\n16\n16\n24\nfalse\ntrue\n8\n14\n6\n16\n16";
@@ -116,7 +116,7 @@ fn bitwise_operators_match_across_interp_native_and_wasm() {
 fn missing_bitwise_method_diagnostic_teaches_user_syntax() {
     let src = "type U12 = scalar(bits: 12, signed: false);\n\
                impl U12 { fn add(self, o: i32) -> i32 { return 12 + o; } }\n\
-               fn main() { let a: U12 = 12u12; print(a & 10); }\n";
+               fn main() { let a: U12 = 12u12; print(a & 10u12); }\n";
     let out = run_src("diagnostic", src);
     assert!(!out.status.success(), "缺少 and 方法应报错: {:?}", out);
     let stderr = String::from_utf8_lossy(&out.stderr);

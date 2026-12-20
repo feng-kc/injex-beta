@@ -172,6 +172,34 @@ const STR_HEAP_OOM_MSG_SLOT: i32 = 301520;
 const STR_HEAP_OOM_ERR_OBJ: i32 = 301776;
 const _: () = assert!(STR_HEAP_OOM_ERR_OBJ + 4 < 310000);
 
+fn mask_i32_sink(sink: &mut InstructionSink<'_>, bits: u32, signed: bool) {
+    if bits == 0 || bits >= 32 { return; }
+    let mask = ((1u64 << bits) - 1) as u32 as i32;
+    sink.i32_const(mask);
+    sink.i32_and();
+    if signed {
+        let sign_bit = (1u32 << (bits - 1)) as i32;
+        sink.i32_const(sign_bit);
+        sink.i32_xor();
+        sink.i32_const(sign_bit);
+        sink.i32_sub();
+    }
+}
+
+fn mask_i64_sink(sink: &mut InstructionSink<'_>, bits: u32, signed: bool) {
+    if bits == 0 || bits >= 64 { return; }
+    let mask = ((1u128 << bits) - 1) as u64 as i64;
+    sink.i64_const(mask);
+    sink.i64_and();
+    if signed {
+        let sign_bit = (1u128 << (bits - 1)) as u64 as i64;
+        sink.i64_const(sign_bit);
+        sink.i64_xor();
+        sink.i64_const(sign_bit);
+        sink.i64_sub();
+    }
+}
+
 fn ir_val_type(ty: &IrType) -> ValType {
     match ty {
         IrType::I64 => ValType::I64,
@@ -725,9 +753,9 @@ fn encode_function(
                 Instr::FieldLoad { id, ty, .. } => Some((*id, ir_val_type(ty))),
                 Instr::VecGet { id, elem_ty, .. } => Some((*id, ir_val_type(elem_ty))),
                 Instr::Call { id: Some(id), ty, .. } => Some((*id, ir_val_type(ty))),
+                Instr::Cast { id, op, .. } => Some((*id, ir_val_type(&op.result_type()))),
                 Instr::StructNew { id, .. }
                 | Instr::StructCopy { id, .. }
-                | Instr::Cast { id, .. }
                 | Instr::VecNew { id, .. }
                 | Instr::VecLen { id, .. }
                 | Instr::IsError { id, .. }
@@ -1812,17 +1840,68 @@ fn encode_instr(
             }
         }
         Instr::Cast { id, op, val } => {
+            use injex_ir::CastOp;
             lower_operand(val, locals, sink)?;
             match op {
-                injex_ir::CastOp::U8ToI32 => {
-                    // 已在 i32 中，恒等。
-                }
-                injex_ir::CastOp::I32ToU8 => {
+                CastOp::U8ToI32 => {}
+                CastOp::I32ToU8 => {
                     sink.i32_const(255);
                     sink.i32_and();
                 }
-                injex_ir::CastOp::I64ToI32 => {
+                CastOp::I64ToI32 => {
                     sink.i32_wrap_i64();
+                }
+                CastOp::ScalarToI32 { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32_sink(sink, *bits, *signed);
+                    } else {
+                        mask_i64_sink(sink, *bits, *signed);
+                        sink.i32_wrap_i64();
+                    }
+                }
+                CastOp::ScalarToU8 { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32_sink(sink, *bits, *signed);
+                    } else {
+                        mask_i64_sink(sink, *bits, *signed);
+                        sink.i32_wrap_i64();
+                    }
+                    sink.i32_const(255);
+                    sink.i32_and();
+                }
+                CastOp::ScalarToI64 { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32_sink(sink, *bits, *signed);
+                        if *signed { sink.i64_extend_i32_s(); } else { sink.i64_extend_i32_u(); }
+                    } else {
+                        mask_i64_sink(sink, *bits, *signed);
+                    }
+                }
+                CastOp::I32ToScalar { bits, signed } => {
+                    if *bits <= 32 {
+                        mask_i32_sink(sink, *bits, *signed);
+                    } else {
+                        if *signed { sink.i64_extend_i32_s(); } else { sink.i64_extend_i32_u(); }
+                        mask_i64_sink(sink, *bits, *signed);
+                    }
+                }
+                CastOp::U8ToScalar { bits, signed } => {
+                    sink.i32_const(255);
+                    sink.i32_and();
+                    if *bits <= 32 {
+                        mask_i32_sink(sink, *bits, *signed);
+                    } else {
+                        sink.i64_extend_i32_u();
+                        mask_i64_sink(sink, *bits, *signed);
+                    }
+                }
+                CastOp::I64ToScalar { bits, signed } => {
+                    if *bits <= 32 {
+                        sink.i32_wrap_i64();
+                        mask_i32_sink(sink, *bits, *signed);
+                    } else {
+                        mask_i64_sink(sink, *bits, *signed);
+                    }
                 }
             }
             sink.local_set(locals.get(*id)?);

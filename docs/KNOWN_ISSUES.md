@@ -26,6 +26,8 @@
 | ISSUE-19 | `default` 构造函数体只接受函数体顶层的 `self.field = expr;`；嵌套条件赋值未支持 | **开放**（有意收窄，class 轮登记；诊断明确拒绝，不静默忽略） |
 | ISSUE-20 | wasm `StructNew` 按字段数×4 分配且全用 `i32.store`，含 `i64` 字段时 wasm 校验失败 | **已修复**（class 轮混合字段对拍暴露，独立 fix commit） |
 | ISSUE-21 | wasm `FieldStore` 对 `i64` 字段写入用 `i32.store`，plain struct 字段赋值校验失败 | **已修复**（ISSUE-20 后续直接断言暴露，独立 fix commit） |
+| ISSUE-23 | 自创标量 ⑥ 隐式转换声明表未实施；仅显式 `as` 可用 | **开放**（有意挂账，本轮不实施） |
+| ISSUE-24 | fuel 仅 wasm/.injx 后端提供；解释器与原生无 fuel/watchdog | **开放**（后端能力差异，按拍板） |
 
 ---
 
@@ -219,6 +221,8 @@
   **决定：逻辑大小 ≠ 原生物理大小**——原生保留自身 8 字节指针槽的 malloc 布局，字段偏移不暴露给用户，
   差异不可观测。回归 `crates/injex-cli/tests/sizeof_smoke.rs` 钉住三路一致。
 - **挂账**：FFI / C 互操作章节出现时，逻辑布局须升格为物理布局（布局规范 v2，重审 4 字节指针槽）。
+- **本轮边界**：自创标量运算符规则与显式 `as` 只改值语义，不改 `canonical_layout` / `size_of` 逻辑值；
+  FFI 与布局 v2 立场保持不变。
 
 ## ISSUE-7：CI macOS 沙箱 runner 进程不可见（环境限制，非缺陷，开放）
 
@@ -552,9 +556,32 @@
 
 ---
 
+## ISSUE-23：自创标量 ⑥ 隐式转换声明表未实施（有意挂账）
+
+- **影响**：自创标量之间不能声明隐式转换；标量与内建整型、其他标量之间也不允许隐式混合。
+  需要跨类型时必须写显式 `x as T`，且 `as` 仅支持内建整型 ↔ 自创标量。
+- **复现方式**：`let a: U12 = 1u12; print(a + 1);` 编译错；`print(a as i32)` 合法。
+  `print(1u12 as U12)` 编译错（标量间无声明转换表）。
+- **状态/目标版本**：开放（有意挂账）。本轮按授权范围只落地显式 `as` 与运算符返回规则，
+  不实施 `docs/CUSTOM_SCALAR_DECISIONS.md` 第二步 1c 的路线 2（声明表 + 优先级 + 歧义规则）。
+  `coerce_operand` / `coerce_to_type` 的内建红线不变。
+
+## ISSUE-24：fuel 仅 wasm/.injx 后端提供（后端能力差异）
+
+- **影响**：`.injx` 包由 wasmtime fuel 在 `INJEX_FUEL` 预算耗尽时以 `Trap::OutOfFuel` 终止；
+  解释器与原生 exe/elf/macho 没有 fuel 计数或 watchdog，死循环会一直运行。
+- **复现方式**：`INJEX_FUEL=1000 injex-runtime loop.injx` 输出 `Uncaught OutOfFuel` 并退出码 1；
+  `injex run loop.ix` 与原生产物不会因 fuel 终止。
+- **状态/目标版本**：开放（按拍板的能力差异）。解释器 fuel 与原生 watchdog 的触发条件仍为
+  "CLI 提供 exe 运行入口时"。wasmtime 51.0.1 使用 `Store::set_fuel`；`OutOfFuel` 当前不是可 catch 的
+  Injex 异常，深递归栈溢出也不在 fuel 覆盖范围。
+
+---
+
 ## 备注
 
 - ISSUE-1 ~ ISSUE-5、ISSUE-9 均已修复；ISSUE-6 的节 1 决策（方案 a）已确认并关闭，宏导出实现与完整 `.ixlib` 库系统仍待实施。
+- ISSUE-23 / ISSUE-24 是本轮登记的有意收窄：⑥ 隐式转换表继续挂账，fuel 仅 wasm 后端提供。
 - 修复均有解释器、WASM（`-m pkg`）与原生（`-m elf/exe`）三路径一致性验收；CI 已为五项修复新增步骤。
 - 本阶段验收后端含 ELF 与 EXE；`-m macho` 与 macOS symbiosis 已在 macOS 阶段实现，
   详见 `docs/BUILD_MACOS.md` 与 `docs/SYMBIOSIS.md`。

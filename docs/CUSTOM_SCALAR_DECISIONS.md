@@ -4,7 +4,9 @@
 > 第二步 1a / 1b / 1c / 白名单 / `__fmt__` / 符号性均按用户拍板结论定稿。
 > 第①步（type 语法 + 声明/字面量）、第②步（升位+掩码 + `size_of` 逻辑值）、
 > 第③步（类型类别 dispatch + `!= <= >= %`）、第④步（位运算 token 全链路）、
-> 第⑤步（`__fmt__` + struct 默认格式）已落地；后续步骤见文末「实施顺序」。
+> 第⑤步（`__fmt__` + struct 默认格式）、第⑦步（wasm fuel）以及显式 `as` /
+> 运算符返回规则收尾已落地；第⑥步（隐式转换声明表）按本轮范围继续挂账，
+> 后续步骤见文末「实施顺序」。
 > 依据：`docs/CUSTOM_SCALAR_RECONCILIATION.md`（对账）、`docs/CUSTOM_SCALAR_TYPE_DESIGN.md`（能力+难点）。
 > 前置事实：`std_types`/`const`/`std` 轮次已完成推送（`3edc0de`/`8c9198b`/`fcf0c2b`），本方案不触碰。
 
@@ -74,12 +76,16 @@ B 的"醒目区分"价值有限且多一个关键字；**C 用户已明确不再
 
 | 后端 | 可行性 | 成本 | 落点 |
 | --- | --- | --- | --- |
-| wasm / .injx（最易） | 高 | 低 | `runtime/main.rs` 加 `Config::consume_fuel(true)` + `add_fuel(N)`；**codegen 零改动** |
+| wasm / .injx（最易） | 高 | 低 | `runtime/main.rs` 加 `Config::consume_fuel(true)` + `Store::set_fuel(N)`；**codegen 零改动** |
 | 解释器（挂账） | 高 | 中 | `Interpreter` 加计数器，While 回边 / call_user 递归等求值分支扣减；需覆盖全部 eval 路径 |
 | 原生 exe/elf/macho（挂账） | 仅粗粒度 | 中高 | 无运行时层：LLVM IR 插桩全局 fuel 计数器 + trap，或 CLI watchdog 超时 kill |
 
-**已拍方案**：第一版只在 **wasm/.injx** 加 wasmtime fuel（`Config::consume_fuel(true)` + `Store::add_fuel(N)`），
-预算显著高于 `tests/bench/throughput.ix` 的 1000 万次循环；死循环 trap 转成可 catch 的 Injex 异常。
+**已拍方案（实施时按 wasmtime 51.0.1 实际 API 修正）**：第一版只在 **wasm/.injx** 加 wasmtime fuel
+（`Config::consume_fuel(true)` + `Store::set_fuel(N)`；该版本没有 `add_fuel`），预算默认 1,000,000,000，
+显著高于 `tests/bench/throughput.ix` 的 1000 万次循环；可用 `INJEX_FUEL` 覆盖。
+实例化阶段先用较小的 `INIT_FUEL`，实例化完成后再设为正式预算，避免小预算在实例化期误 trap。
+**实施收窄**：死循环触发 `Trap::OutOfFuel`，runtime 输出 `Uncaught OutOfFuel` 并以退出码 1 结束，
+**不是可 catch 的 Injex 异常**（原拍板中的"转成可 catch 异常"未实施，需在异常语义重新拍板后另行处理）。
 **解释器 fuel 与原生 watchdog 挂账**，触发条件写明"CLI 提供 exe 运行入口时"。
 深递归栈溢出不在 fuel 覆盖范围（三后端均是），**另行挂账**。文档需标注"fuel 仅 wasm 后端提供"的后端能力差异。
 
@@ -97,6 +103,10 @@ B 的"醒目区分"价值有限且多一个关键字；**C 用户已明确不再
 **已拍路线 2，一步到位**：不做"显式打底 v2 升级"——两套规则表建两遍是假降本真加价。
 纳入计划的从零建设三样：① 转换声明语法/表；② 优先级/传递性、与字面量推断的优先级、双向歧义规则；
 ③ 三后端对拍测试（IR `Cast`/调用路径 + interp + native + wasm）。内建类型路径零改动是回归安全的底线。
+
+**实施收窄（本轮）**：拍板路线 2 的 ⑥（隐式转换声明表）**不在本轮实施**，继续挂账；本轮只落地显式 `x as T`
+（内建整型 ↔ 自创标量，按位模式截断/符号扩展，不进重载）。显式 `as` 不是 ⑥ 的"显式打底 v2"，
+也没有引入声明表、优先级或传递性；`coerce_operand` / `coerce_to_type` 的内建红线与 `size_of` 逻辑布局口径均不变。
 
 ## 第 2 项 · 白名单扩展面（✅ 已拍）
 
@@ -162,8 +172,12 @@ B 的"醒目区分"价值有限且多一个关键字；**C 用户已明确不再
    `&& ||` 短路语义不变。
 5. ⑤ `__fmt__` 钩子 + struct 默认格式——**已落地**（`fmt_smoke.rs`，3 项含三后端对拍）：
    显式 `__fmt__` 以字符串调用复用现有打印 helper；struct 默认内联 `{field: value}`；自创标量无 `__fmt__` 拒绝 print。
-6. ⑥ 隐式转换声明表 + 规则（最重，放最后）。
-7. ⑦ wasm fuel。
+6. ⑥ 隐式转换声明表 + 规则（最重）——**挂账，本轮不实施**；显式 `as` 已落地但不等于隐式转换表。
+7. ⑦ wasm fuel——**已落地**（`wasm_fuel_smoke.rs`，正常程序三端对拍 + 仅 wasm 端 fuel 耗尽）；
+   wasmtime 51.0.1 用 `Store::set_fuel`，`OutOfFuel` 目前是不可 catch 的 runtime 失败。
+8. 运算符返回规则 + 显式 `as` 收尾——**已落地**（`custom_scalar_ops_smoke.rs`，7 项三端对拍与负例）：
+   同标量运算回卷、比较返回 bool、unsigned `neg` 拒绝、`as` 截断/扩展与非法目标诊断。
 
-> 本文件记录最终拍板结果；未勾定项不存在。挂账项（解释器/原生 fuel、`&& ||`、深递归、`f32`、聚合视图、
-> `type` 别名形态）在触发条件满足前不实施。
+> 本文件记录最终拍板结果；未勾定项不存在。挂账项（⑥ 隐式转换表、解释器/原生 fuel、`&& ||`、深递归、
+> `f32`、聚合视图、`type` 别名形态）在触发条件满足前不实施。
+> `size_of` 继续返回逻辑字节数；FFI / C 互操作出现前不升格为物理布局 v2。

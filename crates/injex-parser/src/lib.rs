@@ -304,6 +304,17 @@ pub enum ExprKind {
         /// 语法来源：白名单运算符脱糖时带有原运算符，用于给出“请写 p + 1”诊断。
         op: Option<Operator>,
     },
+    /// 显式类型转换 `x as T`（仅内建整型 ↔ 自创标量，不进重载机制）。
+    Cast {
+        /// 被转换表达式。
+        expr: Box<Expr>,
+        /// 目标类型。
+        ty: Box<Type>,
+        /// 源侧若是自创标量，携带 (bits, signed)。
+        src_scalar: Option<(u32, bool)>,
+        /// 目标侧若是自创标量，携带 (bits, signed)。
+        dst_scalar: Option<(u32, bool)>,
+    },
 }
 
 /// 语句。
@@ -1227,8 +1238,22 @@ impl Parser {
             }
             _ => self.parse_primary()?,
         };
-        // 后缀：索引 p[i] / 字段访问 p.name / 方法调用 p.method(args) / 链式 a.b.c()
+        // 后缀：转换 x as T / 索引 p[i] / 字段访问 p.name / 方法调用 p.method(args) / 链式 a.b.c()
         loop {
+            if self.eat(&TokenKind::KwAs) {
+                let ty = self.parse_type()?;
+                let epos = expr.pos;
+                expr = Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(expr),
+                        ty: Box::new(ty),
+                        src_scalar: None,
+                        dst_scalar: None,
+                    },
+                    pos: epos,
+                };
+                continue;
+            }
             if self.eat(&TokenKind::LBracket) {
                 let index = self.parse_expr()?;
                 self.expect(&TokenKind::RBracket)?;
@@ -2310,6 +2335,7 @@ struct NormCtx<'a> {
     structs: &'a std::collections::HashSet<String>,
     fmt_methods: &'a std::collections::HashSet<String>,
     custom_scalar_names: &'a std::collections::HashSet<String>,
+    custom_scalar_info: &'a HashMap<String, (u32, bool)>,
     defaults: &'a HashMap<String, Vec<DefaultCtorInfo>>,
 }
 
@@ -2557,6 +2583,9 @@ fn validate_no_inheritance_cast(program: &Program) -> Result<(), ParseError> {
             ExprKind::FieldAccess { object, .. } | ExprKind::Unary { operand: object, .. } => {
                 check_expr(object, env, methods, fields, parents, fn_sigs)?;
             }
+            ExprKind::Cast { expr: inner, .. } => {
+                check_expr(inner, env, methods, fields, parents, fn_sigs)?;
+            }
             ExprKind::VecLiteral { items } => {
                 for e in items {
                     check_expr(e, env, methods, fields, parents, fn_sigs)?;
@@ -2753,6 +2782,7 @@ fn infer_type(
             UnOp::Not => Some(Type::Bool),
             UnOp::Neg => infer_type(operand, env, methods, fields),
         },
+        ExprKind::Cast { ty, .. } => Some((**ty).clone()),
     }
 }
 
@@ -2864,10 +2894,12 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
     let mut custom_type_names: std::collections::HashSet<String> =
         struct_fields.keys().cloned().collect();
     let mut custom_scalar_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut custom_scalar_info: HashMap<String, (u32, bool)> = HashMap::new();
     for item in &program.items {
         if let Item::TypeDecl(decl) = item {
             custom_type_names.insert(decl.name.clone());
             custom_scalar_names.insert(decl.name.clone());
+            custom_scalar_info.insert(decl.name.clone(), (decl.bits, decl.signed));
         }
     }
     // __fmt__ 沿父链继承：任一祖先声明即让后代走格式化脱糖。
@@ -2921,6 +2953,33 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         }
     }
 
+    fn scalar_info_of_type(ty: &Type, ctx: &NormCtx<'_>) -> Option<(String, (u32, bool))> {
+        let Type::Named(name) = ty else { return None };
+        if !ctx.custom_scalar_names.contains(name) { return None; }
+        ctx.custom_scalar_info.get(name).cloned().map(|info| (name.clone(), info))
+    }
+
+    fn scalar_info_of_expr(
+        expr: &Expr,
+        env: &HashMap<String, Type>,
+        ctx: &NormCtx<'_>,
+    ) -> Option<(String, (u32, bool))> {
+        if let ExprKind::CustomLit { suffix, .. } = &expr.kind {
+            return ctx.custom_scalar_info.iter().find_map(|(name, (bits, signed))| {
+                let lit_suffix = format!("{}{}", if *signed { 'i' } else { 'u' }, bits);
+                (lit_suffix == *suffix).then(|| (name.clone(), (*bits, *signed)))
+            });
+        }
+        match infer_type(expr, env, ctx.methods, ctx.fields) {
+            Some(Type::Named(name)) => scalar_info_of_type(&Type::Named(name), ctx),
+            _ => None,
+        }
+    }
+
+    fn is_builtin_int(ty: &Type) -> bool {
+        matches!(ty, Type::I32 | Type::U8 | Type::I64)
+    }
+
     fn norm_expr(
         expr: &mut Expr,
         env: &HashMap<String, Type>,
@@ -2942,19 +3001,39 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 norm_expr(&mut arg, env, ctx)?;
                 let lhs_ty = infer_type(&object, env, methods, fields);
                 let rhs_ty = infer_type(&arg, env, methods, fields);
-                let is_custom_type = |ty: &Option<Type>| {
-                    matches!(ty, Some(Type::Named(n)) if structs.contains(n))
-                };
-                if is_custom_type(&lhs_ty) {
-                    let Type::Named(type_name) = lhs_ty.clone().unwrap() else {
-                        unreachable!()
-                    };
-                    if methods.lookup(&type_name, operator.method_name()).is_none() {
+                let lhs_scalar = scalar_info_of_expr(&object, env, ctx);
+                let rhs_scalar = scalar_info_of_expr(&arg, env, ctx);
+
+                if let Some((ref type_name, scalar_info)) = lhs_scalar {
+                    if rhs_scalar.as_ref().map(|(n, _)| n) != Some(type_name) {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "自创标量运算不支持与内建整型或其他标量隐式混合：{} {} {}；请写同类型标量（如 a {} b）",
+                                lhs_ty.map(|t| t.to_string()).unwrap_or_else(|| type_name.clone()),
+                                operator.symbol(),
+                                rhs_ty.map(|t| t.to_string()).unwrap_or_else(|| "未知类型".to_owned()),
+                                operator.symbol()
+                            ),
+                        });
+                    }
+                    let Some(info) = methods.lookup(type_name, operator.method_name()) else {
                         return Err(ParseError {
                             pos: expr.pos,
                             message: format!(
                                 "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
                                 type_name, operator.symbol(), operator.method_name(), operator.example()
+                            ),
+                        });
+                    };
+                    if matches!(operator, Operator::Eq | Operator::Ne | Operator::Lt | Operator::Le | Operator::Gt | Operator::Ge)
+                        && info.ret != Some(Type::Bool)
+                    {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "比较运算符 '{}' 对应的方法 '{}' 必须返回 bool",
+                                operator.symbol(), operator.method_name()
                             ),
                         });
                     }
@@ -2964,9 +3043,40 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         args: vec![arg],
                         op: Some(operator),
                     };
-                    return norm_expr(expr, env, ctx);
+                    norm_expr(expr, env, ctx)?;
+                    if !matches!(operator, Operator::Eq | Operator::Ne | Operator::Lt | Operator::Le | Operator::Gt | Operator::Ge) {
+                        let inner = expr.clone();
+                        expr.kind = ExprKind::Cast {
+                            expr: Box::new(inner),
+                            ty: Box::new(Type::Named(type_name.clone())),
+                            src_scalar: None,
+                            dst_scalar: Some(scalar_info),
+                        };
+                    }
+                    return Ok(());
                 }
-                if is_custom_type(&rhs_ty) {
+
+                if let Some(Type::Named(name)) = &lhs_ty {
+                    if structs.contains(name) {
+                        if methods.lookup(name, operator.method_name()).is_none() {
+                            return Err(ParseError {
+                                pos: expr.pos,
+                                message: format!(
+                                    "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
+                                    name, operator.symbol(), operator.method_name(), operator.example()
+                                ),
+                            });
+                        }
+                        expr.kind = ExprKind::MethodCall {
+                            object: Box::new(object),
+                            name: operator.method_name().to_owned(),
+                            args: vec![arg],
+                            op: Some(operator),
+                        };
+                        return norm_expr(expr, env, ctx);
+                    }
+                }
+                if rhs_ty.as_ref().is_some_and(|t| matches!(t, Type::Named(n) if structs.contains(n))) {
                     return Err(ParseError {
                         pos: expr.pos,
                         message: format!(
@@ -2991,7 +3101,49 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
             if let Some(operator) = operator_for_unop(*op) {
                 let mut object = (**operand).clone();
                 norm_expr(&mut object, env, ctx)?;
+                // `-5i7` / `-5u12` 是字面量写法，不是对标量变量调用 `neg`；
+                // 负号直接折进 CustomLit，由既有位宽掩码处理（含 unsigned 回卷）。
+                if matches!(operator, Operator::Neg) {
+                    if let ExprKind::CustomLit { value, suffix } = &object.kind {
+                        let value = value.wrapping_neg();
+                        let suffix = suffix.clone();
+                        expr.kind = ExprKind::CustomLit { value, suffix };
+                        return Ok(());
+                    }
+                }
                 let ty = infer_type(&object, env, methods, fields);
+                if let Some((type_name, scalar_info)) = scalar_info_of_expr(&object, env, ctx) {
+                    if matches!(operator, Operator::Neg) && !scalar_info.1 {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!("无符号自创标量 '{}' 不支持一元负号", type_name),
+                        });
+                    }
+                    if methods.lookup(&type_name, operator.method_name()).is_none() {
+                        return Err(ParseError {
+                            pos: expr.pos,
+                            message: format!(
+                                "类型 '{}' 未定义运算符 '{}' 对应的方法 '{}'；请写 {}",
+                                type_name, operator.symbol(), operator.method_name(), operator.example()
+                            ),
+                        });
+                    }
+                    expr.kind = ExprKind::MethodCall {
+                        object: Box::new(object),
+                        name: operator.method_name().to_owned(),
+                        args: Vec::new(),
+                        op: Some(operator),
+                    };
+                    norm_expr(expr, env, ctx)?;
+                    let inner = expr.clone();
+                    expr.kind = ExprKind::Cast {
+                        expr: Box::new(inner),
+                        ty: Box::new(Type::Named(type_name)),
+                        src_scalar: None,
+                        dst_scalar: Some(scalar_info),
+                    };
+                    return Ok(());
+                }
                 if !matches!(&ty, Some(Type::Named(n)) if structs.contains(n)) {
                     expr.kind = ExprKind::Unary {
                         op: *op,
@@ -3020,6 +3172,33 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 }
             }
         }
+        if let ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar } = &mut expr.kind {
+            norm_expr(inner, env, ctx)?;
+            let src = scalar_info_of_expr(inner, env, ctx);
+            let dst = scalar_info_of_type(ty.as_ref(), ctx);
+            let inner_ty = infer_type(inner, env, methods, fields);
+            let src_builtin = src.is_none()
+                && inner_ty.as_ref().is_some_and(is_builtin_int);
+            let dst_builtin = is_builtin_int(ty.as_ref());
+            if !((src.is_some() && dst_builtin) || (src_builtin && dst.is_some())) {
+                let src_name = src
+                    .as_ref()
+                    .map(|(n, _)| n.clone())
+                    .or_else(|| inner_ty.as_ref().map(|t| t.to_string()))
+                    .unwrap_or_else(|| "未知类型".to_owned());
+                return Err(ParseError {
+                    pos: expr.pos,
+                    message: format!(
+                        "as 仅支持内建整型(i32/u8/i64) ↔ 自创标量：不支持 '{}' as '{}'（float/string/struct/class 与标量间不可 as）",
+                        src_name,
+                        ty
+                    ),
+                });
+            }
+            *src_scalar = src.map(|(_, info)| info);
+            *dst_scalar = dst.map(|(_, info)| info);
+            return Ok(());
+        }
         match &mut expr.kind {
             ExprKind::MethodCall { object, name, args, op } => {
                 let origin = *op;
@@ -3027,10 +3206,15 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                 for a in args.iter_mut() {
                     norm_expr(a, env, ctx)?;
                 }
-                let receiver = infer_type(object, env, methods, fields).ok_or_else(|| ParseError {
-                    pos: expr.pos,
-                    message: format!("无法确定方法调用 '{}' 的接收者类型", name),
-                })?;
+                // 自创标量字面量的 infer_type 仍是 i32（物理槽），需按后缀恢复其标量身份，
+                // 否则 `1u12 + 2u12` 脱糖后会被当成 i32 方法调用。
+                let receiver = match scalar_info_of_expr(object, env, ctx) {
+                    Some((scalar_name, _)) => Type::Named(scalar_name),
+                    None => infer_type(object, env, methods, fields).ok_or_else(|| ParseError {
+                        pos: expr.pos,
+                        message: format!("无法确定方法调用 '{}' 的接收者类型", name),
+                    })?,
+                };
                 // Vec 内置方法：len / get / push / set（不占 impl 机制）。
                 if let Type::Vec(_) = &receiver {
                     let builtin = match name.as_str() {
@@ -3333,6 +3517,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
         structs: &custom_type_names,
         fmt_methods: &fmt_methods,
         custom_scalar_names: &custom_scalar_names,
+        custom_scalar_info: &custom_scalar_info,
         defaults: &defaults,
     };
     let empty = HashMap::new();
