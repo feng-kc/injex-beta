@@ -1,17 +1,142 @@
-// 标准库最小根库：沿用现有“库 = 宏包装内建”的 .ixlib 机制，不引入新语法、不新开 dispatch。
+// 标准库根库：沿用现有“库 = 宏包装内建”的 .ixlib 机制，不引入新语法、不新开 dispatch。
 // 由 `injex build --lib tests/libsrc/dll.ix -o <dir>/dll.ixlib` 打包；
 // 子模块族用宏名前缀登记：math_ / str_ / int_。
 // 说明：.ixlib 当前只存宏 token 流，不含可执行函数体；根库声明子模块的 manifest 元数据属格式 v2，挂账。
+//
+// 宏形态：
+// - 能直接包装既有内建/运算符的，展开为表达式（math_abs/math_min 例外见下）；
+// - 需要循环/边界检查的，沿用第一批 stream.ixlib 的“输出变量”模板：`dll::f!(..., out)`；
+//   这是本仓库既有宏库惯例，不是新函数值/闭包设施。
 
+// ---- math 子模块 -----------------------------------------------------------
 macro_rules! math_abs   { ($x:expr) => { math_abs($x) } }
 macro_rules! math_floor { ($x:expr) => { math_floor($x) } }
 macro_rules! math_ceil  { ($x:expr) => { math_ceil($x) } }
 macro_rules! math_sqrt  { ($x:expr) => { math_sqrt($x) } }
 macro_rules! math_pow   { ($a:expr, $b:expr) => { math_pow($a, $b) } }
 
-macro_rules! str_len  { ($s:expr) => { strlen($s) } }
-macro_rules! str_trim { ($s:expr) => { str_trim($s) } }
-macro_rules! str_find { ($s:expr, $sub:expr) => { str_find($s, $sub) } }
+macro_rules! math_min {
+    ($a:expr, $b:expr, $out:expr) => {
+        if ($a < $b) { $out = $a; } else { $out = $b; }
+    }
+}
+macro_rules! math_max {
+    ($a:expr, $b:expr, $out:expr) => {
+        if ($a > $b) { $out = $a; } else { $out = $b; }
+    }
+}
+macro_rules! math_round {
+    ($x:expr, $out:expr) => {
+        if ($x >= 0.0) { $out = math_floor($x + 0.5); }
+        else { $out = math_ceil($x - 0.5); }
+    }
+}
+macro_rules! math_sign {
+    ($x:expr, $out:expr) => {
+        if ($x > 0.0) { $out = 1.0; }
+        else {
+            if ($x < 0.0) { $out = -1.0; } else { $out = 0.0; }
+        }
+    }
+}
 
+// ---- string 子模块 ---------------------------------------------------------
+macro_rules! str_len     { ($s:expr) => { strlen($s) } }
+macro_rules! str_trim    { ($s:expr) => { str_trim($s) } }
+macro_rules! str_find    { ($s:expr, $sub:expr) => { str_find($s, $sub) } }
+macro_rules! str_split   { ($s:expr, $sep:expr) => { str_split($s, $sep) } }
+macro_rules! str_concat  { ($a:expr, $b:expr) => { $a + $b } }
+macro_rules! str_substring { ($s:expr, $start:expr, $len:expr) => { str_slice($s, $start, $start + $len) } }
+macro_rules! str_contains { ($s:expr, $sub:expr) => { str_find($s, $sub) != -1 } }
+macro_rules! str_starts_with { ($s:expr, $prefix:expr) => { str_find($s, $prefix) == 0 } }
+macro_rules! str_ends_with {
+    ($s:expr, $suffix:expr) => {
+        str_find($s, $suffix) == strlen($s) - strlen($suffix)
+    }
+}
+
+macro_rules! str_upper {
+    ($s:expr, $out:expr) => {
+        let __up_bytes: Vec<u8> = str_bytes($s);
+        let __up_i: i32 = 0;
+        while (__up_i < __up_bytes.len()) {
+            let __up_b: u8 = __up_bytes.get(__up_i);
+            let __up_n: i32 = u8_to_i32(__up_b);
+            if (__up_n >= 97 && __up_n <= 122) {
+                __up_bytes.set(__up_i, i32_to_u8(__up_n - 32));
+            }
+            __up_i = __up_i + 1;
+        }
+        $out = str_from_bytes(__up_bytes);
+    }
+}
+
+macro_rules! str_lower {
+    ($s:expr, $out:expr) => {
+        let __low_bytes: Vec<u8> = str_bytes($s);
+        let __low_i: i32 = 0;
+        while (__low_i < __low_bytes.len()) {
+            let __low_b: u8 = __low_bytes.get(__low_i);
+            let __low_n: i32 = u8_to_i32(__low_b);
+            if (__low_n >= 65 && __low_n <= 90) {
+                __low_bytes.set(__low_i, i32_to_u8(__low_n + 32));
+            }
+            __low_i = __low_i + 1;
+        }
+        $out = str_from_bytes(__low_bytes);
+    }
+}
+
+macro_rules! str_replace {
+    ($s:expr, $from:expr, $to:expr, $out:expr) => {
+        let __rep_src: string = $s;
+        let __rep_from: string = $from;
+        let __rep_to: string = $to;
+        if (strlen(__rep_from) == 0) {
+            throw InvalidArgument { message: "str_replace: from 不能为空" };
+        } else {
+            let __rep_result: string = "";
+            let __rep_i: i32 = 0;
+            while (__rep_i < strlen(__rep_src)) {
+                if (str_find(str_slice(__rep_src, __rep_i, strlen(__rep_src)), __rep_from) == 0) {
+                    __rep_result = __rep_result + __rep_to;
+                    __rep_i = __rep_i + strlen(__rep_from);
+                } else {
+                    __rep_result = __rep_result + str_slice(__rep_src, __rep_i, __rep_i + 1);
+                    __rep_i = __rep_i + 1;
+                }
+            }
+            $out = __rep_result;
+        }
+    }
+}
+
+macro_rules! str_join {
+    ($parts:expr, $sep:expr, $out:expr) => {
+        let __join_i: i32 = 0;
+        let __join_result: string = "";
+        while (__join_i < $parts.len()) {
+            if (__join_i > 0) { __join_result = __join_result + $sep; }
+            __join_result = __join_result + $parts.get(__join_i);
+            __join_i = __join_i + 1;
+        }
+        $out = __join_result;
+    }
+}
+
+// ---- int 子模块 ------------------------------------------------------------
 macro_rules! int_to_string { ($x:expr) => { to_string($x) } }
+macro_rules! int_parse     { ($s:expr) => { parse_i32($s) } }
 macro_rules! int_parse_i32 { ($s:expr) => { parse_i32($s) } }
+macro_rules! int_parse_i64 { ($s:expr) => { parse_i64($s) } }
+macro_rules! int_parse_f64 { ($s:expr) => { parse_f64($s) } }
+
+macro_rules! int_abs {
+    ($x:expr, $out:expr) => {
+        if ($x == -2147483648) {
+            throw InvalidArgument { message: "int_abs: i32::MIN 溢出" };
+        } else {
+            if ($x < 0) { $out = 0 - $x; } else { $out = $x; }
+        }
+    }
+}

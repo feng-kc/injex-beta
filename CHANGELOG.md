@@ -11,6 +11,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
   调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
 
+### Added（标准库批次 1：纯函数）
+
+- `dll.ixlib` 补齐 math / string / intutil 纯函数宏：`math_abs/min/max/pow/sqrt/floor/ceil/round/sign`、
+  `str_len/substring/concat/trim/upper/lower/contains/replace/split/join/starts_with/ends_with`、
+  `int_to_string/int_parse/int_parse_i32/i64/f64/int_abs`。全部沿用现有内建与语句模板，不新增内建或 dispatch。
+- 需要循环/边界检查的宏沿用既有 `stream.ixlib` 输出变量模板（`dll::f!(..., out)`），避免新语法面。
+- `stdlib_pure_smoke.rs` 三端逐函数对拍：`13_stdlib_pure.ix` 覆盖 27 项正例，`14_stdlib_pure_neg.ix` 覆盖
+  `abs(i32::MIN)`、非数字 parse、substring 越界三类负例，错误统一走可 catch 的 `InvalidArgument`，不外泄 LLVM/WASM 校验原文。
+
 ### Added（标准库批次 0：盘点与 .ixlib 骨架）
 
 - 新增 `docs/STDLIB.md` 基线盘点表：按实现/测试/docs 三态登记现有内建函数、源码库宏与待增量项。
