@@ -11,6 +11,14 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
   调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
 
+### Added（标准库批次 2：容器工具）
+
+- `dll.ixlib` 新增 `vec_reverse_i32!(v)`、`vec_contains_i32!(v, x, out)`、`vec_index_of_i32!(v, x, out)`，
+  仅用既有 `Vec.get/set/len` 与循环模板，不支持函数值/闭包，三端逐项对拍。
+- `map/filter/reduce` 按任务书前置检查砍掉：当前语言无函数值传参，硬做会牵出语法设计拍板；
+  挂账等待用户拍板。既有 `stream.ixlib` 的固定模板宏不重复造。
+- 泛型版 `Vec<T>` 容器工具同样挂账（需泛型/类型系统升级）。
+
 ### Added（标准库批次 1：纯函数）
 
 - `dll.ixlib` 补齐 math / string / intutil 纯函数宏：`math_abs/min/max/pow/sqrt/floor/ceil/round/sign`、

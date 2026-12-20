@@ -140,3 +140,44 @@ macro_rules! int_abs {
         }
     }
 }
+
+// ---- vec 子模块（i32 特化；泛型/函数值传参未落地，按任务书挂账） ----------
+macro_rules! vec_reverse_i32 {
+    ($v:expr) => {
+        let __vrevi: i32 = 0;
+        let __vrevj: i32 = $v.len() - 1;
+        while (__vrevi < __vrevj) {
+            let __vrevtmp: i32 = $v.get(__vrevi);
+            $v.set(__vrevi, $v.get(__vrevj));
+            $v.set(__vrevj, __vrevtmp);
+            __vrevi = __vrevi + 1;
+            __vrevj = __vrevj - 1;
+        }
+    }
+}
+
+macro_rules! vec_contains_i32 {
+    ($v:expr, $x:expr, $out:expr) => {
+        let __vconti: i32 = 0;
+        let __vcontfound: bool = false;
+        while (__vconti < $v.len()) {
+            if ($v.get(__vconti) == $x) { __vcontfound = true; }
+            __vconti = __vconti + 1;
+        }
+        $out = __vcontfound;
+    }
+}
+
+macro_rules! vec_index_of_i32 {
+    ($v:expr, $x:expr, $out:expr) => {
+        let __vidxi: i32 = 0;
+        let __vidxfound: i32 = -1;
+        while (__vidxi < $v.len()) {
+            if ($v.get(__vidxi) == $x) {
+                __vidxfound = __vidxi;
+            }
+            __vidxi = __vidxi + 1;
+        }
+        $out = __vidxfound;
+    }
+}

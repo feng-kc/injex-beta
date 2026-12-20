@@ -1,0 +1,24 @@
+// 示例 15：批次 2 容器工具（i32 特化，无闭包）。
+// map/filter/reduce 需要函数值传参，按任务书挂账；既有 stream.ixlib 的固定模板宏不重复造。
+
+import "dll";
+
+fn main() {
+    let nums: Vec<i32> = [1, 2, 3, 4];
+    dll::vec_reverse_i32!(nums);
+    print(nums.get(0), nums.get(1), nums.get(2), nums.get(3));
+
+    let has: bool = false;
+    dll::vec_contains_i32!(nums, 3, has);
+    print(has);
+    let missing: bool = true;
+    dll::vec_contains_i32!(nums, 9, missing);
+    print(missing);
+
+    let idx: i32 = -1;
+    dll::vec_index_of_i32!(nums, 2, idx);
+    print(idx);
+    let miss_idx: i32 = 0;
+    dll::vec_index_of_i32!(nums, 9, miss_idx);
+    print(miss_idx);
+}
