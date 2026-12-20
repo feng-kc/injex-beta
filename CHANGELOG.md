@@ -11,6 +11,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
   候选清单歧义报错与三端对拍口径。实施微调（parser 产出带 `implicit: true` 的 AST Cast、IR 校验直接边并登记物理类型、
   调度简化为精确匹配 > 直接边两层）见 `docs/CUSTOM_SCALAR_DECISIONS.md` 第 1c 项细则 5 实施注。
 
+### Added（标准库批次 3：格式化最小版）
+
+- `dll.ixlib` 新增 `format_0/1/2/3!`：`{}` 占位符按顺序逐个替换，最多 3 个值，不修改 `print` 语法。
+- 值先经 `fmt_i32/i64/u8/f64/bool!` 转字符串；自定义类型用 `fmt_hook!(v)` 调用既有 `__fmt__` 方法，
+  不新开钩子特性。超限占位符数按任务书挂账，不在此批扩张。
+- `stdlib_format_smoke.rs` 三端对拍：纯文本、内建值、bool 与自定义 `__fmt__` 四类样例输出一致。
+
 ### Added（标准库批次 2：容器工具）
 
 - `dll.ixlib` 新增 `vec_reverse_i32!(v)`、`vec_contains_i32!(v, x, out)`、`vec_index_of_i32!(v, x, out)`，
