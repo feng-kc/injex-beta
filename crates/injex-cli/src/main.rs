@@ -1033,6 +1033,23 @@ fn static_typecheck(file: &Path, program: &injex_parser::Program) -> Result<(), 
     Ok(())
 }
 
+/// 非 native exe 后端遇到 `extern fn` 时，在 IR 阶段给中文诊断。
+fn ensure_extern_native(names: Vec<String>, backend: &str, file: &Path) -> Result<(), AppError> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::Located {
+        file: file.to_path_buf(),
+        pos: injex_lexer::Position::new(1, 1),
+        category: "IR 错误",
+        message: format!(
+            "extern fn 仅 native exe 后端支持：{}；当前后端：{}",
+            names.join(", "),
+            backend
+        ),
+    })
+}
+
 /// 读取、词法分析、语法分析并执行一个 `.ix` 文件，返回 `print` 的输出行。
 fn run_file(
     file: &Path,
@@ -1043,6 +1060,15 @@ fn run_file(
 ) -> Result<Vec<String>, AppError> {
     ensure_file_exists(file)?;
     let program = parse_source_with_libs(file, lib_paths, verbose)?;
+    let extern_names: Vec<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ExternFn(f) => Some(f.name.clone()),
+            _ => None,
+        })
+        .collect();
+    ensure_extern_native(extern_names, "解释器", file)?;
     if typecheck {
         static_typecheck(file, &program)?;
     }
@@ -1076,6 +1102,19 @@ fn build_file(
     verbose: bool,
 ) -> Result<(), AppError> {
     let module = lower_file(file, lib_paths, verbose)?;
+    if mode != BuildMode::Exe {
+        let backend = match mode {
+            BuildMode::Pkg => "WASM",
+            BuildMode::Elf => "ELF",
+            BuildMode::MachO => "Mach-O",
+            BuildMode::Exe => unreachable!(),
+        };
+        ensure_extern_native(
+            module.externs.iter().map(|e| e.name.clone()).collect(),
+            backend,
+            file,
+        )?;
+    }
 
     if mode == BuildMode::Pkg {
         let out = output.unwrap_or_else(|| {

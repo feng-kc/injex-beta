@@ -160,6 +160,23 @@ fn main() {
 
 源码库导出的是纯 Injex 项，三端保持一致；真正的 OS API 调用仍由 `ext` 库按单后端承诺处理。
 
+### `extern fn` 声明
+
+顶层 `extern fn` 声明外部函数，只有 native exe 后端承诺实际调用：
+
+```injex
+extern fn GetStdHandle(which: i32) -> i64;
+
+fn main() {
+    let h: i64 = GetStdHandle(-11);
+    if (h != 0i64) { print("called"); }
+}
+```
+
+第一期只支持标量与字符串指针传值，不传 struct/Vec 按值，也没有函数值参数。解释器、WASM、ELF、Mach-O
+遇到 `extern fn` 时在 IR 阶段报中文诊断：`extern fn 仅 native exe 后端支持：...；当前后端：...`；
+不生成 LLVM 校验原文。MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只构建、不运行）。
+
 ### 搜索顺序
 
 | 优先级 | 搜索根 | 示例候选（import `macro/math`） |

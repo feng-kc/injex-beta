@@ -32,6 +32,8 @@
 | ISSUE-26 | 诊断修正建议机制缺失，建议类文本散落在错误主文 | **开放**（与 ISSUE-12 合并排期，统一错误码 + span + suggestion） |
 | ISSUE-27 | 解释器不支持 i64 算术（add/sub/mul/div/rem/比较/neg） | **已修复**（三端 i64 对拍） |
 | ISSUE-28 | ext 系列库仅承诺单后端，非承诺端能力待扩展 | **开放**（有意收窄；WinApi 已落地库内自撤，见 `EXT_LIBRARIES.md`） |
+| ISSUE-29 | 函数值/闭包传参未支持，WinApi 回调无法表达 | **开放**（窗口第二期入场券；`lpfnWndProc` 必需） |
+| ISSUE-30 | C ABI 结构体布局未支持，Win32 结构体无法按值传参 | **开放**（窗口第二期入场券；`WNDCLASS` 必需，需布局 v2） |
 
 ---
 
@@ -645,6 +647,16 @@
   `winapi_smoke.rs` 对拍的是撤载行为，不是 Windows 调用本身。
 - **后续挂账**：通用 `extern` / 动态加载 / call conv；`Bool`/`Str` 直接作为 Win32 ABI 类型；
   ext 库自带函数体（`.ixlib` 格式 v2）；macOS/Linux 对标平台 API 库。
+
+## ISSUE-29：函数值/闭包传参未支持（窗口第二期入场券）
+
+- **影响**：无法把 Injex 函数作为值传给外部 API，`lpfnWndProc` 回调不可表达。
+- **状态/目标版本**：**开放**。第一期 `extern fn` 只支持标量与字符串指针；函数值传参会牵出语法与调用约定拍板，不实施。
+
+## ISSUE-30：C ABI 结构体布局未支持（窗口第二期入场券）
+
+- **影响**：`WNDCLASS` 等 Win32 结构体无法按值传给外部 API；当前 struct 是 Injex 规范槽位，不等于 C 物理布局。
+- **状态/目标版本**：**开放**。需要布局 v2 与 ABI 拍板；第一期 MessageBoxA demo 完全绕开结构体传参。
 
 ## 备注
 

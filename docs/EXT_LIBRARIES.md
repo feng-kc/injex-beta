@@ -78,7 +78,17 @@ injex run examples/18_winapi_probe.ix --lib-path <dir>
 
 ## 5. 挂账
 
-- 通用 `extern` 语法、动态库加载、call conv 参数。
+- 通用 `extern` 语法增强：动态库加载、call conv 参数、按库名自动链接（第一期只做静态 `extern fn` + 标量/指针）。
 - `Bool` / `Str` 直接作为 Win32 ABI 类型（需 ABI 与布局 v2 拍板）。
 - ext 库自带函数体 / 外部声明（`.ixlib` 格式 v2）。
 - macOS/Linux native 的真实平台 API 库（如 X11/WinApi 对标能力）。
+
+### 窗口第二期入场券
+
+以下两项必须同时完成，才进入“真窗口 + 消息循环”：
+
+1. **函数值/闭包传参**：`lpfnWndProc` 回调必需；当前语言无函数值，硬做会牵出语法拍板。
+2. **C ABI 结构体布局**：`WNDCLASS` 按值传参必需；当前 struct 是 Injex 规范槽位（逻辑布局），
+   与 Win32 物理布局不同，需要布局 v2 与 ABI 拍板。
+
+第一期仅做 MessageBoxA 级别的标量 + 字符串指针调用，完全绕开结构体与回调。

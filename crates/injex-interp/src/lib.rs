@@ -118,6 +118,8 @@ type Scope = HashMap<String, Value>;
 /// 树遍历解释器。
 pub struct Interpreter {
     funcs: HashMap<String, FnDecl>,
+    /// 外部函数名：解释器不承诺调用，命中时给事实性诊断。
+    externs: HashSet<String>,
     structs: HashMap<String, StructDef>,
     /// 规范布局注册表；`size_of()` 与字段槽位索引的唯一来源。
     struct_infos: Vec<injex_ir::StructInfo>,
@@ -182,6 +184,15 @@ impl Interpreter {
             }
         }
 
+        let externs: HashSet<String> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ExternFn(f) => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect();
+
         let mut structs = HashMap::new();
         for item in &program.items {
             if let Item::Struct(def) = item {
@@ -195,6 +206,7 @@ impl Interpreter {
             injex_ir::collect_struct_infos_with_customs(program, &custom_scalars).unwrap_or_default();
         let mut interp = Self {
             funcs,
+            externs,
             structs,
             struct_infos,
             custom_scalars,
@@ -1075,6 +1087,12 @@ impl Interpreter {
                 }
                 if injex_std::is_symbiosis_api(name) {
                     return self.call_symbiosis(name, &values, expr.pos);
+                }
+                if self.externs.contains(name) {
+                    return Err(RuntimeError {
+                        pos: expr.pos,
+                        message: format!("extern fn '{}' 仅 native 后端支持", name),
+                    });
                 }
                 let f = self.funcs.get(name).cloned().ok_or_else(|| RuntimeError {
                     pos: expr.pos,

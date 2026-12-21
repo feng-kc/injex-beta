@@ -523,6 +523,8 @@ pub enum Item {
     Var(VarDecl),
     /// 函数声明。
     Fn(FnDecl),
+    /// 外部函数声明：仅 native exe 后端可调用。
+    ExternFn(FnDecl),
     /// `macro_rules!` 定义；展开前收集，最终 Program 中不会保留。
     Macro(MacroDef),
 }
@@ -721,10 +723,11 @@ impl Parser {
                 Ok(vec![Item::Var(decl)])
             }
             TokenKind::Fn => Ok(vec![Item::Fn(self.parse_fn_decl()?)]),
+            TokenKind::KwExtern => Ok(vec![Item::ExternFn(self.parse_extern_fn_decl()?)]),
             other => Err(ParseError {
                 pos,
                 message: format!(
-                    "顶层只支持 import / permission / type / struct / class / impl / let / const / fn，发现 {}",
+                    "顶层只支持 import / permission / type / struct / class / impl / let / const / fn / extern fn，发现 {}",
                     other
                 ),
             }),
@@ -1118,6 +1121,51 @@ impl Parser {
             params,
             ret,
             body,
+            pos,
+            caller_forwarding: false,
+        })
+    }
+
+    fn parse_extern_fn_decl(&mut self) -> Result<FnDecl, ParseError> {
+        let pos = self.peek_pos();
+        self.bump(); // extern
+        self.expect(&TokenKind::Fn)?;
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::LParen)?;
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let ppos = self.peek_pos();
+                let (pname, _) = self.expect_ident()?;
+                if pname == "self" {
+                    return Err(ParseError {
+                        pos: ppos,
+                        message: "extern fn 不接受 self 参数".to_owned(),
+                    });
+                }
+                self.expect(&TokenKind::Colon)?;
+                params.push(Param {
+                    name: pname,
+                    ty: self.parse_type()?,
+                    pos: ppos,
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.expect(&TokenKind::Semicolon)?;
+        Ok(FnDecl {
+            name,
+            params,
+            ret,
+            body: Block { stmts: Vec::new() },
             pos,
             caller_forwarding: false,
         })

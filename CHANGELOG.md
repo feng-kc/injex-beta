@@ -5,6 +5,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（WinApi 第一期）
+
+- 新增 `extern fn` 顶层声明与标量/字符串指针调用，仅 native exe 承诺实际调用；
+  解释器、WASM、ELF、Mach-O 在 IR 阶段给中文诊断 `extern fn 仅 native exe 后端支持：...`。
+- 新增 `examples/19_extern_message_box.ix` 作为 MessageBoxA 手动 demo（自动化只构建、不运行）；
+  `examples/20_extern_get_std_handle.ix` 与 `extern_fn_smoke.rs` 覆盖 native 实际调用与非 native 拒绝。
+- `ext/windows/winapi` 的 `available!` 探测与撤载行为继续三端对拍；窗口第二期入场券（函数值/闭包、
+  C ABI 结构体布局）登记为 ISSUE-29 / ISSUE-30。
+
 ### Added（源码库导出面扩展）
 
 - 源码库导出面从顶层 `fn` 扩到 `struct` / `class` / `impl` / `type` / `const`，统一以 `库名::名字` 注入；

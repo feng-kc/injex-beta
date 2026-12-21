@@ -525,6 +525,14 @@ pub struct BasicBlock {
     pub term: Option<Terminator>,
 }
 
+/// 外部函数声明（仅 native exe 后端承诺实际调用）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternDecl {
+    pub name: String,
+    pub params: Vec<IrType>,
+    pub ret: IrType,
+}
+
 /// 函数定义。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
@@ -566,6 +574,8 @@ pub struct Global {
 pub struct Module {
     /// 函数列表。
     pub functions: Vec<Function>,
+    /// 外部函数声明（仅 native exe 使用）。
+    pub externs: Vec<ExternDecl>,
     /// 全局变量列表。
     pub globals: Vec<Global>,
     /// 字符串常量池。
@@ -797,8 +807,26 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         .collect();
 
     // 2. 收集函数签名（含 impl 方法，名字已由 parser 修饰）。
+    let mut externs: Vec<ExternDecl> = Vec::new();
+    for item in &program.items {
+        if let Item::ExternFn(f) = item {
+            let params = f
+                .params
+                .iter()
+                .map(|p| to_ir_type(&p.ty, &structs, &customs))
+                .collect::<Result<Vec<_>, _>>()?;
+            let ret = match &f.ret {
+                Some(t) => to_ir_type(t, &structs, &customs)?,
+                None => IrType::Void,
+            };
+            externs.push(ExternDecl { name: f.name.clone(), params, ret });
+        }
+    }
     let effective = effective_functions(program);
     let mut sigs: HashMap<String, (Vec<IrType>, IrType)> = HashMap::new();
+    for ext in &externs {
+        sigs.insert(ext.name.clone(), (ext.params.clone(), ext.ret.clone()));
+    }
     for f in &effective {
         let params = f
             .params
@@ -818,6 +846,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         .filter(|f| f.caller_forwarding || block_contains_caller(&f.body))
         .map(|f| f.name.clone())
         .collect();
+    let extern_names: HashSet<String> = externs.iter().map(|e| e.name.clone()).collect();
 
     let mut strings: Vec<String> = Vec::new();
     // 异常类名率先写入字符串池，使 exception_name_string_ids 索引稳定
@@ -929,12 +958,14 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             current_caller_param: None,
             current_forwarding: f.caller_forwarding,
             caller_users: &caller_users,
+            extern_names: &extern_names,
         };
         functions.push(lowerer.lower_fn(f)?);
     }
 
     Ok(Module {
         functions,
+        externs,
         globals,
         strings,
         structs,
@@ -1156,6 +1187,8 @@ struct FnLowerer<'a> {
     current_forwarding: bool,
     /// 真正需要 caller 值的被调函数集合；其余调用注入空串以节省 wasm 字符串槽。
     caller_users: &'a HashSet<String>,
+    /// 外部函数名：调用不注入隐藏 caller 参数。
+    extern_names: &'a HashSet<String>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -2052,7 +2085,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 // 用户函数（非入口 main）：实参求值完成后、调用指令前静态注入直接调用者名。
                 // 源码库包装函数转发其收到的名字，使库内 caller() 看到真正的用户调用者。
-                if sym_sig.is_none() && name != "main" {
+                if sym_sig.is_none() && name != "main" && !self.extern_names.contains(name) {
                     let caller = if self.current_forwarding {
                         Operand::Var(
                             self.current_caller_param

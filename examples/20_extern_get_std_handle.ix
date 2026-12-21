@@ -1,0 +1,9 @@
+// extern fn 自动化 fixture：使用 GetStdHandle 避免弹窗阻塞。
+// Windows native exe 实际调用；解释器/WASM 在 IR 阶段拒绝。
+
+extern fn GetStdHandle(which: i32) -> i64;
+
+fn main() {
+    let h: i64 = GetStdHandle(-11); // STD_OUTPUT_HANDLE
+    if (h != 0i64) { print("called"); } else { print("zero"); }
+}

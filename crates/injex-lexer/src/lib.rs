@@ -116,6 +116,8 @@ pub enum TokenKind {
     KwType,
     /// `as`（显式类型转换；码值 74）
     KwAs,
+    /// `extern`（外部函数声明；码值 75）
+    KwExtern,
 
     /// `+`
     Plus,
@@ -231,6 +233,7 @@ impl fmt::Display for TokenKind {
             TokenKind::KwConst => write!(f, "`const`"),
             TokenKind::KwType => write!(f, "`type`"),
             TokenKind::KwAs => write!(f, "`as`"),
+            TokenKind::KwExtern => write!(f, "`extern`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -351,6 +354,7 @@ impl TokenKind {
             TokenKind::Shr => 72,
             TokenKind::Float(_) => 73,
             TokenKind::KwAs => 74,
+            TokenKind::KwExtern => 75,
         }
     }
 
@@ -435,6 +439,7 @@ impl TokenKind {
             72 => TokenKind::Shr,
             73 => TokenKind::Float(0), // +0.0 的 bits
             74 => TokenKind::KwAs,
+            75 => TokenKind::KwExtern,
             _ => return None,
         })
     }
@@ -862,6 +867,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "const" => TokenKind::KwConst,
         "type" => TokenKind::KwType,
         "as" => TokenKind::KwAs,
+        "extern" => TokenKind::KwExtern,
         _ => return None,
     })
 }

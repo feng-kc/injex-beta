@@ -50,7 +50,8 @@ use inkwell::values::{
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
 use injex_ir::{
-    BinOp, BlockId, Instr, IrType, Module as IxModule, Operand, StructInfo, Terminator, UnOp, VarId,
+    BinOp, BlockId, ExternDecl, Instr, IrType, Module as IxModule, Operand, StructInfo, Terminator,
+    UnOp, VarId,
 };
 use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
 
@@ -293,8 +294,10 @@ fn declare_winapi_externs<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     let ptr = ctx.ptr_type(AddressSpace::default()).into();
     module.add_function(
         "MessageBoxA",
-        ctx.i32_type()
-            .fn_type(&[ptr, ptr, ctx.i32_type().into()], false),
+        ctx.i32_type().fn_type(
+            &[ctx.i64_type().into(), ptr, ptr, ctx.i32_type().into()],
+            false,
+        ),
         Some(Linkage::External),
     );
     module.add_function(
@@ -302,6 +305,30 @@ fn declare_winapi_externs<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         ctx.i64_type().fn_type(&[ctx.i32_type().into()], false),
         Some(Linkage::External),
     );
+}
+
+/// 声明源码 `extern fn` 对应的外部符号；已由 WinApi 内建声明的同名符号跳过。
+fn declare_externs<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    externs: &[ExternDecl],
+) {
+    for ext in externs {
+        if module.get_function(&ext.name).is_some() {
+            continue;
+        }
+        let params: Vec<BasicMetadataTypeEnum<'ctx>> = ext
+            .params
+            .iter()
+            .map(|ty| ir_basic_type(ctx, ty).into())
+            .collect();
+        let fn_ty = if ext.ret == IrType::Void {
+            ctx.void_type().fn_type(&params, false)
+        } else {
+            ir_basic_type(ctx, &ext.ret).fn_type(&params, false)
+        };
+        module.add_function(&ext.name, fn_ty, Some(Linkage::External));
+    }
 }
 
 /// 字符串内建 callee → native 侧 LLVM IR helper 名。
@@ -889,6 +916,7 @@ fn build_module<'ctx>(
     declare_str_runtime(ctx, &module);
     declare_math_libm(ctx, &module);
     declare_winapi_externs(ctx, &module);
+    declare_externs(ctx, &module, &ix.externs);
     let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
     define_str_concat(ctx, &module, &builder)?;
@@ -1059,12 +1087,15 @@ fn lower_instr<'ctx>(
                     let fv = module.get_function(symbol).ok_or_else(|| {
                         CodegenError { message: format!("WinApi 符号 {} 未声明", symbol) }
                     })?;
-                    let call_args: Vec<BasicMetadataValueEnum<'ctx>> = args
+                    let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = args
                         .iter()
                         .map(|a| {
                             lower_operand(ctx, a, values, string_ptrs).map(BasicMetadataValueEnum::from)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    if symbol == "MessageBoxA" {
+                        call_args.insert(0, ctx.i64_type().const_zero().into());
+                    }
                     let call = builder
                         .build_call(fv, &call_args, &format!("call_{}", symbol))
                         .map_err(builder_err)?;

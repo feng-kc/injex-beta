@@ -1,0 +1,12 @@
+// 手动 demo：MessageBoxA 弹窗（仅 Windows native exe）。
+// 不纳入自动 smoke：MessageBoxA 会阻塞等待用户点击。
+//
+//   injex build examples/19_extern_message_box.ix -m exe -o message_box.exe
+//   .\message_box.exe
+
+extern fn MessageBoxA(hwnd: i64, text: string, caption: string, flags: i32) -> i32;
+
+fn main() {
+    let r: i32 = MessageBoxA(0i64, "Hello from Injex", "WinApi", 0);
+    print(r);
+}
