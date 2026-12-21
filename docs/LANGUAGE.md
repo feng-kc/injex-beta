@@ -174,8 +174,9 @@ fn main() {
 ```
 
 第一期只支持标量与字符串指针传值，不传 struct/Vec 按值，也没有函数值参数。解释器、WASM、ELF、Mach-O
-遇到 `extern fn` 时在 IR 阶段报中文诊断：`extern fn 仅 native exe 后端支持：...；当前后端：...`；
-不生成 LLVM 校验原文。MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只构建、不运行）。
+遇到 `extern fn` 时在 IR 阶段报中文诊断：`extern fn 仅 native 后端支持：...；当前后端：...`；
+不生成 LLVM 校验原文。MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只构建、不运行），
+第一期只传 ANSI 字符串指针且仅 ASCII；宽字符/W 系列 API 与编码转换挂账。
 
 ### 搜索顺序
 

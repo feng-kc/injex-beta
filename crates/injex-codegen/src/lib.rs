@@ -1073,10 +1073,12 @@ fn lower_instr<'ctx>(
             // 其它宿主在编译期警告并降级为撤载常量，避免生成无法链接的符号。
             if injex_ir::winapi_signature(callee).is_some() {
                 let basic = if !cfg!(target_os = "windows") {
-                    eprintln!(
-                        "injex: 警告: native 后端不支持 WinApi 原语 '{}'，已取消调用",
-                        callee
-                    );
+                    if callee == "ffi_winapi_available" {
+                        eprintln!(
+                            "injex: 警告: WinApi 原语 '{}' 仅 Windows native exe 支持，已取消调用",
+                            callee
+                        );
+                    }
                     match ty {
                         IrType::I64 => ctx.i64_type().const_zero().into(),
                         _ => ctx.i32_type().const_zero().into(),

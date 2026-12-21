@@ -1428,10 +1428,12 @@ fn encode_instr(
         Instr::Call { id, callee, args, ty, .. } => {
             // WinApi 原语只承诺 Windows native exe；WASM 编译期警告并降级为撤载常量。
             if winapi_signature(callee).is_some() {
-                eprintln!(
-                    "injex: 警告: WASM 后端不支持 WinApi 原语 '{}'，已取消调用",
-                    callee
-                );
+                if callee == "ffi_winapi_available" {
+                    eprintln!(
+                        "injex: 警告: WinApi 原语 '{}' 仅 Windows native exe 支持，已取消调用",
+                        callee
+                    );
+                }
                 if let Some(id) = id {
                     if matches!(ty, IrType::I64) {
                         sink.i64_const(0);

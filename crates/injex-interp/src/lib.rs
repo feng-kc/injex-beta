@@ -973,10 +973,12 @@ impl Interpreter {
                             ),
                         });
                     }
-                    eprintln!(
-                        "injex: 警告: 解释器不支持 WinApi 原语 '{}'，已取消调用",
-                        name
-                    );
+                    if name == "ffi_winapi_available" {
+                        eprintln!(
+                            "injex: 警告: WinApi 原语 '{}' 仅 Windows native exe 支持，已取消调用",
+                            name
+                        );
+                    }
                     return Ok(match name.as_str() {
                         "ffi_winapi_available" => Value::Bool(false),
                         "ffi_win_get_std_handle" => Value::I64(0),

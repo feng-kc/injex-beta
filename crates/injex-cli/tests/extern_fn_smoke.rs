@@ -33,7 +33,7 @@ fn stderr(out: &Output) -> String {
 fn assert_rejected(out: &Output, backend: &str) {
     assert!(!out.status.success(), "{} 应拒绝 extern fn", backend);
     let text = stderr(out);
-    assert!(text.contains("extern fn 仅 native exe 后端支持"), "{}: {}", backend, text);
+    assert!(text.contains("extern fn 仅 native 后端支持"), "{}: {}", backend, text);
     assert!(text.contains("GetStdHandle"), "{}: {}", backend, text);
     assert!(!text.contains("LLVM ERROR"), "{}: {}", backend, text);
 }

@@ -9,6 +9,8 @@ use std::process::{Command, Output};
 
 const NATIVE_EXPECTED: &str = "true\ncalled";
 const FALLBACK_EXPECTED: &str = "false\nskipped";
+const WITHDRAW_WARNING: &str =
+    "injex: 警告: WinApi 原语 'ffi_winapi_available' 仅 Windows native exe 支持，已取消调用";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -93,7 +95,11 @@ fn winapi_behavior_table_matches_three_backends() {
         .expect("run 应成功");
     let interp = norm(&ok(&interp_out, "解释器 run"));
     assert_eq!(interp, FALLBACK_EXPECTED, "解释器应走撤载路径");
-    assert!(stderr(&interp_out).contains("警告"), "解释器撤载应有警告");
+    assert_eq!(
+        stderr(&interp_out).trim_end_matches('\n').replace("\r\n", "\n"),
+        WITHDRAW_WARNING,
+        "解释器撤载警告文本不一致"
+    );
 
     let exe = work.join(format!("winapi_main{}", std::env::consts::EXE_SUFFIX));
     let native_build = cli()
@@ -112,7 +118,11 @@ fn winapi_behavior_table_matches_three_backends() {
         assert_eq!(native, NATIVE_EXPECTED, "Windows native exe 应实际调用 WinApi");
     } else {
         assert_eq!(native, FALLBACK_EXPECTED, "非 Windows native 应走撤载路径");
-        assert!(stderr(&native_build).contains("警告"), "native 撤载应有警告");
+        assert_eq!(
+            stderr(&native_build).trim_end_matches('\n').replace("\r\n", "\n"),
+            WITHDRAW_WARNING,
+            "native 撤载警告文本不一致"
+        );
     }
 
     let pkg = work.join("winapi_main.injx");
@@ -126,5 +136,9 @@ fn winapi_behavior_table_matches_three_backends() {
         "injx 包",
     ));
     assert_eq!(wasm, FALLBACK_EXPECTED, "WASM 应走撤载路径");
-    assert!(stderr(&wasm_build).contains("警告"), "WASM 撤载应有警告");
+    assert_eq!(
+        stderr(&wasm_build).trim_end_matches('\n').replace("\r\n", "\n"),
+        WITHDRAW_WARNING,
+        "WASM 撤载警告文本不一致"
+    );
 }

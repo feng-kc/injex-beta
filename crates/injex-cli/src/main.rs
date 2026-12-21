@@ -1043,7 +1043,7 @@ fn ensure_extern_native(names: Vec<String>, backend: &str, file: &Path) -> Resul
         pos: injex_lexer::Position::new(1, 1),
         category: "IR 错误",
         message: format!(
-            "extern fn 仅 native exe 后端支持：{}；当前后端：{}",
+            "extern fn 仅 native 后端支持：{}；当前后端：{}",
             names.join(", "),
             backend
         ),

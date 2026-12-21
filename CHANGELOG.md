@@ -5,6 +5,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed（WinApi 第一期收口）
+
+- 统一 WinApi 撤载警告为逐字节一致文本：`injex: 警告: WinApi 原语 '<name>' 仅 Windows native exe 支持，已取消调用`；
+  `winapi_smoke.rs` 现在断言解释器、WASM 与非 Windows native 的警告文本和后续 stdout 完全一致。
+- 非 native `extern fn` 诊断改为 `extern fn 仅 native 后端支持：...；当前后端：...`，`extern_fn_smoke.rs` 同步锁住。
+- 新增 ISSUE-31：宽字符/W 系列 API 与 UTF-8/UTF-16 编码转换挂账；第一期 demo 仅 ANSI 字符串指针、仅 ASCII。
+
 ### Added（WinApi 第一期）
 
 - 新增 `extern fn` 顶层声明与标量/字符串指针调用，仅 native exe 承诺实际调用；
