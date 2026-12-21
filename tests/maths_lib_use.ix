@@ -1,20 +1,20 @@
-// maths.ixlib 消费者夹具：库 = 宏包装内建的端到端验收。
+// macro/math.ixlib 消费者夹具：库 = 宏包装内建的端到端验收。
 //
 // 运行方式（由 crates/injex-cli/tests/maths_lib_smoke.rs 自动驱动）：
-//   injex build --lib tests/libsrc/maths.ix -o <dir>/maths.ixlib
+//   injex build --lib libs/macro/math.ix -o <dir>/macro/math.ixlib
 //   injex run tests/maths_lib_use.ix --lib-path <dir> --verbose
 // 消费者侧限定名调用库导出的宏；宏展开为 math_* 内建调用，计算在编译器内建完成。
 // 断言：stdout 固定 8 行 6 位小数，解释器 / native / WASM 三后端逐字节一致。
 
-import "maths";
+import "macro/math";
 
 fn main() {
-    print(maths::sqrt!(9.0));
-    print(maths::pow!(2.0, 3.0));
-    print(maths::abs!(-2.5));
-    print(maths::floor!(2.9));
-    print(maths::ceil!(2.1));
-    print(maths::sin!(0.0));
-    print(maths::cos!(0.0));
-    print(maths::tan!(0.0));
+    print(math::sqrt!(9.0));
+    print(math::pow!(2.0, 3.0));
+    print(math::abs!(-2.5));
+    print(math::floor!(2.9));
+    print(math::ceil!(2.1));
+    print(math::sin!(0.0));
+    print(math::cos!(0.0));
+    print(math::tan!(0.0));
 }

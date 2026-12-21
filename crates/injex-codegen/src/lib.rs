@@ -17,8 +17,9 @@ pub use cache::{
     CACHE_RECORD_NAME,
 };
 pub use library::{
-    has_pre_cache_candidate, load_library, is_cache_layout, LibraryLoadError, LibraryRegistry,
-    LoadedLibrary, LoadOptions, SymbolConflictInfo,
+    has_pre_cache_candidate, library_leaf_name, load_library, validate_library_name,
+    is_cache_layout, LibraryLoadError, LibraryRegistry, LoadedLibrary, LoadOptions,
+    SymbolConflictInfo,
 };
 pub use ixlib::{
     build_library, macro_table_hash, make_library_manifest_full, read_library, write_library,

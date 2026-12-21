@@ -97,19 +97,18 @@ fn runtime_bin() -> PathBuf {
         .join(format!("injex-runtime{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// 逐个用真实 CLI 把 `tests/libsrc/<lib>.ix` 打包到 `<dir>/<lib>.ixlib`。
-///
-/// 同时把 `.ix` 源码复制到 `<dir>`：纯宏 `.ix` 与 `.ixlib` 同目录是曾经的回归点——
-/// 若 CLI 仅按文件名把 `.ix` 当源码库，会跳过 `.ixlib` 且不注册宏，导致
-/// `未定义宏 'sort::bubble_i32'`。同目录场景能直接锁住该行为。
+/// 逐个用真实 CLI 把 `libs/macro/<lib>.ix` 打包到 `<dir>/macro/<lib>.ixlib`。
+/// 分层 import `macro/<lib>` 按同一层级查找，覆盖 --lib-path 根目录路径解析。
 fn build_all_libraries(dir: &Path) {
+    let macro_dir = dir.join("macro");
+    std::fs::create_dir_all(&macro_dir).unwrap();
     for lib in LIBS {
         let src = repo_root()
-            .join("tests")
-            .join("libsrc")
+            .join("libs")
+            .join("macro")
             .join(format!("{}.ix", lib));
         assert!(src.is_file(), "缺少库源夹具 {}", src.display());
-        let out = dir.join(format!("{}.ixlib", lib));
+        let out = macro_dir.join(format!("{}.ixlib", lib));
         let result = run_cli(&[
             "build",
             "--lib",
@@ -119,8 +118,6 @@ fn build_all_libraries(dir: &Path) {
         ]);
         ok(&result, &format!("injex build --lib {}", lib));
         assert!(out.is_file(), "未生成 {}", out.display());
-        // 让同名纯宏 .ix 与 .ixlib 共存于同一搜索目录，覆盖抢占回归。
-        std::fs::copy(&src, dir.join(format!("{}.ix", lib))).unwrap();
     }
 }
 

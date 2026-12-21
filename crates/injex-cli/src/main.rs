@@ -293,7 +293,15 @@ impl AppError {
     }
 }
 
+/// 二进制相对 `libs/`：发布包解压后零配置 import 的第三搜索根。
+fn binary_libs_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.join("libs")))
+}
+
 /// 装载选项：CLI 层把 `--lib-path` 与当前源文件目录组合成搜索路径。
+/// 二进制相对 `libs/` 独立成字段，保证搜索顺序仍是 `--lib-path` > 工作目录 > libs/。
 fn load_options(lib_paths: &[PathBuf], file: &Path) -> LoadOptions {
     let mut paths: Vec<PathBuf> = lib_paths.to_vec();
     if let Some(dir) = file.parent() {
@@ -310,6 +318,7 @@ fn load_options(lib_paths: &[PathBuf], file: &Path) -> LoadOptions {
         lib_paths: paths,
         verbose: false,
         current_dir: None,
+        binary_libs_dir: binary_libs_dir(),
         cache_dir: None,
     }
 }
@@ -444,13 +453,31 @@ fn is_builtin_module(name: &str) -> bool {
     ir::is_builtin_module(name)
 }
 
-/// 按 `--lib-path` 目录、当前源文件目录的顺序查找 `<name>.ix` 源码库。
-///
-/// 搜索顺序与 `.ixlib` 装载一致（见 [`load_options`]）：`options.lib_paths` 已经把
-/// `--lib-path` 与源文件目录按优先级拼好，这里直接复用，避免两套顺序漂移。
-fn find_source_library(name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
+/// 源码库 `.ix` 的搜索顺序与 `.ixlib` 一致：`--lib-path` > 工作目录 > 二进制相对 libs/。
+fn source_search_paths(options: &LoadOptions) -> Vec<PathBuf> {
+    let mut paths = options.lib_paths.clone();
+    let current = options
+        .current_dir
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    if !paths.contains(&current) {
+        paths.push(current);
+    }
+    if let Some(binary_libs) = &options.binary_libs_dir {
+        if !paths.contains(binary_libs) {
+            paths.push(binary_libs.clone());
+        }
+    }
+    paths
+}
+
+/// 按分层库名查找 `<name>.ix` 源码库；`macro/math` 映射到 `<root>/macro/math.ix`。
+fn find_source_library(name: &str, options: &LoadOptions) -> Option<PathBuf> {
+    if codegen::validate_library_name(name).is_err() {
+        return None;
+    }
     let filename = format!("{}.ix", name);
-    for dir in search_paths {
+    for dir in source_search_paths(options) {
         let candidate = dir.join(&filename);
         if candidate.is_file() {
             return Some(candidate);
@@ -511,11 +538,11 @@ fn source_lib_wrapper(lib_name: &str, original: &FnDecl) -> FnDecl {
 /// 既不与消费者本地同名函数冲突，也避免多库之间的重名导致重复定义错误。
 fn load_source_library_items(
     name: &str,
-    search_paths: &[PathBuf],
+    options: &LoadOptions,
     verbose: bool,
     taken: &std::collections::HashSet<String>,
 ) -> Result<Option<(PathBuf, Vec<Item>)>, AppError> {
-    let Some(path) = find_source_library(name, search_paths) else {
+    let Some(path) = find_source_library(name, options) else {
         return Ok(None);
     };
     let source = std::fs::read_to_string(&path)
@@ -592,7 +619,7 @@ fn parse_source_with_libs(
         // 纯宏 .ix 只是 .ixlib 的构建源，load_source_library_items 返回 None，
         // 回退到下面的 .ixlib 路径注册宏。
         if let Some((src_path, mut items)) =
-            load_source_library_items(&name, &options.lib_paths, verbose, &taken)?
+            load_source_library_items(&name, &options, verbose, &taken)?
         {
             if verbose {
                 eprintln!(
@@ -614,8 +641,12 @@ fn parse_source_with_libs(
         }
         // 节 5：无更高优先级候选时，先修复失效/损坏缓存再走原装载顺序。
         maybe_rebuild_stale_cache(&name, &options, verbose);
-        let lib = codegen::load_library(&name, &options)
-            .map_err(|e| AppError::Plain(format!("{}", e)))?;
+        let lib = codegen::load_library(&name, &options).map_err(|e| AppError::Located {
+            file: file.to_path_buf(),
+            pos: injex_lexer::Position::new(1, 1),
+            category: "IR 错误",
+            message: e.to_string(),
+        })?;
         if verbose {
             // 日志走 stderr，避免污染 `injex run` 的程序输出（stdout 供管道使用）。
             eprintln!("injex: {}", lib.describe());
@@ -1017,11 +1048,12 @@ fn maybe_rebuild_stale_cache(name: &str, options: &LoadOptions, verbose: bool) {
     if codegen::has_pre_cache_candidate(name, options) {
         return;
     }
+    let leaf = codegen::library_leaf_name(name);
     let root = match options.cache_dir.clone().or_else(codegen::default_root) {
         Some(root) => root,
         None => return,
     };
-    let source = match codegen::inspect_cache(name, &root, codegen::compiler_version()).rebuild_source() {
+    let source = match codegen::inspect_cache(leaf, &root, codegen::compiler_version()).rebuild_source() {
         Some(p) => p.to_path_buf(),
         None => return,
     };
@@ -1035,16 +1067,16 @@ fn maybe_rebuild_stale_cache(name: &str, options: &LoadOptions, verbose: bool) {
             return;
         }
     };
-    if built_name != name {
+    if built_name != leaf {
         eprintln!(
             "injex: 警告: 缓存记录的源 '{}' 构建出库 '{}'（期望 '{}'），已忽略缓存",
-            source.display(), built_name, name
+            source.display(), built_name, leaf
         );
         return;
     }
     if let Err(e) = codegen::write_cache(
         &root,
-        name,
+        leaf,
         &source,
         &source_bytes,
         &bytes,

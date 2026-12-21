@@ -1,6 +1,6 @@
-//! maths.ixlib 端到端：库 = 宏包装内建的第一个样板。
+//! macro/math.ixlib 端到端：库 = 宏包装内建的第一个样板。
 //!
-//! 库源 `tests/libsrc/maths.ix` 只导出 8 个纯宏（展开为 math_* 内建调用），
+//! 库源 `libs/macro/math.ix` 只导出纯宏（展开为 math_* 内建调用），
 //! 真实 CLI `injex build --lib` 打包为 .ixlib 后，消费者 `tests/maths_lib_use.ix`
 //! 以限定名调用；解释器 / native / WASM 三后端输出逐字节一致（换行统一后）。
 //! verbose 日志走 stderr，不污染 stdout；构建时不加 --verbose。
@@ -59,11 +59,13 @@ fn run_cli(args: &[&str]) -> Output {
         .expect("运行 injex 二进制应成功")
 }
 
-/// 用真实 CLI 把 `tests/libsrc/maths.ix` 打包为 `<dir>/maths.ixlib`。
+/// 用真实 CLI 把 `libs/macro/math.ix` 打包为 `<dir>/macro/math.ixlib`。
 fn build_library_via_cli(dir: &Path) -> PathBuf {
-    let src = repo_root().join("tests").join("libsrc").join("maths.ix");
+    let macro_dir = dir.join("macro");
+    std::fs::create_dir_all(&macro_dir).unwrap();
+    let src = repo_root().join("libs").join("macro").join("math.ix");
     assert!(src.exists(), "缺少库源夹具 {}", src.display());
-    let out = dir.join("maths.ixlib");
+    let out = macro_dir.join("math.ixlib");
     let result = run_cli(&[
         "build",
         "--lib",
@@ -71,7 +73,7 @@ fn build_library_via_cli(dir: &Path) -> PathBuf {
         "-o",
         out.to_str().unwrap(),
     ]);
-    ok(&result, "injex build --lib maths");
+    ok(&result, "injex build --lib math");
     assert!(out.is_file(), "未生成 {}", out.display());
     out
 }
@@ -122,7 +124,7 @@ fn maths_lib_macro_wrapping_builtins_end_to_end() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(norm(&interp), EXPECTED, "解释器输出错误: {}", interp);
     assert!(
-        stderr.contains("已装载库 'maths'") && stderr.contains("maths.ixlib"),
+        stderr.contains("已装载库 'math'") && stderr.contains("math.ixlib"),
         "verbose 日志未含库名/来源路径: stderr={}",
         stderr
     );

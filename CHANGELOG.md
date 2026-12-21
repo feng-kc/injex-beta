@@ -5,6 +5,19 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed（libs 分类收敛）
+
+- **`dll.ixlib` 退役**：删除 `tests/libsrc/dll.ix`、4 个 dll 单库 smoke 与示例 12–16；
+  “推出 dll 相关 API”仅登记为后续方向，本轮不新增 API 面。
+- **纯宏库统一归入 `libs/macro/`**：`math/str/intutil/vec/fmt/text` 与既有 `sort/simpletable/plans/stream/protocol`
+  全部按实现形态归位；`string` 因类型关键字冲突改名为 `str`，命名空间为 `str::`。
+- **分层 import**：支持 `import "macro/math";`，库名路径保留层级，包名与缓存名取叶子段；
+  搜索顺序为 `--lib-path` > 工作目录 > 二进制相对 `libs/` > 全局缓存；未命中给 IR 阶段中文诊断并列搜索路径。
+- **发布产物预构建 libs**：四个 release job 均把 `libs/macro/*.ix` 预构建为 `pkg/libs/macro/*.ixlib`；
+  解压后从不同工作目录零配置 import 三端 smoke 验证。
+- 新增 `stdlib_zero_config_smoke.rs`；`first_batch_libs_smoke.rs` 与 `maths_lib_smoke.rs` 改为分层 import 与
+  `libs/macro/` 路径。库装载单测覆盖分层名、二进制相对 `libs/` 与非法路径名拒绝。
+
 ### Added（设计拍板）
 
 - ⑥ 隐式转换表（ISSUE-23）完成设计拍板并已实施：声明式 `implicit_to`、同符号窄→宽、不链式、

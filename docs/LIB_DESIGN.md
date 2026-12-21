@@ -438,7 +438,7 @@ import 节落地时，需统一/审视的分支点：
 
 ## 13. 库 = 宏包装内建的第一个样板：`maths.ixlib`
 
-`tests/libsrc/maths.ix` 是“库 = 宏包装内建”的第一个样板：它**只导出纯宏**，
+`libs/macro/math.ix` 是“库 = 宏包装内建”的第一个样板：它**只导出纯宏**，
 不含函数体、不含可执行代码。8 个 `macro_rules!` 定义 `sqrt` / `pow` / `abs` / `floor` /
 `ceil` / `sin` / `cos` / `tan`，分别展开为 `math_sqrt($x)`、`math_pow($a, $b)`、
 `math_abs($x)`、`math_floor($x)`、`math_ceil($x)`、`math_sin($x)`、`math_cos($x)`、

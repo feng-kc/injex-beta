@@ -1,5 +1,5 @@
 // sort.ixlib：第一批 A 类纯宏库之一。
-// 由 `injex build --lib tests/libsrc/sort.ix -o <dir>/sort.ixlib` 打包；
+// 由 `injex build --lib libs/macro/sort.ix -o <dir>/sort.ixlib` 打包；
 // 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
 //
 // bubble_i32!($v)：对调用方已声明的 Vec<i32> 原地冒泡排序。

@@ -1,0 +1,51 @@
+// 示例 17：发布包零配置 import 验收。
+// 编译器同级 libs/macro/*.ixlib 由 binary-relative 搜索根自动发现，无需 --lib-path。
+// 同时覆盖六个纯宏库与分层 import "macro/<name>"。
+
+import "macro/math";
+import "macro/str";
+import "macro/intutil";
+import "macro/vec";
+import "macro/fmt";
+import "macro/text";
+
+struct P { x: i32 }
+impl P { fn __fmt__(self) -> string { return "P(" + to_string(self.x) + ")"; } }
+
+fn main() {
+    print(math::abs!(-3.25));
+    let minv: f64 = 0.0;
+    math::min!(2.5, 1.5, minv);
+    print(minv);
+
+    print(str::len!("abc"));
+    print(str::substring!("abcdef", 1, 3));
+    print(str::concat!("ab", "cd"));
+    let rep: string = "";
+    str::replace!("a-b-c", "-", "+", rep);
+    print(rep);
+
+    print(intutil::parse!("7"));
+    let av: i32 = 0;
+    intutil::abs!(-9, av);
+    print(av);
+
+    let nums: Vec<i32> = [1, 2, 3, 4];
+    vec::reverse_i32!(nums);
+    print(nums.get(0), nums.get(1), nums.get(2), nums.get(3));
+    let has: bool = false;
+    vec::contains_i32!(nums, 3, has);
+    print(has);
+    let idx: i32 = -1;
+    vec::index_of_i32!(nums, 2, idx);
+    print(idx);
+
+    let up: string = "";
+    text::upper!("Abc", up);
+    print(up);
+
+    let p: P = P { x: 9 };
+    let out: string = "";
+    fmt::format_2!("x={} p={}", fmt::fmt_i32!(2), fmt::fmt_hook!(p), out);
+    print(out);
+}

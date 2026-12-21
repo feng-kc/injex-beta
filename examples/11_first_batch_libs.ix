@@ -1,25 +1,25 @@
 // 示例 11：第一批 A 类宏库样例（sort / simpletable / plans / stream / protocol）
 //
 // 本文件演示第一批 5 个纯宏库的典型用法：每个库只有 macro_rules!，
-// 由 `injex build --lib tests/libsrc/<lib>.ix -o <dir>/<lib>.ixlib` 打包；
+// 由 `injex build --lib libs/macro/<lib>.ix -o <dir>/<lib>.ixlib` 打包；
 // 消费者 import 后用 `库名::宏名!(...)` 在调用点展开，三后端同构。
 //
 // 推荐运行方式（先把 5 个库打包到独立目录，再让该目录对消费者可见）：
-//   injex build --lib tests/libsrc/sort.ix         -o /tmp/ixlibs/sort.ixlib
-//   injex build --lib tests/libsrc/simpletable.ix  -o /tmp/ixlibs/simpletable.ixlib
-//   injex build --lib tests/libsrc/plans.ix        -o /tmp/ixlibs/plans.ixlib
-//   injex build --lib tests/libsrc/stream.ix       -o /tmp/ixlibs/stream.ixlib
-//   injex build --lib tests/libsrc/protocol.ix     -o /tmp/ixlibs/protocol.ixlib
+//   injex build --lib libs/macro/sort.ix         -o /tmp/ixlibs/sort.ixlib
+//   injex build --lib libs/macro/simpletable.ix  -o /tmp/ixlibs/simpletable.ixlib
+//   injex build --lib libs/macro/plans.ix        -o /tmp/ixlibs/plans.ixlib
+//   injex build --lib libs/macro/stream.ix       -o /tmp/ixlibs/stream.ixlib
+//   injex build --lib libs/macro/protocol.ix     -o /tmp/ixlibs/protocol.ixlib
 //   injex run examples/11_first_batch_libs.ix --lib-path /tmp/ixlibs
 //
 // 这 5 个 `.ix` 只含宏、无顶层 fn，不会被当作源码库抢占同名 `.ixlib` 的装载；
 // 因此把打包出的 .ixlib 与这些 .ix 放在同一目录、用该目录作 --lib-path 也可正常运行。
 
-import "sort";
-import "simpletable";
-import "plans";
-import "stream";
-import "protocol";
+import "macro/sort";
+import "macro/simpletable";
+import "macro/plans";
+import "macro/stream";
+import "macro/protocol";
 
 fn main() {
     // sort：原地冒泡排序 Vec<i32>，再逐项打印。

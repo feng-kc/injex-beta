@@ -1,5 +1,5 @@
 // stream.ixlib：第一批 A 类纯宏库之一。
-// 由 `injex build --lib tests/libsrc/stream.ix -o <dir>/stream.ixlib` 打包；
+// 由 `injex build --lib libs/macro/stream.ix -o <dir>/stream.ixlib` 打包；
 // 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
 //
 // 当前语言没有函数值/闭包，因此这里不是高阶函数，而是固定模板宏：

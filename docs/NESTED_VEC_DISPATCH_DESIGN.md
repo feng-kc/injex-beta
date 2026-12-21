@@ -68,7 +68,7 @@ json（天然嵌套 object/array）无法用自然的二维形态表达，csv �
    - 诊断回归：保留“无接收者类型时报 `:2214` 原消息”的失败用例，防止误放宽。
 3. **文档回写（拍板并执行后）**
    - `LIB_DESIGN.md` §15.2.4 状态改为“已修复”，§15.2 的 csv 形态限制可标注“可切换二维形态”。
-   - `KNOWN_ISSUES.md` 新增已修复条目；`tests/libsrc/simpletable.ix:9-12`、`tests/libsrc/csv.ix`
+   - `KNOWN_ISSUES.md` 新增已修复条目；`libs/macro/simpletable.ix:9-12`、`tests/libsrc/csv.ix`
      的“当前缺口/扁平化规避”注释更新。
 
 ## 5. 风险评估与回归面

@@ -1,5 +1,5 @@
 // simpletable.ixlib：第一批 A 类纯宏库之一。
-// 由 `injex build --lib tests/libsrc/simpletable.ix -o <dir>/simpletable.ixlib` 打包；
+// 由 `injex build --lib libs/macro/simpletable.ix -o <dir>/simpletable.ixlib` 打包；
 // 本文件只导出宏，不含顶层 fn/struct，也不含可执行函数体。
 //
 // 表是 Vec<Vec<string>>：每行恰好两列字符串。

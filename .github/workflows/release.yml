@@ -42,8 +42,14 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          mkdir -p pkg
+          mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
+          mkdir -p "$RUNNER_TEMP/injex-lib-home"
+          for src in libs/macro/*.ix; do
+            name=$(basename "$src" .ix)
+            HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
+              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
+          done
           ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
             if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
           done
@@ -51,6 +57,7 @@ jobs:
             'Injex v0.2.0-beta.1 - Linux x86_64 binary package' \
             '' \
             'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
+            'libs/macro/*.ixlib (prebuilt pure-macro standard libraries),' \
             'libLLVM-19.so* (bundled LLVM 19 runtime library).' \
             '' \
             'Usage:' \
@@ -65,6 +72,22 @@ jobs:
             > pkg/README.txt
           (cd pkg && zip -r ../injex-beta-linux-x86_64.zip .)
           ls -lh injex-beta-linux-x86_64.zip
+
+      - name: Verify zero-config libs
+        run: |
+          set -euo pipefail
+          unzip -q injex-beta-linux-x86_64.zip -d extracted
+          mkdir -p elsewhere
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/extracted:$LD_LIBRARY_PATH"
+          expected=$'3.250000\n1.500000\n3\nbcd\nabcd\na+b+c\n7\n9\n4 3 2 1\ntrue\n2\nABC\nx=2 p=P(9)'
+          out=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" run "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix")
+          test "$out" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m elf -o zero && ./zero)
+          native=$(cd elsewhere && ./zero)
+          test "$native" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m pkg -o zero.injx)
+          wasm=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex-runtime" zero.injx)
+          test "$wasm" = "$expected"
 
       - name: Upload asset to release
         env:
@@ -103,13 +126,23 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force pkg | Out-Null
+          New-Item -ItemType Directory -Force pkg\libs\macro | Out-Null
           Copy-Item target\release\injex.exe, target\release\injex-runtime.exe pkg\
+          $libHome = Join-Path $env:RUNNER_TEMP 'injex-lib-home'
+          New-Item -ItemType Directory -Force $libHome | Out-Null
+          Get-ChildItem libs\macro\*.ix | ForEach-Object {
+            $out = Join-Path (Join-Path (Get-Location) 'pkg\libs\macro') "$($_.BaseName).ixlib"
+            $env:HOME = $libHome
+            $env:USERPROFILE = $libHome
+            & .\target\release\injex.exe build --lib $_.FullName -o $out
+            if ($LASTEXITCODE -ne 0) { throw "预构建库失败: $($_.Name)" }
+          }
           Copy-Item C:\LLVM\bin\LLVM-C.dll pkg\
           @(
             "Injex $env:GITHUB_REF_NAME - Windows x86_64 binary package",
             "",
-            "Contents: injex.exe, injex-runtime.exe, LLVM-C.dll (LLVM 19 runtime).",
+            "Contents: injex.exe, injex-runtime.exe, LLVM-C.dll (LLVM 19 runtime),",
+            "libs/macro/*.ixlib (prebuilt pure-macro standard libraries).",
             "Keep the three files in the same directory." ,
             "",
             "Usage:",
@@ -120,6 +153,34 @@ jobs:
           $asset = "injex-$env:GITHUB_REF_NAME-windows-x86_64.zip"
           Compress-Archive -Path pkg\* -DestinationPath $asset
           ls -lh $asset
+
+      - name: Verify zero-config libs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = "injex-$env:GITHUB_REF_NAME-windows-x86_64.zip"
+          Expand-Archive -Path $asset -DestinationPath extracted
+          New-Item -ItemType Directory -Force elsewhere | Out-Null
+          $expected = @(
+            '3.250000','1.500000','3','bcd','abcd','a+b+c','7','9',
+            '4 3 2 1','true','2','ABC','x=2 p=P(9)'
+          ) -join "`n"
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'examples\17_stdlib_zero_config.ix'
+          $compiler = Join-Path $env:GITHUB_WORKSPACE 'extracted\injex.exe'
+          $runtime = Join-Path $env:GITHUB_WORKSPACE 'extracted\injex-runtime.exe'
+          Push-Location elsewhere
+          try {
+            $out = (& $compiler run $fixture) -join "`n"
+            if ($out -ne $expected) { throw "解释输出不一致: $out" }
+            & $compiler build $fixture -m exe -o zero.exe
+            if ($LASTEXITCODE -ne 0) { throw "原生 build 失败" }
+            $native = (& .\zero.exe) -join "`n"
+            if ($native -ne $expected) { throw "原生输出不一致: $native" }
+            & $compiler build $fixture -m pkg -o zero.injx
+            if ($LASTEXITCODE -ne 0) { throw "pkg build 失败" }
+            $wasm = (& $runtime zero.injx) -join "`n"
+            if ($wasm -ne $expected) { throw "WASM 输出不一致: $wasm" }
+          } finally { Pop-Location }
 
       - name: Upload asset to release
         env:
@@ -161,12 +222,19 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          mkdir -p pkg
+          mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
+          mkdir -p "$RUNNER_TEMP/injex-lib-home"
+          for src in libs/macro/*.ix; do
+            name=$(basename "$src" .ix)
+            HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
+              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
+          done
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS aarch64 binary package" \
             '' \
-            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime).' \
+            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
+            'libs/macro/*.ixlib (prebuilt pure-macro standard libraries).' \
             '' \
             'Prerequisite for native -m macho: brew install llvm@19' \
             '(the CLI dynamically links libLLVM from Homebrew).' \
@@ -179,6 +247,22 @@ jobs:
             > pkg/README.txt
           (cd pkg && zip -r "../injex-${GITHUB_REF_NAME}-macos-aarch64.zip" .)
           ls -lh "injex-${GITHUB_REF_NAME}-macos-aarch64.zip"
+
+      - name: Verify zero-config libs
+        run: |
+          set -euo pipefail
+          unzip -q "injex-${GITHUB_REF_NAME}-macos-aarch64.zip" -d extracted
+          mkdir -p elsewhere
+          export DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/extracted:$DYLD_LIBRARY_PATH"
+          expected=$'3.250000\n1.500000\n3\nbcd\nabcd\na+b+c\n7\n9\n4 3 2 1\ntrue\n2\nABC\nx=2 p=P(9)'
+          out=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" run "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix")
+          test "$out" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m macho -o zero && ./zero)
+          native=$(cd elsewhere && ./zero)
+          test "$native" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m pkg -o zero.injx)
+          wasm=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex-runtime" zero.injx)
+          test "$wasm" = "$expected"
 
       - name: Upload asset to release
         env:
@@ -220,12 +304,19 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          mkdir -p pkg
+          mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
+          mkdir -p "$RUNNER_TEMP/injex-lib-home"
+          for src in libs/macro/*.ix; do
+            name=$(basename "$src" .ix)
+            HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
+              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
+          done
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS x86_64 binary package" \
             '' \
-            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime).' \
+            'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
+            'libs/macro/*.ixlib (prebuilt pure-macro standard libraries).' \
             '' \
             'Prerequisite for native -m macho: brew install llvm@19' \
             '(the CLI dynamically links libLLVM from Homebrew).' \
@@ -238,6 +329,22 @@ jobs:
             > pkg/README.txt
           (cd pkg && zip -r "../injex-${GITHUB_REF_NAME}-macos-x86_64.zip" .)
           ls -lh "injex-${GITHUB_REF_NAME}-macos-x86_64.zip"
+
+      - name: Verify zero-config libs
+        run: |
+          set -euo pipefail
+          unzip -q "injex-${GITHUB_REF_NAME}-macos-x86_64.zip" -d extracted
+          mkdir -p elsewhere
+          export DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/extracted:$DYLD_LIBRARY_PATH"
+          expected=$'3.250000\n1.500000\n3\nbcd\nabcd\na+b+c\n7\n9\n4 3 2 1\ntrue\n2\nABC\nx=2 p=P(9)'
+          out=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" run "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix")
+          test "$out" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m macho -o zero && ./zero)
+          native=$(cd elsewhere && ./zero)
+          test "$native" = "$expected"
+          (cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex" build "$GITHUB_WORKSPACE/examples/17_stdlib_zero_config.ix" -m pkg -o zero.injx)
+          wasm=$(cd elsewhere && "$GITHUB_WORKSPACE/extracted/injex-runtime" zero.injx)
+          test "$wasm" = "$expected"
 
       - name: Upload asset to release
         env:

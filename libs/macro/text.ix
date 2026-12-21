@@ -1,0 +1,36 @@
+// libs/macro/text.ix：纯宏文本大小写库。
+// 由 `injex build --lib libs/macro/text.ix -o <dir>/text.ixlib` 打包；
+// 消费者 `import "macro/text";` 后用 `text::upper!(...)` 调用。
+// 只搬移既有 ASCII 大小写能力，不新增文本 API。
+
+macro_rules! upper {
+    ($s:expr, $out:expr) => {
+        let __up_bytes: Vec<u8> = str_bytes($s);
+        let __up_i: i32 = 0;
+        while (__up_i < __up_bytes.len()) {
+            let __up_b: u8 = __up_bytes.get(__up_i);
+            let __up_n: i32 = u8_to_i32(__up_b);
+            if (__up_n >= 97 && __up_n <= 122) {
+                __up_bytes.set(__up_i, i32_to_u8(__up_n - 32));
+            }
+            __up_i = __up_i + 1;
+        }
+        $out = str_from_bytes(__up_bytes);
+    }
+}
+
+macro_rules! lower {
+    ($s:expr, $out:expr) => {
+        let __low_bytes: Vec<u8> = str_bytes($s);
+        let __low_i: i32 = 0;
+        while (__low_i < __low_bytes.len()) {
+            let __low_b: u8 = __low_bytes.get(__low_i);
+            let __low_n: i32 = u8_to_i32(__low_b);
+            if (__low_n >= 65 && __low_n <= 90) {
+                __low_bytes.set(__low_i, i32_to_u8(__low_n + 32));
+            }
+            __low_i = __low_i + 1;
+        }
+        $out = str_from_bytes(__low_bytes);
+    }
+}

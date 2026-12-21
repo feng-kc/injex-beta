@@ -1,0 +1,55 @@
+// libs/macro/str.ix：纯宏字符串库（`string` 是类型关键字，故命名空间取 `str`）。
+// 由 `injex build --lib libs/macro/str.ix -o <dir>/str.ixlib` 打包；
+// 消费者 `import "macro/str";` 后用 `str::len!(...)` 调用。
+// 字节语义与既有 str_* 内建一致；大小写转换放在 text.ix。
+
+macro_rules! len      { ($s:expr) => { strlen($s) } }
+macro_rules! trim     { ($s:expr) => { str_trim($s) } }
+macro_rules! find     { ($s:expr, $sub:expr) => { str_find($s, $sub) } }
+macro_rules! split    { ($s:expr, $sep:expr) => { str_split($s, $sep) } }
+macro_rules! concat   { ($a:expr, $b:expr) => { $a + $b } }
+macro_rules! substring { ($s:expr, $start:expr, $len:expr) => { str_slice($s, $start, $start + $len) } }
+macro_rules! contains { ($s:expr, $sub:expr) => { str_find($s, $sub) != -1 } }
+macro_rules! starts_with { ($s:expr, $prefix:expr) => { str_find($s, $prefix) == 0 } }
+macro_rules! ends_with {
+    ($s:expr, $suffix:expr) => {
+        str_find($s, $suffix) == strlen($s) - strlen($suffix)
+    }
+}
+
+macro_rules! replace {
+    ($s:expr, $from:expr, $to:expr, $out:expr) => {
+        let __rep_src: string = $s;
+        let __rep_from: string = $from;
+        let __rep_to: string = $to;
+        if (strlen(__rep_from) == 0) {
+            throw InvalidArgument { message: "replace: from 不能为空" };
+        } else {
+            let __rep_result: string = "";
+            let __rep_i: i32 = 0;
+            while (__rep_i < strlen(__rep_src)) {
+                if (str_find(str_slice(__rep_src, __rep_i, strlen(__rep_src)), __rep_from) == 0) {
+                    __rep_result = __rep_result + __rep_to;
+                    __rep_i = __rep_i + strlen(__rep_from);
+                } else {
+                    __rep_result = __rep_result + str_slice(__rep_src, __rep_i, __rep_i + 1);
+                    __rep_i = __rep_i + 1;
+                }
+            }
+            $out = __rep_result;
+        }
+    }
+}
+
+macro_rules! join {
+    ($parts:expr, $sep:expr, $out:expr) => {
+        let __join_i: i32 = 0;
+        let __join_result: string = "";
+        while (__join_i < $parts.len()) {
+            if (__join_i > 0) { __join_result = __join_result + $sep; }
+            __join_result = __join_result + $parts.get(__join_i);
+            __join_i = __join_i + 1;
+        }
+        $out = __join_result;
+    }
+}

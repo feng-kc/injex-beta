@@ -1,0 +1,113 @@
+// libs/macro/fmt.ix：纯宏格式化库（{} 占位符最小版；不新开 print 语法与 __fmt__ 钩子）。
+// 由 `injex build --lib libs/macro/fmt.ix -o <dir>/fmt.ixlib` 打包；
+// 消费者 `import "macro/fmt";` 后用 `fmt::format_2!(...)` 调用。
+
+macro_rules! fmt_i32  { ($x:expr) => { to_string($x) } }
+macro_rules! fmt_i64  { ($x:expr) => { to_string($x) } }
+macro_rules! fmt_u8   { ($x:expr) => { to_string($x) } }
+macro_rules! fmt_f64  { ($x:expr) => { to_string($x) } }
+macro_rules! fmt_bool { ($x:expr) => { to_string($x) } }
+macro_rules! fmt_hook { ($v:expr) => { $v.__fmt__() } }
+
+macro_rules! format_0 {
+    ($fmt:expr, $out:expr) => { $out = $fmt; }
+}
+
+macro_rules! format_1 {
+    ($fmt:expr, $a:expr, $out:expr) => {
+        let __f1src: string = $fmt;
+        let __f1dst: string = "";
+        let __f1i: i32 = 0;
+        let __f1done: bool = false;
+        while (__f1i < strlen(__f1src)) {
+            if (__f1done == false && str_find(str_slice(__f1src, __f1i, strlen(__f1src)), "{}") == 0) {
+                __f1dst = __f1dst + $a;
+                __f1i = __f1i + 2;
+                __f1done = true;
+            } else {
+                __f1dst = __f1dst + str_slice(__f1src, __f1i, __f1i + 1);
+                __f1i = __f1i + 1;
+            }
+        }
+        $out = __f1dst;
+    }
+}
+
+macro_rules! format_2 {
+    ($fmt:expr, $a:expr, $b:expr, $out:expr) => {
+        let __f2src: string = $fmt;
+        let __f2mid: string = "";
+        let __f2i: i32 = 0;
+        let __f2done_a: bool = false;
+        while (__f2i < strlen(__f2src)) {
+            if (__f2done_a == false && str_find(str_slice(__f2src, __f2i, strlen(__f2src)), "{}") == 0) {
+                __f2mid = __f2mid + $a;
+                __f2i = __f2i + 2;
+                __f2done_a = true;
+            } else {
+                __f2mid = __f2mid + str_slice(__f2src, __f2i, __f2i + 1);
+                __f2i = __f2i + 1;
+            }
+        }
+        let __f2dst: string = "";
+        let __f2j: i32 = 0;
+        let __f2done_b: bool = false;
+        while (__f2j < strlen(__f2mid)) {
+            if (__f2done_b == false && str_find(str_slice(__f2mid, __f2j, strlen(__f2mid)), "{}") == 0) {
+                __f2dst = __f2dst + $b;
+                __f2j = __f2j + 2;
+                __f2done_b = true;
+            } else {
+                __f2dst = __f2dst + str_slice(__f2mid, __f2j, __f2j + 1);
+                __f2j = __f2j + 1;
+            }
+        }
+        $out = __f2dst;
+    }
+}
+
+macro_rules! format_3 {
+    ($fmt:expr, $a:expr, $b:expr, $c:expr, $out:expr) => {
+        let __f3src: string = $fmt;
+        let __f3m1: string = "";
+        let __f3i: i32 = 0;
+        let __f3done_a: bool = false;
+        while (__f3i < strlen(__f3src)) {
+            if (__f3done_a == false && str_find(str_slice(__f3src, __f3i, strlen(__f3src)), "{}") == 0) {
+                __f3m1 = __f3m1 + $a;
+                __f3i = __f3i + 2;
+                __f3done_a = true;
+            } else {
+                __f3m1 = __f3m1 + str_slice(__f3src, __f3i, __f3i + 1);
+                __f3i = __f3i + 1;
+            }
+        }
+        let __f3m2: string = "";
+        let __f3j: i32 = 0;
+        let __f3done_b: bool = false;
+        while (__f3j < strlen(__f3m1)) {
+            if (__f3done_b == false && str_find(str_slice(__f3m1, __f3j, strlen(__f3m1)), "{}") == 0) {
+                __f3m2 = __f3m2 + $b;
+                __f3j = __f3j + 2;
+                __f3done_b = true;
+            } else {
+                __f3m2 = __f3m2 + str_slice(__f3m1, __f3j, __f3j + 1);
+                __f3j = __f3j + 1;
+            }
+        }
+        let __f3dst: string = "";
+        let __f3k: i32 = 0;
+        let __f3done_c: bool = false;
+        while (__f3k < strlen(__f3m2)) {
+            if (__f3done_c == false && str_find(str_slice(__f3m2, __f3k, strlen(__f3m2)), "{}") == 0) {
+                __f3dst = __f3dst + $c;
+                __f3k = __f3k + 2;
+                __f3done_c = true;
+            } else {
+                __f3dst = __f3dst + str_slice(__f3m2, __f3k, __f3k + 1);
+                __f3k = __f3k + 1;
+            }
+        }
+        $out = __f3dst;
+    }
+}

@@ -128,23 +128,37 @@ fn add(a: i32, b: i32) -> i32 {
 顶层 `import "<lib>";` 用于导入库。库名是字符串字面量，裸标识符写法会报语法错误；`use` 已被确定性拒绝，
 不要再使用旧的 `use symbiosis;` 写法。内置模块（`symbiosis` / `std`）无需导入即可调用。
 
-最小库由 `macro_rules!` 组成，用 `injex build --lib <src.ix> -o <name>.ixlib` 打包；消费者通过
-`--lib-path <dir>` 让库可见，再用 `lib::macro!(...)` 调用：
+库名支持分层路径，纯宏标准库统一放在 `macro/` 下；调用时使用叶子名作为命名空间：
 
 ```
-import "dll";
+import "macro/math";
 
 fn main() {
-    print(dll::math_abs!(-3.25));
+    print(math::abs!(-3.25));
 }
 ```
 
-装载链统一处理内置模块、源码库、缓存自愈、`.ixlib`、宏注入与跨库符号校验；`--lib-path` 优先级高于
-当前目录与 `~/.injex/cache`。`run`、`build -m exe/elf/macho`、`build -m pkg` 都在 lowering 前完成库装载与宏展开，
-因此三端都能带上库文件；`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。
+字符串宏库文件为 `libs/macro/str.ix`，命名空间为 `str::`（`string` 是类型关键字，不能作为宏命名空间）。
+纯宏库由 `macro_rules!` 组成，用 `injex build --lib libs/macro/<name>.ix -o <dir>/macro/<name>.ixlib` 打包。
 
-`.ixlib` 当前只存宏 token 流，不存可执行函数体；标准库根库 `dll.ixlib` 用宏名前缀 `math_/str_/int_/vec_/format_`
-登记子模块族。真正的 manifest 子模块声明与库内函数体需要格式 v2 + ABI 拍板，属挂账项。
+### 搜索顺序
+
+| 优先级 | 搜索根 | 示例候选（import `macro/math`） |
+| --- | --- | --- |
+| 1 | `--lib-path` 各目录 | `<lib-path>/macro/math.ixlib` |
+| 2 | 工作目录 | `<cwd>/macro/math.ixlib` |
+| 3 | 二进制相对 `libs/` | `<exe dir>/libs/macro/math.ixlib` |
+| 4 | 全局缓存（叶子名） | `~/.injex/cache/math-<version>/math.ixlib` |
+
+未找到库时在 IR 阶段给中文诊断，列出实际搜索路径，只写事实，不附手工修正建议：
+`库 'macro/math' 未找到；已搜索以下路径：...`。
+
+`run`、`build -m exe/elf/macho`、`build -m pkg` 都在 lowering 前完成库装载与宏展开，因此三端都能带上库文件；
+`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。release 产物把 `libs/macro/*.ix`
+预构建到编译器同级 `libs/macro/`，解压后零配置 import 即可三端运行。
+
+`.ixlib` 当前只存宏 token 流，不存可执行函数体；manifest 子模块声明与库内函数体需要格式 v2 + ABI 拍板，属挂账项。
+“推出 dll 相关 API”登记为后续方向，本轮只打磨 `--lib` 打包 / `--lib-path` / `import` / `lib::macro!` 文档，不新增 API 面。
 完整函数清单与三端口径见 [`STDLIB.md`](STDLIB.md)。
 
 ## 7. 内置函数
@@ -540,7 +554,7 @@ macro_rules! declare {
 
 过程宏、宏属性、递归生成 `macro_rules!`、求值期运算（如 `$($x + 1)`）仍不做。
 宏导出与跨库共享**已支持**（方案 a：宏以原始 token 流随 `.ixlib` 导出，消费者侧调用点展开，见
-`LIB_DESIGN.md`）；`tests/libsrc/maths.ix` 是“库 = 宏包装内建”的样板，
+`LIB_DESIGN.md`）；`libs/macro/math.ix` 是“库 = 宏包装内建”的样板，
 `maths::sqrt!(9.0)` 等宏展开为 `math_sqrt(9.0)` 内建调用。
 
 ## 14. symbiosis 注入模块（v0.3 阶段三结构化 API）

@@ -4,7 +4,8 @@
 //! 不把宏注册到展开器（节 4）、不写全局缓存（节 5）。架构约束（ISSUE-4）不变：
 //! 宏以原始 token 流保存，类型由消费者上下文推断，本模块不预展开、不存类型。
 //!
-//! 搜索优先级：`--lib-path` > 当前目录 > `~/.injex/cache/<name>-<version>/`。
+//! 搜索优先级：`--lib-path` > 当前目录 > 二进制相对 `libs/` > `~/.injex/cache/<name>-<version>/`。
+//! 库名可为分层路径（如 `macro/math`）：文件路径保留层级，包名与缓存名取叶子段。
 //! 全局缓存只读：目录不存在或为空时静默跳过，不报错（写入由节 5 提供）。
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,8 @@ pub struct LoadOptions {
     pub verbose: bool,
     /// 当前目录锚点；`None` 表示进程当前目录。测试可注入以保证确定性。
     pub current_dir: Option<PathBuf>,
+    /// 二进制相对 `libs/` 目录；发布包零配置 import 的第三搜索根。
+    pub binary_libs_dir: Option<PathBuf>,
     /// 全局缓存根目录；`None` 表示 `~/.injex/cache`。测试可注入临时目录。
     pub cache_dir: Option<PathBuf>,
 }
@@ -169,30 +172,65 @@ fn cache_root(options: &LoadOptions) -> Option<PathBuf> {
     options.cache_dir.clone().or_else(crate::cache::default_root)
 }
 
+/// 分层库名的叶子段：包内名与缓存名都使用它，文件路径保留完整层级。
+pub fn library_leaf_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// 校验分层库名：只允许 `/` 分段，每段为 ASCII 字母数字或下划线。
+/// 拒绝绝对路径、空段、`.`/`..` 与反斜杠，避免路径穿越。
+pub fn validate_library_name(name: &str) -> Result<(), LibraryLoadError> {
+    let invalid = || LibraryLoadError::Format(format!("非法库名 '{}'", name));
+    if name.is_empty()
+        || name.contains('\\')
+        || Path::new(name).is_absolute()
+        || name.contains(':')
+    {
+        return Err(invalid());
+    }
+    let segments: Vec<&str> = name.split('/').collect();
+    if segments.iter().any(|s| {
+        s.is_empty()
+            || *s == "."
+            || *s == ".."
+            || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// 分层库名对应的 `.ixlib` 相对路径（保留层级）。
+fn library_file(name: &str) -> String {
+    format!("{}.ixlib", name)
+}
+
 /// 是否存在优先级高于全局缓存的候选（显式 `--lib-path` 或当前源文件目录）。
 /// CLI 只在返回 `false` 时才考虑对失效缓存做自动重建，避免污染用户显式指定的库来源。
 pub fn has_pre_cache_candidate(name: &str, options: &LoadOptions) -> bool {
-    if !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        let file = format!("{}.ixlib", name);
-        for p in &options.lib_paths {
-            let hit = if p.extension().and_then(|e| e.to_str()) == Some("ixlib") {
-                p.file_name().map(|n| n == std::ffi::OsStr::new(&file)).unwrap_or(false)
-            } else {
-                p.join(&file).is_file()
-            };
-            if hit {
-                return true;
-            }
+    if validate_library_name(name).is_err() {
+        return false;
+    }
+    let file = library_file(name);
+    for p in &options.lib_paths {
+        let hit = if p.extension().and_then(|e| e.to_str()) == Some("ixlib") {
+            p.file_name().map(|n| n == std::ffi::OsStr::new(&file)).unwrap_or(false)
+        } else {
+            p.join(&file).is_file()
+        };
+        if hit {
+            return true;
         }
-        let current = options
-            .current_dir
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        if current.join(&file).is_file() {
+    }
+    let current = options
+        .current_dir
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    if current.join(&file).is_file() {
+        return true;
+    }
+    if let Some(binary_libs) = &options.binary_libs_dir {
+        if binary_libs.join(&file).is_file() {
             return true;
         }
     }
@@ -202,7 +240,7 @@ pub fn has_pre_cache_candidate(name: &str, options: &LoadOptions) -> bool {
 /// 按优先级生成候选路径：`--lib-path` > 当前目录 > 全局缓存。
 /// 缓存目录不存在或无匹配时静默跳过（不产生候选），不报错。
 fn search_candidates(name: &str, options: &LoadOptions) -> Vec<PathBuf> {
-    let file = format!("{}.ixlib", name);
+    let file = library_file(name);
     let mut out: Vec<PathBuf> = Vec::new();
 
     for p in &options.lib_paths {
@@ -219,11 +257,18 @@ fn search_candidates(name: &str, options: &LoadOptions) -> Vec<PathBuf> {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     out.push(current.join(&file));
 
-    // 节 5：缓存候选只纳入通过新鲜度校验的目录。损坏/过期/版本不符的条目
-    // 在这里被静默跳过，装载层不会尝试读它们，因此缓存永远不会变成致命错误。
+    // 发布包零配置入口：编译器同级的 libs/ 作为第三搜索根。
+    if let Some(binary_libs) = &options.binary_libs_dir {
+        out.push(binary_libs.join(&file));
+    }
+
+    // 节 5：缓存候选只纳入通过新鲜度校验的目录。缓存名取叶子段，
+    // 避免分层库名把缓存目录拆成子目录。
+    let leaf = library_leaf_name(name);
+    let cache_file = format!("{}.ixlib", leaf);
     if let Some(root) = cache_root(options) {
-        for dir in crate::cache::fresh_dirs(name, &root) {
-            out.push(dir.join(&file));
+        for dir in crate::cache::fresh_dirs(leaf, &root) {
+            out.push(dir.join(&cache_file));
         }
     }
 
@@ -232,13 +277,7 @@ fn search_candidates(name: &str, options: &LoadOptions) -> Vec<PathBuf> {
 
 /// 装载单个库。命中第一个存在的文件即停止；版本/名字错误直接返回，不静默回退。
 pub fn load_library(name: &str, options: &LoadOptions) -> Result<LoadedLibrary, LibraryLoadError> {
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return Err(LibraryLoadError::Format(format!("非法库名 '{}'", name)));
-    }
+    validate_library_name(name)?;
 
     let candidates = search_candidates(name, options);
     for path in &candidates {
@@ -255,7 +294,7 @@ pub fn load_library(name: &str, options: &LoadOptions) -> Result<LoadedLibrary, 
             path: path.clone(),
             reason: e.message,
         })?;
-        if package.name != name {
+        if package.name != library_leaf_name(name) {
             return Err(LibraryLoadError::NameMismatch {
                 requested: name.to_owned(),
                 found: package.name.clone(),
@@ -504,6 +543,36 @@ mod tests {
         };
         let loaded3 = load_library("mylib", &opts3).unwrap();
         assert_eq!(loaded3.source, cache_lib.join("mylib.ixlib"));
+    }
+
+    #[test]
+    fn hierarchical_name_uses_binary_libs_and_leaf_package() {
+        let root = temp_root("hierarchy");
+        let binary_libs = root.join("compiler").join("libs");
+        let macro_dir = binary_libs.join("macro");
+        write_lib(&macro_dir, "math", &[], &[]);
+        let opts = LoadOptions {
+            current_dir: Some(root.join("empty")),
+            binary_libs_dir: Some(binary_libs.clone()),
+            cache_dir: Some(root.join("cache")),
+            ..Default::default()
+        };
+        let loaded = load_library("macro/math", &opts).unwrap();
+        assert_eq!(loaded.source, macro_dir.join("math.ixlib"));
+        assert_eq!(loaded.package.name, "math");
+    }
+
+    #[test]
+    fn invalid_library_names_are_rejected() {
+        for bad in ["", "../evil", "/abs", "macro//math", "macro/../evil", "a\\b", "C:/x"] {
+            assert!(
+                validate_library_name(bad).is_err(),
+                "应拒绝非法库名 '{}'",
+                bad
+            );
+        }
+        assert!(validate_library_name("macro/math").is_ok());
+        assert!(validate_library_name("sort").is_ok());
     }
 
     #[test]

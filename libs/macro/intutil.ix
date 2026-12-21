@@ -1,0 +1,20 @@
+// libs/macro/intutil.ix：纯宏整数工具库。
+// 由 `injex build --lib libs/macro/intutil.ix -o <dir>/intutil.ixlib` 打包；
+// 消费者 `import "macro/intutil";` 后用 `intutil::parse!(...)` 调用。
+// 失败语义沿用既有 parse_* 的 InvalidArgument，不新开 Result/Option。
+
+macro_rules! to_string { ($x:expr) => { to_string($x) } }
+macro_rules! parse     { ($s:expr) => { parse_i32($s) } }
+macro_rules! parse_i32 { ($s:expr) => { parse_i32($s) } }
+macro_rules! parse_i64 { ($s:expr) => { parse_i64($s) } }
+macro_rules! parse_f64 { ($s:expr) => { parse_f64($s) } }
+
+macro_rules! abs {
+    ($x:expr, $out:expr) => {
+        if ($x == -2147483648) {
+            throw InvalidArgument { message: "abs: i32::MIN 溢出" };
+        } else {
+            if ($x < 0) { $out = 0 - $x; } else { $out = $x; }
+        }
+    }
+}

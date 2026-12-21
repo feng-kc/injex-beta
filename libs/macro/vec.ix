@@ -1,0 +1,41 @@
+// libs/macro/vec.ix：纯宏 Vec 工具（i32 特化；泛型/函数值传参未落地，按任务书挂账）。
+// 由 `injex build --lib libs/macro/vec.ix -o <dir>/vec.ixlib` 打包；
+// 消费者 `import "macro/vec";` 后用 `vec::reverse_i32!(...)` 调用。
+
+macro_rules! reverse_i32 {
+    ($v:expr) => {
+        let __vrevi: i32 = 0;
+        let __vrevj: i32 = $v.len() - 1;
+        while (__vrevi < __vrevj) {
+            let __vrevtmp: i32 = $v.get(__vrevi);
+            $v.set(__vrevi, $v.get(__vrevj));
+            $v.set(__vrevj, __vrevtmp);
+            __vrevi = __vrevi + 1;
+            __vrevj = __vrevj - 1;
+        }
+    }
+}
+
+macro_rules! contains_i32 {
+    ($v:expr, $x:expr, $out:expr) => {
+        let __vconti: i32 = 0;
+        let __vcontfound: bool = false;
+        while (__vconti < $v.len()) {
+            if ($v.get(__vconti) == $x) { __vcontfound = true; }
+            __vconti = __vconti + 1;
+        }
+        $out = __vcontfound;
+    }
+}
+
+macro_rules! index_of_i32 {
+    ($v:expr, $x:expr, $out:expr) => {
+        let __vidxi: i32 = 0;
+        let __vidxfound: i32 = -1;
+        while (__vidxi < $v.len()) {
+            if ($v.get(__vidxi) == $x) { __vidxfound = __vidxi; }
+            __vidxi = __vidxi + 1;
+        }
+        $out = __vidxfound;
+    }
+}
