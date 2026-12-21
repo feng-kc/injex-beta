@@ -1888,6 +1888,38 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Ok(Operand::Var(id));
                 }
+                // WinApi 最小 FFI 原语：签名在此定型，三端只执行已选定的后端行为。
+                if let Some((param_types, ret)) = winapi_signature(name) {
+                    if args.len() != param_types.len() {
+                        return Err(LowerError {
+                            pos: expr.pos,
+                            message: format!(
+                                "内建函数 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                name,
+                                param_types.len(),
+                                args.len()
+                            ),
+                        });
+                    }
+                    let mut vals = Vec::new();
+                    for (arg, expected) in args.iter().zip(param_types.iter()) {
+                        let v = self.lower_expr_expected(arg, Some(expected))?;
+                        let v = self.coerce_operand(v, expected.clone(), arg.pos).map_err(|mut e| {
+                            e.message = format!("内建函数 '{}' 参数类型错误：{}", name, e.message);
+                            e
+                        })?;
+                        vals.push(v);
+                    }
+                    let id = self.next_id();
+                    self.types.insert(id, ret.clone());
+                    self.emit(Instr::Call {
+                        id: Some(id),
+                        callee: name.clone(),
+                        args: vals,
+                        ty: ret,
+                    });
+                    return Ok(Operand::Var(id));
+                }
                 // 字符串内建：纯字节语义，越界/解析失败抛可 catch 异常。
                 // 不早返回异常检查——走通用 Call 后由 can_throw 分支插入 check_pending_error。
                 if let Some((param_types, ret)) = str_signature(name) {
@@ -2379,6 +2411,26 @@ pub fn math_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
         _ => return None,
     };
     Some((params, IrType::F64))
+}
+
+/// WinApi 最小 FFI 原语签名表。
+///
+/// 仅暴露纯标量 + i64 句柄调用，绕开 struct/Vec 布局 v2：
+/// - `ffi_winapi_available() -> bool`：运行/编译后端是否承诺 WinApi 实际调用；
+/// - `ffi_win_get_std_handle(i32) -> i64`：GetStdHandle 的句柄以 i64 承载；
+/// - `ffi_win_message_box_a(string, string, i32) -> i32`：MessageBoxA（省略 hwnd，传 NULL）。
+///
+/// 非 Windows native exe、解释器与 WASM 均返回可用的"撤载"值并给警告，不执行 Win32 调用。
+pub fn winapi_signature(name: &str) -> Option<(Vec<IrType>, IrType)> {
+    let sig = match name {
+        "ffi_winapi_available" => (vec![], IrType::Bool),
+        "ffi_win_get_std_handle" => (vec![IrType::I32], IrType::I64),
+        "ffi_win_message_box_a" => {
+            (vec![IrType::Str, IrType::Str, IrType::I32], IrType::I32)
+        }
+        _ => return None,
+    };
+    Some(sig)
 }
 
 /// 字符串内建函数签名表（与解释器 / 三个后端共享同一份名字与参数口径）。

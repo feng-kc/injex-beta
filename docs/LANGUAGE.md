@@ -154,7 +154,7 @@ fn main() {
 `库 'macro/math' 未找到；已搜索以下路径：...`。
 
 `run`、`build -m exe/elf/macho`、`build -m pkg` 都在 lowering 前完成库装载与宏展开，因此三端都能带上库文件；
-`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。release 产物把 `libs/macro/*.ix`
+`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。release 产物把 `libs/**/*.ix`
 预构建到编译器同级 `libs/macro/`，解压后零配置 import 即可三端运行。
 
 `.ixlib` 当前只存宏 token 流，不存可执行函数体；manifest 子模块声明与库内函数体需要格式 v2 + ABI 拍板，属挂账项。

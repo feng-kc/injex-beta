@@ -16,7 +16,7 @@ use wasm_encoder::{
 };
 
 use injex_ir::{
-    symbiosis_signature, BinOp, BlockId, Function as IxFunction, Global, Instr, IrType,
+    symbiosis_signature, winapi_signature, BinOp, BlockId, Function as IxFunction, Global, Instr, IrType,
     Module as IxModule, Operand, Terminator, UnOp, VarId,
 };
 use injex_std::{MAX_STR_SLOT, MAX_STR_VEC_SEGMENTS};
@@ -1426,6 +1426,22 @@ fn encode_instr(
             sink.local_set(locals.get(*id)?);
         }
         Instr::Call { id, callee, args, ty, .. } => {
+            // WinApi 原语只承诺 Windows native exe；WASM 编译期警告并降级为撤载常量。
+            if winapi_signature(callee).is_some() {
+                eprintln!(
+                    "injex: 警告: WASM 后端不支持 WinApi 原语 '{}'，已取消调用",
+                    callee
+                );
+                if let Some(id) = id {
+                    if matches!(ty, IrType::I64) {
+                        sink.i64_const(0);
+                    } else {
+                        sink.i32_const(0);
+                    }
+                    sink.local_set(locals.get(*id)?);
+                }
+                return Ok(());
+            }
             // math_* 内建优先于用户同名函数：直接调用 injex_math import。
             if let Some(idx) = math_import_index(callee) {
                 for a in args {

@@ -948,6 +948,35 @@ impl Interpreter {
                         }),
                     };
                 }
+                // WinApi 最小 FFI 原语：解释器不承诺 Win32 调用，警告后返回撤载值。
+                if let Some((params, _)) = injex_ir::winapi_signature(name) {
+                    if values.len() != params.len() {
+                        return Err(RuntimeError {
+                            pos: expr.pos,
+                            message: format!(
+                                "内建函数 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                name,
+                                params.len(),
+                                values.len()
+                            ),
+                        });
+                    }
+                    eprintln!(
+                        "injex: 警告: 解释器不支持 WinApi 原语 '{}'，已取消调用",
+                        name
+                    );
+                    return Ok(match name.as_str() {
+                        "ffi_winapi_available" => Value::Bool(false),
+                        "ffi_win_get_std_handle" => Value::I64(0),
+                        "ffi_win_message_box_a" => Value::Int(0),
+                        other => {
+                            return Err(RuntimeError {
+                                pos: expr.pos,
+                                message: format!("未知的内建函数 '{}'", other),
+                            })
+                        }
+                    });
+                }
                 // math_* 内建：签名与 IR 共享，内建优先于用户同名函数；不做隐式转换。
                 if let Some((params, _)) = injex_ir::math_signature(name) {
                     if values.len() != params.len() {

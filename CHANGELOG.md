@@ -5,6 +5,17 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（WinApi 轮）
+
+- 阶段 A 澄清：纯标量 + `i64` 句柄调用不卡布局 v2；WinApi 库用宏库足够（调用做成编译器内建原语），
+  不需要 `.ixlib` 格式 v2。结论见 `docs/EXT_LIBRARIES.md`。
+- 新增最小 FFI 原语 `ffi_winapi_available` / `ffi_win_get_std_handle` / `ffi_win_message_box_a`：
+  Windows native exe 实际调用 Win32 并链接 `user32`/`kernel32`；解释器、WASM 与非 Windows native
+  警告并返回撤载值，不执行 Win32 调用。
+- 新增 `libs/ext/windows/winapi.ix`（`import "ext/windows/winapi";`）与 `examples/18_winapi_probe.ix`；
+  `winapi_smoke.rs` 对拍三端行为表：native exe 调用，其他端撤载。
+- `KNOWN_ISSUES.md` 登记 ISSUE-28：ext 系列单后端承诺为有意收窄，后续 extern/ABI/格式 v2 挂账。
+
 ### Changed（libs 分类收敛）
 
 - **`dll.ixlib` 退役**：删除 `tests/libsrc/dll.ix`、4 个 dll 单库 smoke 与示例 12–16；

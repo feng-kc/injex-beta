@@ -45,11 +45,13 @@ jobs:
           mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
           mkdir -p "$RUNNER_TEMP/injex-lib-home"
-          for src in libs/macro/*.ix; do
-            name=$(basename "$src" .ix)
+          while IFS= read -r src; do
+            rel="${src#libs/}"
+            out="pkg/libs/${rel%.ix}.ixlib"
+            mkdir -p "$(dirname "$out")"
             HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
-              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
-          done
+              ./target/release/injex build --lib "$src" -o "$out"
+          done < <(find libs -name '*.ix' -type f | sort)
           ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
             if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
           done
@@ -126,12 +128,16 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force pkg\libs\macro | Out-Null
+          New-Item -ItemType Directory -Force pkg\libs | Out-Null
           Copy-Item target\release\injex.exe, target\release\injex-runtime.exe pkg\
           $libHome = Join-Path $env:RUNNER_TEMP 'injex-lib-home'
           New-Item -ItemType Directory -Force $libHome | Out-Null
-          Get-ChildItem libs\macro\*.ix | ForEach-Object {
-            $out = Join-Path (Join-Path (Get-Location) 'pkg\libs\macro') "$($_.BaseName).ixlib"
+          $libsRoot = Join-Path (Get-Location) 'libs'
+          $pkgLibs = Join-Path (Get-Location) 'pkg\libs'
+          Get-ChildItem libs -Recurse -Filter *.ix | ForEach-Object {
+            $rel = $_.FullName.Substring($libsRoot.Length).TrimStart('\','/') -replace '\.ix$','.ixlib'
+            $out = Join-Path $pkgLibs $rel
+            New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
             $env:HOME = $libHome
             $env:USERPROFILE = $libHome
             & .\target\release\injex.exe build --lib $_.FullName -o $out
@@ -142,7 +148,7 @@ jobs:
             "Injex $env:GITHUB_REF_NAME - Windows x86_64 binary package",
             "",
             "Contents: injex.exe, injex-runtime.exe, LLVM-C.dll (LLVM 19 runtime),",
-            "libs/macro/*.ixlib (prebuilt pure-macro standard libraries).",
+            "libs/**/*.ixlib (prebuilt macro and ext libraries).",
             "Keep the three files in the same directory." ,
             "",
             "Usage:",
@@ -225,16 +231,18 @@ jobs:
           mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
           mkdir -p "$RUNNER_TEMP/injex-lib-home"
-          for src in libs/macro/*.ix; do
-            name=$(basename "$src" .ix)
+          while IFS= read -r src; do
+            rel="${src#libs/}"
+            out="pkg/libs/${rel%.ix}.ixlib"
+            mkdir -p "$(dirname "$out")"
             HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
-              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
-          done
+              ./target/release/injex build --lib "$src" -o "$out"
+          done < <(find libs -name '*.ix' -type f | sort)
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS aarch64 binary package" \
             '' \
             'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
-            'libs/macro/*.ixlib (prebuilt pure-macro standard libraries).' \
+            'libs/**/*.ixlib (prebuilt macro and ext libraries).' \
             '' \
             'Prerequisite for native -m macho: brew install llvm@19' \
             '(the CLI dynamically links libLLVM from Homebrew).' \
@@ -307,16 +315,18 @@ jobs:
           mkdir -p pkg/libs/macro
           cp target/release/injex target/release/injex-runtime pkg/
           mkdir -p "$RUNNER_TEMP/injex-lib-home"
-          for src in libs/macro/*.ix; do
-            name=$(basename "$src" .ix)
+          while IFS= read -r src; do
+            rel="${src#libs/}"
+            out="pkg/libs/${rel%.ix}.ixlib"
+            mkdir -p "$(dirname "$out")"
             HOME="$RUNNER_TEMP/injex-lib-home" USERPROFILE="$RUNNER_TEMP/injex-lib-home" \
-              ./target/release/injex build --lib "$src" -o "pkg/libs/macro/$name.ixlib"
-          done
+              ./target/release/injex build --lib "$src" -o "$out"
+          done < <(find libs -name '*.ix' -type f | sort)
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS x86_64 binary package" \
             '' \
             'Contents: injex (compiler/interpreter), injex-runtime (.injx runtime),' \
-            'libs/macro/*.ixlib (prebuilt pure-macro standard libraries).' \
+            'libs/**/*.ixlib (prebuilt macro and ext libraries).' \
             '' \
             'Prerequisite for native -m macho: brew install llvm@19' \
             '(the CLI dynamically links libLLVM from Homebrew).' \

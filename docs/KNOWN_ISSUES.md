@@ -31,6 +31,7 @@
 | ISSUE-25 | `Vec.get/set` 接受 i64 下标，原生后端生成 icmp i64/i32 非法 IR | **已修复**（IR lowering 统一 i32 下标） |
 | ISSUE-26 | 诊断修正建议机制缺失，建议类文本散落在错误主文 | **开放**（与 ISSUE-12 合并排期，统一错误码 + span + suggestion） |
 | ISSUE-27 | 解释器不支持 i64 算术（add/sub/mul/div/rem/比较/neg） | **已修复**（三端 i64 对拍） |
+| ISSUE-28 | ext 系列库仅承诺单后端，非承诺端能力待扩展 | **开放**（有意收窄；WinApi 已落地库内自撤，见 `EXT_LIBRARIES.md`） |
 
 ---
 
@@ -633,6 +634,17 @@
   超过 2^32 的打印与全 i64 求和程序输出 `10`；混合负例断言 `i64 不做隐式转换`。
 
 ---
+
+## ISSUE-28：ext 系列库仅承诺单后端（有意收窄）
+
+- **影响**：`ext/windows/winapi` 只承诺 Windows native exe 实际调用 Win32；解释器、WASM 与非 Windows native
+  走警告 + 撤载常量路径，不提供等价平台 API。
+- **复现方式**：`import "ext/windows/winapi"; print(winapi::available!());` 在 Windows native exe 输出 `true`，
+  其余端输出 `false` 并在 stderr 输出 `injex: 警告: ...`。
+- **状态/目标版本**：**开放（有意收窄）**。首个 ext 库已按 `docs/EXT_LIBRARIES.md` 的单后端承诺与库内自撤纪律落地；
+  `winapi_smoke.rs` 对拍的是撤载行为，不是 Windows 调用本身。
+- **后续挂账**：通用 `extern` / 动态加载 / call conv；`Bool`/`Str` 直接作为 Win32 ABI 类型；
+  ext 库自带函数体（`.ixlib` 格式 v2）；macOS/Linux 对标平台 API 库。
 
 ## 备注
 

@@ -203,6 +203,11 @@ pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> R
             }
         }
     };
+    // WinApi 原语需要 Win32 导入库；仅 Windows native exe 添加。
+    if matches!(target, CodegenTarget::Exe) && cfg!(target_os = "windows") {
+        args.push("-luser32".to_owned());
+        args.push("-lkernel32".to_owned());
+    }
     // math_* 内建调用 libm；Windows CRT 自带这些函数，不需要也不应加 -lm。
     if matches!(target, CodegenTarget::Elf | CodegenTarget::MachO) {
         args.push("-lm".to_owned());
@@ -269,6 +274,34 @@ fn math_libm_symbol(name: &str) -> Option<&'static str> {
         "math_tan" => Some("tan"),
         _ => None,
     }
+}
+
+/// WinApi 原语 → Win32 导出符号；仅 Windows native exe 使用。
+fn winapi_external_symbol(name: &str) -> Option<&'static str> {
+    match name {
+        "ffi_win_get_std_handle" => Some("GetStdHandle"),
+        "ffi_win_message_box_a" => Some("MessageBoxA"),
+        _ => None,
+    }
+}
+
+/// 声明 WinApi 原语用到的 Win32 外部函数。非 Windows 宿主不声明，调用点会走撤载常量。
+fn declare_winapi_externs<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    let ptr = ctx.ptr_type(AddressSpace::default()).into();
+    module.add_function(
+        "MessageBoxA",
+        ctx.i32_type()
+            .fn_type(&[ptr, ptr, ctx.i32_type().into()], false),
+        Some(Linkage::External),
+    );
+    module.add_function(
+        "GetStdHandle",
+        ctx.i64_type().fn_type(&[ctx.i32_type().into()], false),
+        Some(Linkage::External),
+    );
 }
 
 /// 字符串内建 callee → native 侧 LLVM IR helper 名。
@@ -855,6 +888,7 @@ fn build_module<'ctx>(
     declare_malloc(ctx, &module);
     declare_str_runtime(ctx, &module);
     declare_math_libm(ctx, &module);
+    declare_winapi_externs(ctx, &module);
     let error_slots = declare_error_slots(ctx, &module, ix)?;
     define_print_helpers(ctx, &module, &builder)?;
     define_str_concat(ctx, &module, &builder)?;
@@ -1007,6 +1041,51 @@ fn lower_instr<'ctx>(
             values.insert(*id, result);
         }
         Instr::Call { id, callee, args, ty } => {
+            // WinApi 最小 FFI 原语：仅 Windows native exe 承诺实际调用；
+            // 其它宿主在编译期警告并降级为撤载常量，避免生成无法链接的符号。
+            if injex_ir::winapi_signature(callee).is_some() {
+                let basic = if !cfg!(target_os = "windows") {
+                    eprintln!(
+                        "injex: 警告: native 后端不支持 WinApi 原语 '{}'，已取消调用",
+                        callee
+                    );
+                    match ty {
+                        IrType::I64 => ctx.i64_type().const_zero().into(),
+                        _ => ctx.i32_type().const_zero().into(),
+                    }
+                } else if callee == "ffi_winapi_available" {
+                    ctx.i32_type().const_int(1, false).into()
+                } else if let Some(symbol) = winapi_external_symbol(callee) {
+                    let fv = module.get_function(symbol).ok_or_else(|| {
+                        CodegenError { message: format!("WinApi 符号 {} 未声明", symbol) }
+                    })?;
+                    let call_args: Vec<BasicMetadataValueEnum<'ctx>> = args
+                        .iter()
+                        .map(|a| {
+                            lower_operand(ctx, a, values, string_ptrs).map(BasicMetadataValueEnum::from)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let call = builder
+                        .build_call(fv, &call_args, &format!("call_{}", symbol))
+                        .map_err(builder_err)?;
+                    match call.try_as_basic_value() {
+                        ValueKind::Basic(v) => v,
+                        ValueKind::Instruction(_) => {
+                            return Err(CodegenError {
+                                message: format!("WinApi 函数 {} 未返回值", symbol),
+                            })
+                        }
+                    }
+                } else {
+                    return Err(CodegenError {
+                        message: format!("未实现的 WinApi 原语 {}", callee),
+                    });
+                };
+                if let Some(id) = id {
+                    values.insert(*id, basic);
+                }
+                return Ok(());
+            }
             // math_* 内建优先：即使源码定义了同名函数，也只解析到 libm 声明。
             let fv = if let Some(symbol) = native_str_symbol(callee) {
                 module

@@ -1,0 +1,21 @@
+// libs/ext/windows/winapi.ix：WinApi 最小可用面（单后端承诺库）。
+// 由 `injex build --lib libs/ext/windows/winapi.ix -o <dir>/ext/windows/winapi.ixlib` 打包；
+// 消费者 `import "ext/windows/winapi";` 后用 `winapi::available!()` 探测。
+//
+// 库内自撤纪律：所有 API 先经 `available!()` 探测；探测为非目标环境时，
+// 编译器内建原语会警告并返回撤载值（false / 0），不执行 Win32 调用。
+// 仅 Windows native exe 承诺实际调用；解释器 / WASM / 非 Windows native 走撤载路径。
+
+macro_rules! available {
+    () => { ffi_winapi_available() }
+}
+
+macro_rules! get_std_handle {
+    ($which:expr) => { ffi_win_get_std_handle($which) }
+}
+
+macro_rules! message_box_a {
+    ($text:expr, $caption:expr, $flags:expr) => {
+        ffi_win_message_box_a($text, $caption, $flags)
+    }
+}

@@ -24,6 +24,7 @@
 | 函数值版 `Vec map/filter/reduce` | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：无函数值传参 |
 | 泛型 `Vec<T>` 容器工具 | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：需泛型 |
 | `.ixlib` 子模块元数据 / 库内函数体 | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：格式 v2 + ABI |
+| `ext/windows/winapi` 单后端承诺库 | `libs/ext/windows/winapi.ix` | ✅ | ✅ `winapi_smoke.rs` | ✅ `EXT_LIBRARIES.md` | 已有 |
 | 推出 dll 相关 API | — | ❌ | ❌ | ✅ 本文件登记 | 后续方向，本轮不新增 API 面 |
 
 ## 1. `.ixlib` 机制登记
@@ -35,7 +36,7 @@
 - **未命中诊断**：IR 阶段中文错误，列出实际搜索路径，只写事实：
   `库 'macro/math' 未找到；已搜索以下路径：...`。
 - **三端**：`run`、`build -m elf/exe/macho`、`build -m pkg` 均在 lowering 前装载库并展开宏。
-- **发布包**：release 产物把 `libs/macro/*.ix` 预构建为 `pkg/libs/macro/*.ixlib`，解压后零配置 import 三端可用。
+- **发布包**：release 产物把 `libs/**/*.ix` 预构建为 `pkg/libs/**/*.ixlib`（含 `macro/` 与 `ext/`），解压后零配置 import 三端可用。
 - **挂账**：manifest 子模块声明、库内可执行函数体、循环依赖、版本号、作用域控制；dll 相关 API 仅登记为后续方向。
 
 ### 搜索顺序表
