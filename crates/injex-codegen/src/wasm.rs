@@ -1274,6 +1274,7 @@ fn encode_instr(
     ix: &IxModule,
 ) -> Result<(), CodegenError> {
     match instr {
+        Instr::FuncAddr { .. } => return Err(err("函数值仅 native 后端支持")),
         Instr::Alloca { .. } => {}
         Instr::Store { ptr, val } => {
             lower_operand(val, locals, sink)?;

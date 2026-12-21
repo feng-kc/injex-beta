@@ -843,6 +843,7 @@ fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
         Instr::VecLen { id, .. } => Some((*id, IrType::I32)),
         Instr::VecGet { id, elem_ty, .. } => Some((*id, elem_ty.clone())),
         Instr::Cast { id, op, .. } => Some((*id, op.result_type())),
+        Instr::FuncAddr { id, ty, .. } => Some((*id, ty.clone())),
         _ => None,
     };
     if let Some((id, ty)) = result {
@@ -1067,6 +1068,12 @@ fn lower_instr<'ctx>(
         Instr::Unary { id, op, val, ty } => {
             let result = lower_unary(ctx, builder, *op, val, ty.clone(), values, string_ptrs)?;
             values.insert(*id, result);
+        }
+        Instr::FuncAddr { id, name, .. } => {
+            let fv = func_values.get(name).copied().or_else(|| module.get_function(name)).ok_or_else(|| {
+                CodegenError { message: format!("函数 '{}' 未声明，无法取地址", name) }
+            })?;
+            values.insert(*id, fv.as_global_value().as_pointer_value().into());
         }
         Instr::Call { id, callee, args, ty } => {
             // WinApi 最小 FFI 原语：仅 Windows native exe 承诺实际调用；
@@ -1897,7 +1904,7 @@ fn zero_value<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicValueEnum<'ctx> {
         IrType::I64 => ctx.i64_type().const_zero().into(),
         IrType::F64 => ctx.f64_type().const_zero().into(),
         IrType::Bool => ctx.bool_type().const_zero().into(),
-        IrType::Str | IrType::Struct(_) | IrType::Vec(_) => {
+        IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => {
             ctx.ptr_type(AddressSpace::default()).const_null().into()
         }
         IrType::Void => ctx.i32_type().const_zero().into(),
@@ -2861,7 +2868,7 @@ fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicTypeEnum<'ctx> {
         IrType::Bool => ctx.bool_type().into(),
         IrType::Str => ctx.ptr_type(AddressSpace::default()).into(),
         // struct/Vec 在原生后端是指向 malloc 堆块的指针（64 位）。
-        IrType::Struct(_) | IrType::Vec(_) => ctx.ptr_type(AddressSpace::default()).into(),
+        IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => ctx.ptr_type(AddressSpace::default()).into(),
     }
 }
 

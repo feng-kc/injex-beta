@@ -49,6 +49,8 @@ pub enum Type {
     SelfType,
     /// 动态数组 `Vec<T>`（T 为标量或已定义 struct，允许嵌套）。
     Vec(Box<Type>),
+    /// 函数指针类型 `fn(A, B) -> R`（仅 extern 形参与 repr(C) 字段位置）。
+    Fn(Vec<Type>, Box<Type>),
 }
 
 impl fmt::Display for Type {
@@ -63,6 +65,10 @@ impl fmt::Display for Type {
             Type::Named(n) => write!(f, "{}", n),
             Type::SelfType => write!(f, "self"),
             Type::Vec(inner) => write!(f, "Vec<{}>", inner),
+            Type::Fn(params, ret) => {
+                let ps = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+                write!(f, "fn({}) -> {}", ps, ret)
+            }
         }
     }
 }
@@ -1038,6 +1044,23 @@ impl Parser {
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         let pos = self.peek_pos();
         let ty = match self.peek().clone() {
+            TokenKind::Fn => {
+                self.bump();
+                self.expect(&TokenKind::LParen)?;
+                let mut params = Vec::new();
+                if !self.check(&TokenKind::RParen) {
+                    loop {
+                        params.push(self.parse_type()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RParen)?;
+                self.expect(&TokenKind::Arrow)?;
+                let ret = Box::new(self.parse_type()?);
+                return Ok(Type::Fn(params, ret));
+            }
             TokenKind::Vec => {
                 self.bump(); // Vec
                 self.expect(&TokenKind::Lt)?;
@@ -1595,6 +1618,10 @@ fn check_vec_elem(
         Type::F64 => Err(ParseError {
             pos,
             message: "Vec 元素类型 f64 暂不支持（标量 f64 已支持，Vec 布局未改造）".to_owned(),
+        }),
+        Type::Fn(_, _) => Err(ParseError {
+            pos,
+            message: "Vec 元素类型 fn 暂不支持（函数指针仅用于 extern 与 repr(C) 字段）".to_owned(),
         }),
     }
 }

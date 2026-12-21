@@ -1459,6 +1459,7 @@ fn value_matches_type(
         },
         // self 在方法注册时已替换为具体 struct 类型。
         AstType::SelfType => false,
+        AstType::Fn(_, _) => false, // 函数值仅 native extern 使用，解释器不承接
     }
 }
 
@@ -1508,6 +1509,7 @@ fn coerce_to_type(
             _ => false,
         },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
+        AstType::Fn(_, _) => false, // 函数值仅 native extern 使用，解释器不承接
     };
     if ok {
         Ok(value)

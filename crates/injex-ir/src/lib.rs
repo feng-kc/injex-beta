@@ -39,6 +39,8 @@ pub enum IrType {
     Struct(usize),
     /// 动态数组（引用语义；值为指向 `{ptr,len,cap}` 描述符的指针）。
     Vec(Box<IrType>),
+    /// 裸 C 函数指针（仅 extern/repr(C) 位置）。
+    Fn(Vec<IrType>, Box<IrType>),
 }
 
 impl fmt::Display for IrType {
@@ -53,6 +55,10 @@ impl fmt::Display for IrType {
             IrType::Str => write!(f, "string"),
             IrType::Struct(id) => write!(f, "struct#{}", id),
             IrType::Vec(inner) => write!(f, "Vec<{}>", inner),
+            IrType::Fn(params, ret) => {
+                let ps = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+                write!(f, "fn({}) -> {}", ps, ret)
+            }
         }
     }
 }
@@ -307,6 +313,12 @@ pub enum Instr {
         /// 操作数。
         val: Operand,
         /// 结果类型。
+        ty: IrType,
+    },
+    /// 取顶层函数地址：作为裸 C 函数指针传给 extern 或写入 repr(C) 字段。
+    FuncAddr {
+        id: VarId,
+        name: String,
         ty: IrType,
     },
     /// 函数调用（内置 `print` 会降级为若干辅助函数调用）。
@@ -624,6 +636,13 @@ fn to_ir_type(
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
         AstType::Vec(inner) => Ok(IrType::Vec(Box::new(to_ir_type(inner, structs, customs)?))),
+        AstType::Fn(params, ret) => Ok(IrType::Fn(
+            params
+                .iter()
+                .map(|p| to_ir_type(p, structs, customs))
+                .collect::<Result<Vec<_>, _>>()?,
+            Box::new(to_ir_type(ret, structs, customs)?),
+        )),
         AstType::Named(name) => {
             if let Some(custom) = customs.iter().find(|c| c.name == *name) {
                 return Ok(custom.physical_type());
@@ -656,6 +675,10 @@ fn ty_name(ty: &AstType) -> String {
         AstType::Named(n) => n.clone(),
         AstType::SelfType => "self".to_owned(),
         AstType::Vec(inner) => format!("Vec<{}>", ty_name(inner)),
+        AstType::Fn(params, ret) => {
+            let ps = params.iter().map(ty_name).collect::<Vec<_>>().join(", ");
+            format!("fn({}) -> {}", ps, ty_name(ret))
+        }
     }
 }
 
@@ -677,7 +700,7 @@ pub struct StructLayout {
 /// 规范布局下单个类型占用的字节数和对齐要求。
 pub fn canonical_field_layout(ty: &IrType) -> (u32, u32) {
     match ty {
-        IrType::I64 | IrType::F64 => (8, 8),
+        IrType::I64 | IrType::F64 | IrType::Fn(_, _) => (8, 8),
         // void 不进入实例字段；仍给 4 字节槽以免布局算法出现 0 步进。
         IrType::Void | IrType::I32 | IrType::U8 | IrType::Bool | IrType::Str
         | IrType::Struct(_) | IrType::Vec(_) => (4, 4),
@@ -1069,6 +1092,13 @@ fn simple_field_type(
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
         AstType::Vec(inner) => Ok(IrType::Vec(Box::new(simple_field_type(inner, structs, customs, pos)?))),
+        AstType::Fn(params, ret) => Ok(IrType::Fn(
+            params
+                .iter()
+                .map(|p| simple_field_type(p, structs, customs, pos))
+                .collect::<Result<Vec<_>, _>>()?,
+            Box::new(simple_field_type(ret, structs, customs, pos)?),
+        )),
         AstType::Named(name) => {
             if let Some(custom) = customs.iter().find(|c| c.name == *name) {
                 return Ok(custom.physical_type());
@@ -1689,6 +1719,34 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Str(idx))
             }
             ExprKind::Var(name) => {
+                if let Some(IrType::Fn(expected_params, expected_ret)) = expected {
+                    if !self.locals.contains_key(name) {
+                        if let Some((actual_params, actual_ret)) = self.sigs.get(name) {
+                            if actual_params != expected_params || actual_ret != expected_ret.as_ref() {
+                                return Err(LowerError {
+                                    pos: expr.pos,
+                                    message: format!(
+                                        "函数值签名不匹配：期望 fn({}) -> {}，实际 {}: fn({}) -> {}",
+                                        expected_params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
+                                        expected_ret,
+                                        name,
+                                        actual_params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
+                                        actual_ret
+                                    ),
+                                });
+                            }
+                            let id = self.next_id();
+                            let fn_ty = expected.unwrap().clone();
+                            self.types.insert(id, fn_ty.clone());
+                            self.emit(Instr::FuncAddr {
+                                id,
+                                name: name.clone(),
+                                ty: fn_ty,
+                            });
+                            return Ok(Operand::Var(id));
+                        }
+                    }
+                }
                 let slot = self.slot_for(name, expr.pos)?;
                 let ty = self.slot_type(slot);
                 Ok(self.load(slot, ty))
@@ -2687,6 +2745,44 @@ mod tests {
     use super::*;
     use injex_lexer::Lexer;
     use injex_parser::Parser;
+
+    #[test]
+    fn function_value_lowers_to_func_addr() {
+        let src = r#"
+            extern fn register(f: fn(i32) -> i32) -> i32;
+            fn cb(x: i32) -> i32 { return x; }
+            fn main() { let r: i32 = register(cb); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let addrs: Vec<_> = module
+            .functions
+            .iter()
+            .flat_map(|f| f.blocks.iter())
+            .flat_map(|b| b.instrs.iter())
+            .filter_map(|i| match i {
+                Instr::FuncAddr { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(addrs, vec!["cb".to_owned()]);
+    }
+
+    #[test]
+    fn function_value_signature_mismatch_is_chinese_diagnostic() {
+        let src = r#"
+            extern fn register(f: fn(i32) -> i32) -> i32;
+            fn cb(x: i64) -> i64 { return x; }
+            fn main() { let r: i32 = register(cb); }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let err = lower_program(&program).unwrap_err();
+        assert!(err.message.contains("函数值签名不匹配"), "{}", err.message);
+        assert!(err.message.contains("fn(i32) -> i32"), "{}", err.message);
+        assert!(err.message.contains("cb: fn(i64) -> i64"), "{}", err.message);
+    }
 
     #[test]
     fn lowers_hello_program() {
