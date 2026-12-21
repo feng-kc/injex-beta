@@ -1845,8 +1845,8 @@ impl<'a> FnLowerer<'a> {
                 let mut values: Vec<Option<Operand>> = vec![None; info.fields.len()];
                 for (fname, fexpr) in fields {
                     let (_, idx) = info.field(fname).unwrap();
-                    let v = self.lower_expr(fexpr)?;
                     let expected = info.fields[idx].ty.clone();
+                    let v = self.lower_expr_expected(fexpr, Some(&expected))?;
                     let v = self.coerce_operand(v, expected, fexpr.pos)?;
                     values[idx] = Some(v);
                 }
@@ -2199,7 +2199,25 @@ impl<'a> FnLowerer<'a> {
                     } else {
                         self.coerce_operand(v, expected.clone(), arg.pos)?
                     };
-                    vals.push(self.copy_if_struct(v));
+                    if self.extern_names.contains(name) {
+                        if let IrType::Struct(id) = expected {
+                            if !self.structs[*id].repr_c {
+                                return Err(LowerError {
+                                    pos: arg.pos,
+                                    message: format!(
+                                        "未标注 repr(C) 的 struct 禁止传 extern：{}",
+                                        self.structs[*id].name
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    // extern 的 repr(C) struct 形参按指针传给 Win32（避免复制导致写入丢失）。
+                    if self.extern_names.contains(name) {
+                        vals.push(v);
+                    } else {
+                        vals.push(self.copy_if_struct(v));
+                    }
                 }
                 // 用户函数（非入口 main）：实参求值完成后、调用指令前静态注入直接调用者名。
                 // 源码库包装函数转发其收到的名字，使库内 caller() 看到真正的用户调用者。

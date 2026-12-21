@@ -1,0 +1,81 @@
+// FFI 第二轮验收：把 Injex fn 作为 WndProc 注册，并收到至少一条消息。
+// 只做到“回调通路”验证，不做完整窗口 UI / 消息循环；窗口为 message-only，不显示。
+// 仅 Windows native exe 承诺实际调用；解释器/WASM 走既有 extern fn 诊断。
+
+import "ext/windows/winapi";
+
+extern fn GetModuleHandleA(name: i64) -> i64;
+extern fn RegisterClassA(lpWndClass: WNDCLASSA) -> i32;
+extern fn CreateWindowExA(
+    ex_style: i32, class_name: string, window_name: string, style: i32,
+    x: i32, y: i32, width: i32, height: i32,
+    parent: i64, menu: i64, instance: i64, param: i64
+) -> i64;
+extern fn PostMessageA(hwnd: i64, msg: i32, wparam: i64, lparam: i64) -> i32;
+extern fn GetMessageA(msg: MSG, hwnd: i64, min_msg: i32, max_msg: i32) -> i32;
+extern fn DispatchMessageA(msg: MSG) -> i64;
+extern fn DefWindowProcA(hwnd: i64, msg: i32, wparam: i64, lparam: i64) -> i64;
+
+#[repr(C)]
+struct POINT { x: i32, y: i32 }
+
+#[repr(C)]
+struct MSG {
+    hwnd: i64,
+    message: i32,
+    wparam: i64,
+    lparam: i64,
+    time: i32,
+    pt: POINT,
+}
+
+#[repr(C)]
+struct WNDCLASSA {
+    style: i32,
+    lpfnWndProc: fn(i64, i32, i64, i64) -> i64,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: i64,
+    hIcon: i64,
+    hCursor: i64,
+    hbrBackground: i64,
+    lpszMenuName: string,
+    lpszClassName: string,
+}
+
+fn WndProc(hwnd: i64, msg: i32, wparam: i64, lparam: i64) -> i64 {
+    if (msg == 1024) {
+        print("callback");
+        return 0i64;
+    }
+    return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
+fn main() {
+    if (winapi::available!() == false) { print("skipped"); return; }
+
+    let hinstance: i64 = GetModuleHandleA(0i64);
+    let cls: WNDCLASSA = WNDCLASSA {
+        style: 0,
+        lpfnWndProc: WndProc,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: 0i64,
+        hCursor: 0i64,
+        hbrBackground: 0i64,
+        lpszMenuName: "",
+        lpszClassName: "InjexWnd",
+    };
+    let atom: i32 = RegisterClassA(cls);
+    if (atom == 0) { print("register_failed"); return; }
+
+    // HWND_MESSAGE = -3：message-only 窗口，无可见 UI。
+    let hwnd: i64 = CreateWindowExA(0, "InjexWnd", "injex", 0, 0, 0, 0, 0, -3i64, 0i64, hinstance, 0i64);
+    if (hwnd == 0i64) { print("create_failed"); return; }
+
+    PostMessageA(hwnd, 1024, 0i64, 0i64);
+    let msg: MSG = MSG { hwnd: 0i64, message: 0, wparam: 0i64, lparam: 0i64, time: 0, pt: POINT { x: 0, y: 0 } };
+    let got: i32 = GetMessageA(msg, hwnd, 0, 0);
+    if (got > 0) { DispatchMessageA(msg); }
+}

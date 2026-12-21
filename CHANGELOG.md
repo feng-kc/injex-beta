@@ -5,6 +5,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（WndProc 回调通路）
+
+- `examples/21_winapi_callback.ix` 演示 Injex `fn` 作为 `WndProc` 注册、message-only 窗口与一条 `WM_USER` 消息；
+  `winapi_callback_smoke.rs` 在 Windows native exe 实跑断言回调标记 `callback`，解释器/WASM 保持既有 extern 诊断。
+- ISSUE-29 / ISSUE-30 关闭；窗口应用层完整 UI 与消息循环不在本轮范围。
+
 ### Added（repr(C) 布局）
 
 - 新增 `#[repr(C)]` 属性与 MSVC x64 C 布局：字段声明顺序、自然对齐、尾部补齐到整体对齐；

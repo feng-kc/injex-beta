@@ -119,5 +119,7 @@ struct WNDCLASSA {
 
 ## 6. 本轮验收边界
 
-本轮只做到“两账已清”的验证通路：把一个 Injex `fn` 作为 `WndProc` 注册，并收到至少一条系统消息；
+本轮只做到“两账已清”的验证通路：`examples/21_winapi_callback.ix` 把一个 Injex `fn` 作为 `WndProc` 注册，
+创建 message-only 窗口，投递并分发一条 `WM_USER` 消息，回调写出 `callback` 标记；
+`winapi_callback_smoke.rs` 在 Windows native exe 实跑并断言该标记，解释器/WASM 仍断言既有 extern 诊断。
 不做完整窗口 UI 或完整消息循环。
