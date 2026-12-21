@@ -141,6 +141,25 @@ fn main() {
 字符串宏库文件为 `libs/macro/str.ix`，命名空间为 `str::`（`string` 是类型关键字，不能作为宏命名空间）。
 纯宏库由 `macro_rules!` 组成，用 `injex build --lib libs/macro/<name>.ix -o <dir>/macro/<name>.ixlib` 打包。
 
+### 源码库导出面
+
+除 `.ixlib` 宏库外，`import` 也支持同名 `.ix` **源码库**：文件含顶层可导出项时，装载器直接解析为 AST，
+并在校验/归一化前注入消费者程序。导出面为：
+
+| 顶层项 | 消费者调用形式 |
+| --- | --- |
+| `fn f(...)` | `lib::f(...)`；库内原名 `f(...)` 保留供库函数互调 |
+| `struct S` | `lib::S { ... }`、`let x: lib::S` |
+| `class C` | `lib::C { ... }` 与其 `impl` 方法 |
+| `impl S { fn m(...) }` | 通过 `lib::S` 实例调用 `m(...)` |
+| `type T = scalar(...)` | `let x: lib::T` |
+| `const N: T = ...` | `lib::N` |
+
+本地同名符号优先：若消费者已声明同名顶层项，源码库整体跳过，并在 stderr 给事实性警告，
+列出冲突名与“已跳过该库”；不提供手工修正建议。复杂模块隔离不在此版范围。
+
+源码库导出的是纯 Injex 项，三端保持一致；真正的 OS API 调用仍由 `ext` 库按单后端承诺处理。
+
 ### 搜索顺序
 
 | 优先级 | 搜索根 | 示例候选（import `macro/math`） |

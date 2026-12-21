@@ -1,0 +1,13 @@
+// 源码库导出面三端对拍消费者。
+import "exported_types";
+
+fn main() {
+    let p: exported_types::Point = exported_types::make(1, 2);
+    print(p.x);
+    print(p.sum());
+
+    let q: exported_types::Point = exported_types::Point { x: 4, y: 5 };
+    print(q.sum());
+
+    print(exported_types::BASE);
+}

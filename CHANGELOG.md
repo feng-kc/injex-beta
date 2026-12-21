@@ -5,6 +5,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（源码库导出面扩展）
+
+- 源码库导出面从顶层 `fn` 扩到 `struct` / `class` / `impl` / `type` / `const`，统一以 `库名::名字` 注入；
+  库内引用同步改写，消费者可用 `lib::Type { ... }`、`let x: lib::Type`、`lib::CONST` 与限定 impl 方法。
+- 本地同名符号优先：库整体跳过并给事实性警告，列出冲突名与“已跳过该库”，不附手工建议。
+- 新增 `source_lib_exports_smoke.rs`：导出 struct 构造/字段读/impl 方法/const 三端一致，并覆盖本地优先警告。
+
 ### Added（WinApi 轮）
 
 - 阶段 A 澄清：纯标量 + `i64` 句柄调用不卡布局 v2；WinApi 库用宏库足够（调用做成编译器内建原语），

@@ -559,6 +559,16 @@ impl Parser {
         &mut self,
         external_macros: &[MacroDef],
     ) -> Result<Program, ParseError> {
+        self.parse_program_with_macros_and_items(external_macros, &[])
+    }
+
+    /// 同 [`Self::parse_program_with_macros`]，但在校验/归一化前注入源码库导出的 AST 项。
+    /// 这样消费者侧的 `lib::Type` 方法调用能在 parser 阶段看到库 impl 表。
+    pub fn parse_program_with_macros_and_items(
+        &mut self,
+        external_macros: &[MacroDef],
+        external_items: &[Item],
+    ) -> Result<Program, ParseError> {
         macros::reset_traces();
         let mut parsed = Vec::new();
         while !self.check(&TokenKind::Eof) {
@@ -592,6 +602,7 @@ impl Parser {
 
         // 注入标准环境预置类型（用户无需自行定义；不透明 Handle 禁止字面量构造）。
         let mut all = prelude_structs();
+        all.extend(external_items.iter().cloned());
         all.extend(items);
         let mut program = Program { items: all };
 
@@ -1044,7 +1055,16 @@ impl Parser {
             TokenKind::KwFloat => Type::F64,
             TokenKind::KwDouble => Type::F64,
             TokenKind::KwChar => Type::U8,
-            TokenKind::Ident(name) => Type::Named(name),
+            TokenKind::Ident(name) => {
+                self.bump();
+                let mut path = name;
+                while self.eat(&TokenKind::ColonColon) {
+                    let (seg, _) = self.expect_ident()?;
+                    path.push_str("::");
+                    path.push_str(&seg);
+                }
+                return Ok(Type::Named(path));
+            }
             other => {
                 return Err(ParseError {
                     pos,
@@ -1438,12 +1458,10 @@ impl Parser {
                 self.bump();
                 // 路径调用：host::list() / mem::read(...) → 名称拼接为 "host::list"。
                 let mut path = name;
-                let mut is_path = false;
                 while self.eat(&TokenKind::ColonColon) {
                     let (seg, _) = self.expect_ident()?;
                     path.push_str("::");
                     path.push_str(&seg);
-                    is_path = true;
                 }
                 if self.eat(&TokenKind::Bang) {
                     let args = self.take_group(TokenKind::LParen, TokenKind::RParen)?;
@@ -1468,7 +1486,7 @@ impl Parser {
                         kind: ExprKind::Call { name: path, args },
                         pos,
                     })
-                } else if !is_path && self.check(&TokenKind::LBrace) {
+                } else if self.check(&TokenKind::LBrace) {
                     // 结构体字面量：Name { field: expr, ... }
                     self.bump();
                     let mut fields: Vec<(String, Expr)> = Vec::new();
@@ -2877,7 +2895,7 @@ fn infer_type(
             if let Some(info) = methods.iter().find(|m| m.mangled == *name) {
                 return info.ret.clone();
             }
-            if let Some((ty, method)) = name.split_once("::") {
+            if let Some((ty, method)) = name.rsplit_once("::") {
                 return methods.lookup(ty, method)?.ret.clone();
             }
             None
@@ -3666,7 +3684,7 @@ fn normalize_calls(program: &mut Program) -> Result<(), ParseError> {
                         }
                     }
                 }
-                if let Some((ty_name, method)) = name.split_once("::") {
+                if let Some((ty_name, method)) = name.rsplit_once("::") {
                     if structs.contains(ty_name) {
                         if method == "default" && defaults.contains_key(ty_name) {
                             return Err(ParseError {

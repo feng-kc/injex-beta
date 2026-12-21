@@ -15,7 +15,7 @@ use injex_std::{PermissionClass, PermissionSet, QualifiedPermission, TargetOs};
 use injex_transpile::{Language as TranspileLanguage, TranspileError};
 use injex_parser::{
     append_macro_trace, collect_macro_defs, register_source_files, scan_use_modules, Block, Expr,
-    ExprKind, FnDecl, Item, MacroDef, MacroRule, ParseError, Parser as IxParser, Stmt,
+    ExprKind, FnDecl, Item, MacroDef, MacroRule, ParseError, Parser as IxParser, Stmt, Type,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -362,11 +362,17 @@ fn local_symbols(tokens: &[injex_lexer::Token]) -> std::collections::HashMap<Str
         match &tokens[i].kind {
             TokenKind::LBrace => depth += 1,
             TokenKind::RBrace => depth = depth.saturating_sub(1),
-            TokenKind::Fn | TokenKind::Struct | TokenKind::Class if depth == 0 => {
+            TokenKind::Fn
+            | TokenKind::Struct
+            | TokenKind::Class
+            | TokenKind::KwType
+            | TokenKind::KwConst if depth == 0 => {
                 let kind = match tokens[i].kind {
                     TokenKind::Fn => "fn",
                     TokenKind::Struct => "struct",
-                    _ => "class",
+                    TokenKind::Class => "class",
+                    TokenKind::KwType => "type",
+                    _ => "const",
                 };
                 if let Some(TokenKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
                     out.insert(name.clone(), kind);
@@ -525,14 +531,206 @@ fn source_lib_wrapper(lib_name: &str, original: &FnDecl) -> FnDecl {
     }
 }
 
+/// parser 为每个 Program 注入的内置 struct，不能作为源码库导出项再注入一次。
+fn is_prelude_struct(name: &str) -> bool {
+    matches!(
+        name,
+        "Error"
+            | "PermissionDenied"
+            | "ProcessNotFound"
+            | "InvalidHandle"
+            | "NotImplemented"
+            | "Io"
+            | "InvalidArgument"
+            | "Process"
+            | "Handle"
+            | "UnsupportedPlatform"
+    )
+}
+
+fn qualified_name(lib: &str, name: &str) -> String {
+    format!("{}::{}", lib, name)
+}
+
+fn qualify_type(ty: &mut Type, lib: &str, type_names: &std::collections::HashSet<String>) {
+    match ty {
+        Type::Named(name) if type_names.contains(name) => *name = qualified_name(lib, name),
+        Type::Vec(inner) => qualify_type(inner, lib, type_names),
+        _ => {}
+    }
+}
+
+fn qualify_call_name(name: &mut String, lib: &str, type_names: &std::collections::HashSet<String>) {
+    if let Some((ty, method)) = name.rsplit_once("::") {
+        if type_names.contains(ty) {
+            *name = format!("{}::{}", qualified_name(lib, ty), method);
+        }
+    }
+}
+
+fn rewrite_expr(
+    expr: &mut Expr,
+    lib: &str,
+    type_names: &std::collections::HashSet<String>,
+    const_names: &std::collections::HashSet<String>,
+) {
+    match &mut expr.kind {
+        ExprKind::Var(name) if const_names.contains(name) => *name = qualified_name(lib, name),
+        ExprKind::StructLiteral { name, fields } => {
+            if type_names.contains(name) {
+                *name = qualified_name(lib, name);
+            }
+            for (_, value) in fields {
+                rewrite_expr(value, lib, type_names, const_names);
+            }
+        }
+        ExprKind::Call { name, args } => {
+            qualify_call_name(name, lib, type_names);
+            for arg in args {
+                rewrite_expr(arg, lib, type_names, const_names);
+            }
+        }
+        ExprKind::MethodCall { object, args, .. } => {
+            rewrite_expr(object, lib, type_names, const_names);
+            for arg in args {
+                rewrite_expr(arg, lib, type_names, const_names);
+            }
+        }
+        ExprKind::FieldAccess { object, .. } | ExprKind::Unary { operand: object, .. } => {
+            rewrite_expr(object, lib, type_names, const_names)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            rewrite_expr(lhs, lib, type_names, const_names);
+            rewrite_expr(rhs, lib, type_names, const_names);
+        }
+        ExprKind::VecLiteral { items } => {
+            for item in items {
+                rewrite_expr(item, lib, type_names, const_names);
+            }
+        }
+        ExprKind::Cast { expr: inner, ty, .. } => {
+            rewrite_expr(inner, lib, type_names, const_names);
+            qualify_type(ty, lib, type_names);
+        }
+        ExprKind::SizeOf(ty) => qualify_type(ty, lib, type_names),
+        _ => {}
+    }
+}
+
+fn rewrite_block(
+    block: &mut Block,
+    lib: &str,
+    type_names: &std::collections::HashSet<String>,
+    const_names: &std::collections::HashSet<String>,
+) {
+    for stmt in &mut block.stmts {
+        match stmt {
+            Stmt::Let(decl) => {
+                qualify_type(&mut decl.ty, lib, type_names);
+                rewrite_expr(&mut decl.init, lib, type_names, const_names);
+            }
+            Stmt::Return { value: Some(expr), .. } | Stmt::Throw { value: expr, .. } | Stmt::Expr(expr) => {
+                rewrite_expr(expr, lib, type_names, const_names)
+            }
+            Stmt::If { cond, then, otherwise, .. } => {
+                rewrite_expr(cond, lib, type_names, const_names);
+                rewrite_block(then, lib, type_names, const_names);
+                if let Some(otherwise) = otherwise {
+                    rewrite_block(otherwise, lib, type_names, const_names);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                rewrite_expr(cond, lib, type_names, const_names);
+                rewrite_block(body, lib, type_names, const_names);
+            }
+            Stmt::Try { body, catches, .. } => {
+                rewrite_block(body, lib, type_names, const_names);
+                for clause in catches {
+                    qualify_type(&mut clause.ty, lib, type_names);
+                    rewrite_block(&mut clause.body, lib, type_names, const_names);
+                }
+            }
+            Stmt::Return { value: None, .. } => {}
+        }
+    }
+}
+
+fn rewrite_fn(
+    f: &mut FnDecl,
+    lib: &str,
+    type_names: &std::collections::HashSet<String>,
+    const_names: &std::collections::HashSet<String>,
+) {
+    for p in &mut f.params {
+        qualify_type(&mut p.ty, lib, type_names);
+    }
+    if let Some(ret) = &mut f.ret {
+        qualify_type(ret, lib, type_names);
+    }
+    rewrite_block(&mut f.body, lib, type_names, const_names);
+}
+
+/// 为非 fn 导出项生成 `lib::Name` 副本。
+fn qualified_item(
+    item: &Item,
+    lib: &str,
+    type_names: &std::collections::HashSet<String>,
+    const_names: &std::collections::HashSet<String>,
+) -> Option<Item> {
+    match item {
+        Item::Struct(def) => {
+            let mut copy = def.clone();
+            copy.name = qualified_name(lib, &copy.name);
+            if let Some(parent) = &mut copy.parent {
+                if type_names.contains(parent) {
+                    *parent = qualified_name(lib, parent);
+                }
+            }
+            for field in &mut copy.fields {
+                qualify_type(&mut field.ty, lib, type_names);
+            }
+            Some(Item::Struct(copy))
+        }
+        Item::Impl(block) => {
+            let mut copy = block.clone();
+            if type_names.contains(&copy.type_name) {
+                copy.type_name = qualified_name(lib, &copy.type_name);
+            }
+            for method in &mut copy.methods {
+                rewrite_fn(method, lib, type_names, const_names);
+            }
+            Some(Item::Impl(copy))
+        }
+        Item::TypeDecl(decl) => {
+            let mut copy = decl.clone();
+            copy.name = qualified_name(lib, &copy.name);
+            for target in &mut copy.implicit_to {
+                if type_names.contains(target) {
+                    *target = qualified_name(lib, target);
+                }
+            }
+            Some(Item::TypeDecl(copy))
+        }
+        Item::Var(var) if var.is_const => {
+            let mut copy = var.clone();
+            copy.name = qualified_name(lib, &copy.name);
+            qualify_type(&mut copy.ty, lib, type_names);
+            rewrite_expr(&mut copy.init, lib, type_names, const_names);
+            Some(Item::Var(copy))
+        }
+        _ => None,
+    }
+}
+
 /// 查找并解析同名 `.ix` 源码库，返回其路径与待注入消费者 AST 的顶层项。
 ///
-/// 只有含**顶层 `fn`** 的 `.ix` 才算源码库（函数体分发的正式形态）。纯 `macro_rules!`
-/// 的 `.ix` 只是 `.ixlib` 的构建源，注入不了任何函数体；此时返回 `Ok(None)`，让调用方
-/// 回退到正常 `.ixlib` 装载路径注册其中的宏，避免“同名 .ix 抢先却不注册宏”。
+/// 含顶层可导出项的 `.ix` 才算源码库；导出面为顶层 `fn` / `struct` / `class` / `impl` /
+/// `type` / `const`。纯 `macro_rules!` 的 `.ix` 只是 `.ixlib` 的构建源，返回 `Ok(None)` 回退到
+/// 正常 `.ixlib` 装载，避免“同名 .ix 抢先却不注册宏”。
 ///
-/// 第一版只导出顶层 `fn`：原函数保留原名（供库内未限定互相调用），每个原函数再配一个
-/// `name::<原函数名>` 包装函数供消费者限定调用。struct/class/impl/类型/常量等暂不导出。
+/// 注入纪律：顶层 fn 保留原名供库内互调并生成 `name::<原名字>` 包装；
+/// struct/class/impl/type/const 以 `name::<原名字>` 注入，库内引用同步改写；
+/// 本地同名时本地优先，跳过整个库并给事实性警告。
 ///
 /// `taken` 是消费者本地符号 + 之前源码库已占用的顶层 fn 名：命中则跳过该库 fn，
 /// 既不与消费者本地同名函数冲突，也避免多库之间的重名导致重复定义错误。
@@ -540,7 +738,7 @@ fn load_source_library_items(
     name: &str,
     options: &LoadOptions,
     verbose: bool,
-    taken: &std::collections::HashSet<String>,
+    taken: &mut std::collections::HashSet<String>,
 ) -> Result<Option<(PathBuf, Vec<Item>)>, AppError> {
     let Some(path) = find_source_library(name, options) else {
         return Ok(None);
@@ -554,34 +752,75 @@ fn load_source_library_items(
         .parse_program()
         .map_err(|e| AppError::from(e).with_file(&path))?;
 
-    // `parse_program` 会剥离 macro_rules 定义并展开调用：纯宏 .ix 不留任何 Item::Fn，
-    // 因而不是源码库。交回调用方装载同名 .ixlib，宏才会被注册。
-    if !program.items.iter().any(|i| matches!(i, Item::Fn(_))) {
+    fn export_name(item: &Item) -> Option<(String, &'static str)> {
+        match item {
+            Item::Fn(f) => Some((f.name.clone(), "fn")),
+            Item::Struct(def) if !is_prelude_struct(&def.name) => Some((def.name.clone(), "struct")),
+            Item::Impl(block) => Some((block.type_name.clone(), "impl")),
+            Item::TypeDecl(decl) => Some((decl.name.clone(), "type")),
+            Item::Var(var) if var.is_const => Some((var.name.clone(), "const")),
+            _ => None,
+        }
+    }
+
+    if !program.items.iter().any(|item| export_name(item).is_some()) {
         if verbose {
-            eprintln!(
-                "injex: '{}' 只含宏、无顶层 fn，按 .ixlib 装载（不作为源码库）",
-                path.display()
-            );
+            eprintln!("injex: '{}' 无顶层导出项，按 .ixlib 装载", path.display());
         }
         return Ok(None);
     }
 
-    let mut items = Vec::new();
-    for item in program.items {
-        if let Item::Fn(f) = item {
-            if taken.contains(&f.name) {
-                if verbose {
-                    eprintln!(
-                        "injex: 源码库 '{}' 的 fn '{}' 与已有符号重名，已跳过",
-                        name, f.name
-                    );
+    let type_names: std::collections::HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(def) if !is_prelude_struct(&def.name) => Some(def.name.clone()),
+            Item::TypeDecl(decl) => Some(decl.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let const_names: std::collections::HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Var(var) if var.is_const => Some(var.name.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let local_taken = taken.clone();
+    let mut conflicts: Vec<String> = Vec::new();
+    for item in &program.items {
+        if let Some((original, kind)) = export_name(item) {
+            if local_taken.contains(&original) {
+                let label = format!("{} {}", kind, original);
+                if !conflicts.contains(&label) {
+                    conflicts.push(label);
                 }
-                continue;
             }
-            // 先注入包装函数，再注入原函数：两者名字不同，顺序只影响可读性。
-            items.push(Item::Fn(source_lib_wrapper(name, &f)));
-            items.push(Item::Fn(f));
         }
+    }
+    if !conflicts.is_empty() {
+        eprintln!(
+            "injex: 警告: 源码库 '{}' 的以下符号与已有符号重名，已跳过该库：{}",
+            name,
+            conflicts.join(", ")
+        );
+        return Ok(Some((path, Vec::new())));
+    }
+
+    let mut items = Vec::new();
+    for item in &program.items {
+        let Some((original, _)) = export_name(item) else { continue };
+        if let Item::Fn(f) = item {
+            let mut rewritten = f.clone();
+            rewrite_fn(&mut rewritten, name, &type_names, &const_names);
+            items.push(Item::Fn(rewritten.clone()));
+            items.push(Item::Fn(source_lib_wrapper(name, &rewritten)));
+        } else if let Some(copy) = qualified_item(item, name, &type_names, &const_names) {
+            items.push(copy);
+        }
+        taken.insert(original);
     }
     Ok(Some((path, items)))
 }
@@ -619,7 +858,7 @@ fn parse_source_with_libs(
         // 纯宏 .ix 只是 .ixlib 的构建源，load_source_library_items 返回 None，
         // 回退到下面的 .ixlib 路径注册宏。
         if let Some((src_path, mut items)) =
-            load_source_library_items(&name, &options, verbose, &taken)?
+            load_source_library_items(&name, &options, verbose, &mut taken)?
         {
             if verbose {
                 eprintln!(
@@ -691,17 +930,9 @@ fn parse_source_with_libs(
         }
     }
 
-    let mut program = IxParser::new(tokens.clone())
-        .parse_program_with_macros(&macro_defs)
+    let program = IxParser::new(tokens.clone())
+        .parse_program_with_macros_and_items(&macro_defs, &source_lib_items)
         .map_err(|e| AppError::from(e).with_file(file))?;
-
-    // 注入源码库顶层 fn（含 `name::fn` 包装）到消费者 AST。
-    // 重名已在装载时跳过（见 taken），这里仅做合并；库项放前面保持消费者项在后。
-    if !source_lib_items.is_empty() {
-        let mut merged = source_lib_items;
-        merged.append(&mut program.items);
-        program.items = merged;
-    }
 
     // 跨库符号“仅解析校验”（方案 A + 消歧语法 lib::name）。
     // 源码库名不进 lib_names，这里的限定调用不会触发 .ixlib 符号检查。

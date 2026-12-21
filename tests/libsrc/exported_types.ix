@@ -1,0 +1,14 @@
+// 源码库导出面夹具：struct + impl + fn + const。
+// 消费者用 exported_types::Point / exported_types::make / exported_types::BASE 访问。
+
+struct Point { x: i32, y: i32 }
+
+impl Point {
+    fn sum(self) -> i32 { return self.x + self.y; }
+}
+
+const BASE: i32 = 10;
+
+fn make(x: i32, y: i32) -> Point {
+    return Point { x: x, y: y };
+}
