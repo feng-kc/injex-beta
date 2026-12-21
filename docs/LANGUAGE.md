@@ -173,10 +173,18 @@ fn main() {
 }
 ```
 
-第一期只支持标量与字符串指针传值，不传 struct/Vec 按值，也没有函数值参数。解释器、WASM、ELF、Mach-O
-遇到 `extern fn` 时在 IR 阶段报中文诊断：`extern fn 仅 native 后端支持：...；当前后端：...`；
-不生成 LLVM 校验原文。MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只构建、不运行），
-第一期只传 ANSI 字符串指针且仅 ASCII；宽字符/W 系列 API 与编码转换挂账。
+解释器、WASM、ELF、Mach-O 遇到 `extern fn` 时在 IR 阶段报中文诊断：
+`extern fn 仅 native 后端支持：...；当前后端：...`；不生成 LLVM 校验原文。
+MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只构建、不运行），ANSI 字符串指针仅 ASCII。
+
+### 函数值与 `#[repr(C)]`
+
+顶层 `fn` 可作为裸 C 函数指针传给 `extern fn` 的 `fn(...) -> T` 形参，或写入 `#[repr(C)]` struct 的
+函数指针字段；签名不匹配在 IR 阶段报中文诊断，列出期望与实际签名。`#[repr(C)]` struct 按 MSVC x64 C
+规则排布：字段声明顺序、自然对齐、尾部补齐到最大成员对齐；未标注 `repr(C)` 的 struct 禁止传 extern。
+
+函数值不做闭包捕获；Injex 内部一等函数值、显式 `align(N)`、宽字符/W 系列 API 与编码转换均挂账。
+完整规则与对照表见 [`FFI.md`](FFI.md)。
 
 ### 搜索顺序
 

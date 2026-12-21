@@ -5,6 +5,14 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（FFI 第二轮设计文档）
+
+- 新建 `docs/FFI.md`：extern、函数值传参与 `#[repr(C)]` 三合一总纲。
+- `docs/LANGUAGE.md` 新增函数值与 `#[repr(C)]` 节：顶层 `fn` 作为裸 C 函数指针、签名不匹配诊断、
+  MSVC x64 C 对齐规则与未标注 `repr(C)` 禁止传 extern 的红线。
+- `KNOWN_ISSUES.md` 更新 ISSUE-29/30 为设计已落文档，ISSUE-31 顺延，新增 ISSUE-32/33/34
+  （显式 align、闭包捕获传 FFI、内部一等函数值）挂账。
+
 ### Changed（WinApi 第一期收口）
 
 - 统一 WinApi 撤载警告为逐字节一致文本：`injex: 警告: WinApi 原语 '<name>' 仅 Windows native exe 支持，已取消调用`；
