@@ -118,6 +118,8 @@ pub enum TokenKind {
     KwAs,
     /// `extern`（外部函数声明；码值 75）
     KwExtern,
+    /// `#`（属性前缀；码值 76）
+    Hash,
 
     /// `+`
     Plus,
@@ -234,6 +236,7 @@ impl fmt::Display for TokenKind {
             TokenKind::KwType => write!(f, "`type`"),
             TokenKind::KwAs => write!(f, "`as`"),
             TokenKind::KwExtern => write!(f, "`extern`"),
+            TokenKind::Hash => write!(f, "`#`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -355,6 +358,7 @@ impl TokenKind {
             TokenKind::Float(_) => 73,
             TokenKind::KwAs => 74,
             TokenKind::KwExtern => 75,
+            TokenKind::Hash => 76,
         }
     }
 
@@ -440,6 +444,7 @@ impl TokenKind {
             73 => TokenKind::Float(0), // +0.0 的 bits
             74 => TokenKind::KwAs,
             75 => TokenKind::KwExtern,
+            76 => TokenKind::Hash,
             _ => return None,
         })
     }
@@ -822,6 +827,7 @@ impl Lexer {
             }
             '.' => TokenKind::Dot,
             '$' => TokenKind::Dollar,
+            '#' => TokenKind::Hash,
             other => {
                 return Err(LexError {
                     pos,

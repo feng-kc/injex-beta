@@ -466,6 +466,8 @@ pub struct StructDef {
     pub parent: Option<String>,
     /// 是否为预置异常基类 `Error` 或其内置子类。
     pub is_error: bool,
+    /// 是否声明 `#[repr(C)]`（native 按 C ABI 排布）。
+    pub repr_c: bool,
 }
 
 /// impl 块（为顶层 struct 绑定方法）。
@@ -690,9 +692,32 @@ impl Parser {
         }
     }
 
+    /// 解析顶层 `#[repr(C)]` 属性；当前仅支持该属性，其它属性按语法错误拒绝。
+    fn parse_repr_c_attr(&mut self) -> Result<bool, ParseError> {
+        if !self.check(&TokenKind::Hash) {
+            return Ok(false);
+        }
+        let pos = self.peek_pos();
+        self.expect(&TokenKind::Hash)?;
+        self.expect(&TokenKind::LBracket)?;
+        let (name, _) = self.expect_ident()?;
+        if name != "repr" {
+            return Err(ParseError { pos, message: format!("不支持的属性 '{}'", name) });
+        }
+        self.expect(&TokenKind::LParen)?;
+        let (repr, _) = self.expect_ident()?;
+        if repr != "C" {
+            return Err(ParseError { pos, message: format!("只支持 repr(C)，发现 repr({})", repr) });
+        }
+        self.expect(&TokenKind::RParen)?;
+        self.expect(&TokenKind::RBracket)?;
+        Ok(true)
+    }
+
     /// 解析一个顶层单元。内联方法的 struct/class 会展开成 `StructDef` + `ImplBlock` 两项。
     fn parse_items(&mut self) -> Result<Vec<Item>, ParseError> {
         let pos = self.peek_pos();
+        let repr_c = self.parse_repr_c_attr()?;
         let is_macro_rules = matches!(self.peek(), TokenKind::Ident(name) if name == "macro_rules")
             && matches!(
                 self.tokens.get(self.idx + 1).map(|t| &t.kind),
@@ -700,6 +725,12 @@ impl Parser {
             );
         if is_macro_rules {
             return Ok(vec![Item::Macro(self.parse_macro_def()?)]);
+        }
+        if repr_c && !matches!(self.peek(), TokenKind::Struct | TokenKind::Class) {
+            return Err(ParseError {
+                pos,
+                message: "repr(C) 只能用于 struct / class".to_owned(),
+            });
         }
         match self.peek() {
             // `use` 已废弃（模块系统第一版，零过渡）：直接报确定性错误并提示 import 形态。
@@ -711,7 +742,8 @@ impl Parser {
             TokenKind::Permission => Ok(vec![Item::Permission(self.parse_permission_def()?)]),
             TokenKind::KwType => Ok(vec![Item::TypeDecl(self.parse_type_decl()?)]),
             TokenKind::Struct | TokenKind::Class => {
-                let (def, methods) = self.parse_struct_def_with_methods()?;
+                let (mut def, methods) = self.parse_struct_def_with_methods()?;
+                def.repr_c = repr_c;
                 let mut out = vec![Item::Struct(def.clone())];
                 if !methods.is_empty() {
                     out.push(Item::Impl(ImplBlock {
@@ -971,7 +1003,7 @@ impl Parser {
         // 结构体定义是语句，允许可选分号。
         self.eat(&TokenKind::Semicolon);
         Ok((
-            StructDef { name, fields, pos, opaque: false, parent, is_error: false },
+            StructDef { name, fields, pos, opaque: false, parent, is_error: false, repr_c: false },
             methods,
         ))
     }
@@ -3900,6 +3932,7 @@ fn prelude_structs() -> Vec<Item> {
             opaque: false,
             parent: Some("Error".to_owned()),
             is_error: true,
+            repr_c: false,
         })
     };
     vec![
@@ -3910,6 +3943,7 @@ fn prelude_structs() -> Vec<Item> {
             opaque: false,
             parent: None,
             is_error: true,
+            repr_c: false,
         }),
         builtin_error("PermissionDenied"),
         builtin_error("ProcessNotFound"),
@@ -3927,6 +3961,7 @@ fn prelude_structs() -> Vec<Item> {
             opaque: false,
             parent: None,
             is_error: false,
+            repr_c: false,
         }),
         Item::Struct(StructDef {
             name: "Handle".to_owned(),
@@ -3938,6 +3973,7 @@ fn prelude_structs() -> Vec<Item> {
             opaque: true,
             parent: None,
             is_error: false,
+            repr_c: false,
         }),
         // 追加在末尾，避免改变既有 struct / 异常 ID（runtime 的 EXC_* 常量依赖固定顺序）。
         builtin_error("UnsupportedPlatform"),

@@ -87,6 +87,10 @@ pub struct StructInfo {
     pub parent: Option<usize>,
     /// 是否属于 Error 异常类层次。
     pub is_error: bool,
+    /// 是否声明 `#[repr(C)]`。
+    pub repr_c: bool,
+    /// C 布局的整体对齐（非 repr(C) 固定为 8）。
+    pub c_align: u32,
 }
 
 impl StructInfo {
@@ -727,10 +731,51 @@ pub fn canonical_layout(fields: &[StructFieldInfo]) -> StructLayout {
     }
 }
 
+/// repr(C) 字段的自然大小与对齐（MSVC x64 C 规则）。
+fn c_field_layout(ty: &IrType, structs: &[StructInfo]) -> Option<(u32, u32)> {
+    match ty {
+        IrType::U8 => Some((1, 1)),
+        IrType::I32 => Some((4, 4)),
+        IrType::I64 | IrType::F64 => Some((8, 8)),
+        IrType::Str | IrType::Fn(_, _) => Some((8, 8)),
+        IrType::Struct(id) => structs.get(*id).and_then(|s| {
+            if s.repr_c { Some((s.size, s.c_align)) } else { None }
+        }),
+        _ => None,
+    }
+}
+
+/// 按 MSVC x64 C 规则计算 repr(C) struct 布局：声明顺序、自然对齐、尾部补齐到最大对齐。
+fn c_layout(fields: &[StructFieldInfo], structs: &[StructInfo], pos: Position) -> Result<StructLayout, LowerError> {
+    let mut cursor = 0u32;
+    let mut max_align = 1u32;
+    let mut offsets = Vec::with_capacity(fields.len());
+    for f in fields {
+        let (size, align) = c_field_layout(&f.ty, structs).ok_or_else(|| LowerError {
+            pos,
+            message: format!(
+                "repr(C) 字段 '{}' 的类型 {} 不进入 C ABI 布局",
+                f.name, f.ty
+            ),
+        })?;
+        cursor = align_up_u32(cursor, align);
+        offsets.push(cursor);
+        cursor = cursor.saturating_add(size);
+        max_align = max_align.max(align);
+    }
+    Ok(StructLayout {
+        offsets,
+        size: align_up_u32(cursor.max(1), max_align),
+    })
+}
+
 impl StructInfo {
-    /// 该 struct 的语言级规范布局。
+    /// 该 struct 的语言级布局；repr(C) 使用收集期算出的 C 布局，否则规范槽位布局。
     pub fn layout(&self) -> StructLayout {
-        canonical_layout(&self.fields)
+        StructLayout {
+            offsets: self.fields.iter().map(|f| f.offset).collect(),
+            size: self.size,
+        }
     }
 }
 
@@ -790,7 +835,20 @@ pub fn collect_struct_infos_with_customs(
                     offset: 0,
                 });
             }
-            let layout = canonical_layout(&fields);
+            let layout = if def.repr_c {
+                c_layout(&fields, &structs, def.pos)?
+            } else {
+                canonical_layout(&fields)
+            };
+            let c_align = if def.repr_c {
+                fields
+                    .iter()
+                    .filter_map(|f| c_field_layout(&f.ty, &structs).map(|(_, a)| a))
+                    .max()
+                    .unwrap_or(1)
+            } else {
+                8
+            };
             for (field, offset) in fields.iter_mut().zip(layout.offsets.iter()) {
                 field.offset = *offset;
             }
@@ -802,6 +860,8 @@ pub fn collect_struct_infos_with_customs(
                 size: layout.size,
                 parent: None,
                 is_error: def.is_error,
+                repr_c: def.repr_c,
+                c_align,
             });
         }
     }
@@ -2745,6 +2805,50 @@ mod tests {
     use super::*;
     use injex_lexer::Lexer;
     use injex_parser::Parser;
+
+    #[test]
+    fn repr_c_tail_padding_layout() {
+        let src = r#"
+            #[repr(C)]
+            struct Tail1 { a: u8, b: i32, c: u8 }
+            #[repr(C)]
+            struct Tail2 { a: i32, b: i64, c: i32 }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let structs = collect_struct_infos(&program).unwrap();
+        let tail1 = structs.iter().find(|s| s.name == "Tail1").unwrap();
+        assert_eq!(tail1.fields.iter().map(|f| f.offset).collect::<Vec<_>>(), vec![0, 4, 8]);
+        assert_eq!(ast_logical_size_with_customs(&injex_parser::Type::Named("Tail1".to_owned()), &structs, &[]), Some(12));
+
+        let tail2 = structs.iter().find(|s| s.name == "Tail2").unwrap();
+        assert_eq!(tail2.fields.iter().map(|f| f.offset).collect::<Vec<_>>(), vec![0, 8, 16]);
+        assert_eq!(ast_logical_size_with_customs(&injex_parser::Type::Named("Tail2".to_owned()), &structs, &[]), Some(24));
+    }
+
+    #[test]
+    fn repr_c_nested_layout() {
+        let src = r#"
+            #[repr(C)]
+            struct Inner1 { a: u8, b: i64 }
+            #[repr(C)]
+            struct Outer1 { a: u8, inner: Inner1, b: i32 }
+            #[repr(C)]
+            struct Inner2 { a: i32, b: i32 }
+            #[repr(C)]
+            struct Outer2 { a: u8, inner: Inner2, b: u8 }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let structs = collect_struct_infos(&program).unwrap();
+        let outer1 = structs.iter().find(|s| s.name == "Outer1").unwrap();
+        assert_eq!(outer1.fields.iter().map(|f| f.offset).collect::<Vec<_>>(), vec![0, 8, 24]);
+        assert_eq!(ast_logical_size_with_customs(&injex_parser::Type::Named("Outer1".to_owned()), &structs, &[]), Some(32));
+
+        let outer2 = structs.iter().find(|s| s.name == "Outer2").unwrap();
+        assert_eq!(outer2.fields.iter().map(|f| f.offset).collect::<Vec<_>>(), vec![0, 4, 12]);
+        assert_eq!(ast_logical_size_with_customs(&injex_parser::Type::Named("Outer2".to_owned()), &structs, &[]), Some(16));
+    }
 
     #[test]
     fn function_value_lowers_to_func_addr() {

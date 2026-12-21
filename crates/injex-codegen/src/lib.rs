@@ -688,7 +688,7 @@ fn as_pointer<'ctx>(value: BasicValueEnum<'ctx>) -> Result<PointerValue<'ctx>, C
 /// 原生后端元素/字段槽位字节数：指针、i64、f64 用 8 字节，其余用 4 字节。
 fn native_elem_size(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => 8,
         _ => 4,
     }
 }
@@ -703,7 +703,7 @@ struct NativeStructLayout {
 
 fn native_align(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => 8,
         _ => 4,
     }
 }
@@ -713,6 +713,12 @@ fn align_up(value: u64, align: u64) -> u64 {
 }
 
 fn native_struct_layout(info: &StructInfo) -> NativeStructLayout {
+    if info.repr_c {
+        return NativeStructLayout {
+            offsets: info.fields.iter().map(|f| f.offset as u64).collect(),
+            size: info.size as u64,
+        };
+    }
     let mut cursor = 0u64;
     let mut offsets = Vec::with_capacity(info.fields.len());
     for f in &info.fields {

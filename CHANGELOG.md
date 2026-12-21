@@ -5,6 +5,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（repr(C) 布局）
+
+- 新增 `#[repr(C)]` 属性与 MSVC x64 C 布局：字段声明顺序、自然对齐、尾部补齐到整体对齐；
+  嵌套 `repr(C)` struct 递归取自身布局。未标注类型保持 Injex 规范槽位。
+- IR 单测覆盖尾部 padding 2 例与嵌套 struct 2 例，断言字段偏移与 `size_of` 一致。
+- `explicit align(N)` / 非 repr struct 传 extern 均按中文诊断拒绝，挂账见 ISSUE-32。
+
 ### Added（FFI 第二轮设计文档）
 
 - 新建 `docs/FFI.md`：extern、函数值传参与 `#[repr(C)]` 三合一总纲。

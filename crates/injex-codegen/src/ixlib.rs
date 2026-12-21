@@ -616,6 +616,7 @@ mod tests {
             TokenKind::KwType,
             TokenKind::KwAs,
             TokenKind::KwExtern,
+            TokenKind::Hash,
             TokenKind::IntCustom(42, "u12".to_owned()),
             TokenKind::BitAnd,
             TokenKind::BitOr,
@@ -642,8 +643,9 @@ mod tests {
         assert_eq!(TokenKind::Float(0).code(), 73); // 新增稳定码值，不复用旧码值
         assert_eq!(TokenKind::KwAs.code(), 74); // `as` 追加码值，既有编码不变，不 bump ixlib 版本
         assert_eq!(TokenKind::KwExtern.code(), 75); // `extern` 追加码值，不 bump ixlib 版本
+        assert_eq!(TokenKind::Hash.code(), 76); // `#[repr(C)]` 属性前缀，追加码值
         assert!(TokenKind::from_code(0).is_none());
-        assert!(TokenKind::from_code(76).is_none());
+        assert!(TokenKind::from_code(77).is_none());
     }
 
     #[test]
