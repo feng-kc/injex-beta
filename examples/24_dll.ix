@@ -1,0 +1,13 @@
+// 最小 DLL 源：只导出 #[export] pub fn add，helper 私有不进导出表。
+#[export]
+pub fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn helper() -> i32 {
+    return 99;
+}
+
+fn add_with_helper(a: i32, b: i32) -> i32 {
+    return add(a, b) + helper();
+}

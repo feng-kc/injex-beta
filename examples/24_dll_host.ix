@@ -1,0 +1,15 @@
+// DLL 导入方向回归：LoadLibraryA + GetProcAddress 加载 24_dll 产出的 add.dll 并调用。
+// Windows native exe；解释器/WASM 维持既有 extern fn 诊断。
+
+extern fn LoadLibraryA(path: string) -> i64;
+extern fn GetProcAddress(hmod: i64, name: string) -> fn(i32, i32) -> i32;
+extern fn FreeLibrary(hmod: i64) -> i32;
+
+fn main() {
+    let h: i64 = LoadLibraryA("add.dll");
+    if (h == 0i64) { print("load_failed"); return; }
+    let add_fn: fn(i32, i32) -> i32 = GetProcAddress(h, "add");
+    let r: i32 = add_fn(17, 25);
+    print(r);
+    FreeLibrary(h);
+}
