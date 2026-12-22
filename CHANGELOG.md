@@ -5,6 +5,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（窗口二期：真窗口 + 消息循环）
+
+- 新增 `libs/ext/windows/fastwinapi.ix`：15 个核心 Win32 声明 + `MessageBoxA` 便利壳、`WNDCLASSEX` / `MSG` /
+  `POINT` / `RECT` 四个 `#[repr(C)]` struct，以及默认 WndProc 注册通路与 `run_message_loop`。
+- 新增 `examples/22_window.ix`：240x120 真窗口、标题显示、`WM_CLOSE` 正常退出、回调写出 `callback` 标记、
+  退出码 `0`；库外 `ExitProcess` 由 demo 自己声明，保留通式断言点。
+- 新增 `window_smoke.rs`：Windows native 实跑断言；无桌面会话跳过并打印中文说明；解释器 / WASM 维持既有诊断文本。
+- 补齐 `*const T` / `*mut T` / `null` 与 `u16` / `u32` 的 extern ABI 支持；ISSUE-31/32/33/34 与包管理格式挂账不动。
+
 ### Removed（.ixlib 退役，删除阶段）
 
 - 删除 `.ixlib` 序列化/装载/缓存实现（`ixlib.rs` / `library.rs` / `cache.rs`）及 CLI `build --lib` 入口。

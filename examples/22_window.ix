@@ -1,0 +1,25 @@
+// 窗口二期 demo：240x120 真窗口 + 最小消息循环。
+// Windows native exe 实跑；解释器/WASM 维持既有 extern fn 诊断。
+// 库外 API（ExitProcess）由 demo 自己声明，作为通式断言点保留。
+
+import "ext/windows/fastwinapi";
+
+extern fn ExitProcess(code: u32);
+
+fn WndProc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
+    if (msg == 1024) {
+        print("callback");
+        return 0i64;
+    }
+    if (msg == 16) {
+        print("wm_close");
+    }
+    return fastwinapi::default_wndproc(hwnd, msg, w, l);
+}
+
+fn main() {
+    print("window_start");
+    let code: i32 = fastwinapi::run_message_loop(WndProc);
+    print(code);
+    // ExitProcess 仅在库外声明作为通式断言点；这里让 main 正常返回以刷新 stdout。
+}
