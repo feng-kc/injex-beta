@@ -5,6 +5,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Removed（.ixlib 退役，删除阶段）
+
+- 删除 `.ixlib` 序列化/装载/缓存实现（`ixlib.rs` / `library.rs` / `cache.rs`）及 CLI `build --lib` 入口。
+- 删除 `.ixlib` 专用测试与夹具；内置模块 smoke 改为只锁 `import` 忽略语义。
+- 库系统现在只有 `.ix` 源码库一种形态；ISSUE-31/32/33/34 保持不动。
+
 ### Changed（.ixlib 退役，迁移阶段）
 
 - 库统一为 `.ix` 源码库：11 个纯宏库与 `ext/windows/winapi` 不再需要 `.ixlib` 预构建，
