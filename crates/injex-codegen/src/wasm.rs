@@ -1197,6 +1197,7 @@ fn lower_operand(
         Operand::Var(id) => {
             sink.local_get(locals.get(*id)?);
         }
+        Operand::WideStr(_) => return Err(err("宽字符串仅 native extern 使用")),
         Operand::NullPtr => return Err(err("null 仅 native extern 使用")),
         Operand::Void => return Err(err("void 不能作为操作数")),
     }

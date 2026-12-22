@@ -228,6 +228,8 @@ pub enum Operand {
     NullPtr,
     /// 字符串常量在 [`Module::strings`] 中的索引。
     Str(usize),
+    /// 宽字符串常量在 [`Module::wide_strings`] 中的索引。
+    WideStr(usize),
     /// 虚拟寄存器引用。
     Var(VarId),
     /// 无值（用于 void 调用结果）。
@@ -613,6 +615,8 @@ pub struct Module {
     pub globals: Vec<Global>,
     /// 字符串常量池。
     pub strings: Vec<String>,
+    /// UTF-16LE 宽字符串常量池（含结尾 0）。
+    pub wide_strings: Vec<Vec<u16>>,
     /// struct 类型注册表（索引即 `IrType::Struct` 的值）。
     pub structs: Vec<StructInfo>,
     /// 异常类名字表（按 struct 索引；非异常类为空串），供 runtime 输出未捕获异常。
@@ -961,6 +965,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
     let extern_names: HashSet<String> = externs.iter().map(|e| e.name.clone()).collect();
 
     let mut strings: Vec<String> = Vec::new();
+    let mut wide_strings: Vec<Vec<u16>> = Vec::new();
     // 异常类名率先写入字符串池，使 exception_name_string_ids 索引稳定
     // （后续 lowering 只会向 strings 追加，不会重排）。
     let mut exception_name_string_ids: Vec<usize> = Vec::new();
@@ -1049,6 +1054,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         }
         let mut lowerer = FnLowerer {
             strings: &mut strings,
+            wide_strings: &mut wide_strings,
             sigs: &sigs,
             globals: &global_map,
             const_globals: &const_globals,
@@ -1080,6 +1086,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         externs,
         globals,
         strings,
+        wide_strings,
         structs,
         exception_names,
         exception_name_string_ids,
@@ -1161,6 +1168,7 @@ fn expr_contains_caller(expr: &Expr) -> bool {
         | ExprKind::FloatLit(_)
         | ExprKind::CustomLit { .. }
         | ExprKind::StrLit(_)
+        | ExprKind::WideStrLit(_)
         | ExprKind::BoolLit(_)
         | ExprKind::NullPtr
         | ExprKind::Var(_)
@@ -1288,8 +1296,34 @@ fn intern(s: &str, strings: &mut Vec<String>) -> usize {
     }
 }
 
+/// UTF-8 字符串源码 → UTF-16LE 单元序列；代理对与非法序列在此校验。
+fn encode_utf16le_checked(s: &str, pos: Position) -> Result<Vec<u16>, LowerError> {
+    let mut units: Vec<u16> = Vec::new();
+    for ch in s.chars() {
+        let mut buf = [0u16; 2];
+        units.extend_from_slice(ch.encode_utf16(&mut buf));
+    }
+    if String::from_utf16(&units).is_err() {
+        return Err(LowerError {
+            pos,
+            message: format!("宽字符串 L\"{}\" 含非法 UTF-16 序列", s),
+        });
+    }
+    units.push(0);
+    Ok(units)
+}
+
+fn intern_wide(units: &[u16], pool: &mut Vec<Vec<u16>>) -> usize {
+    if let Some(idx) = pool.iter().position(|u| u.as_slice() == units) {
+        return idx;
+    }
+    pool.push(units.to_vec());
+    pool.len() - 1
+}
+
 struct FnLowerer<'a> {
     strings: &'a mut Vec<String>,
+    wide_strings: &'a mut Vec<Vec<u16>>,
     sigs: &'a HashMap<String, (Vec<IrType>, IrType)>,
     globals: &'a HashMap<String, VarId>,
     /// `const` 声明的全局名集合；对其赋值在 lowering 阶段拒绝。
@@ -1362,6 +1396,7 @@ impl<'a> FnLowerer<'a> {
             Operand::ConstBool(_) => IrType::Bool,
             Operand::NullPtr => IrType::Ptr(Box::new(IrType::Void), false),
             Operand::Str(_) => IrType::Str,
+            Operand::WideStr(_) => IrType::Ptr(Box::new(IrType::U16), false),
             Operand::Var(id) => self.types.get(id).cloned().unwrap_or(IrType::I32),
             Operand::Void => IrType::Void,
         }
@@ -1818,6 +1853,11 @@ impl<'a> FnLowerer<'a> {
             ExprKind::StrLit(s) => {
                 let idx = intern(s, self.strings);
                 Ok(Operand::Str(idx))
+            }
+            ExprKind::WideStrLit(s) => {
+                let units = encode_utf16le_checked(s, expr.pos)?;
+                let idx = intern_wide(&units, self.wide_strings);
+                Ok(Operand::WideStr(idx))
             }
             ExprKind::Var(name) => {
                 if let Some(IrType::Fn(expected_params, expected_ret)) = expected {
@@ -2571,12 +2611,15 @@ impl<'a> FnLowerer<'a> {
         if val == Operand::NullPtr && expected == IrType::I64 {
             return Ok(Operand::ConstI64(0));
         }
+        if val == Operand::NullPtr && expected == IrType::Str {
+            return Ok(val);
+        }
         // null 可用于任意 C 指针；string 可传给 *const u8；struct 值可传给同类型指针。
-        if let IrType::Ptr(inner, _) = &expected {
+        if let IrType::Ptr(_, _) = &expected {
             if val == Operand::NullPtr {
                 return Ok(val);
             }
-            if actual == IrType::Str && **inner == IrType::U8 {
+            if actual == IrType::Str {
                 return Ok(val);
             }
             if let IrType::Struct(_) = actual {

@@ -742,6 +742,7 @@ fn operand_ir_type(
         Operand::ConstBool(_) => Ok(IrType::Bool),
         Operand::NullPtr => Ok(IrType::Ptr(Box::new(IrType::Void), false)),
         Operand::Str(_) => Ok(IrType::Str),
+        Operand::WideStr(_) => Ok(IrType::Ptr(Box::new(IrType::U16), false)),
         Operand::Var(id) => value_types.get(id).cloned().ok_or_else(|| {
             CodegenError { message: format!("值 v{} 缺少 IR 类型信息", id) }
         }),
@@ -926,6 +927,22 @@ fn build_module<'ctx>(
             .build_global_string_ptr(s, &format!(".str{}", idx))
             .map_err(builder_err)?;
         string_ptrs.insert(idx, gv.as_pointer_value());
+    }
+    for (idx, units) in ix.wide_strings.iter().enumerate() {
+        let values: Vec<_> = units
+            .iter()
+            .map(|u| ctx.i16_type().const_int(u64::from(*u), false))
+            .collect();
+        let array_ty = ctx.i16_type().array_type(values.len() as u32);
+        let gv = module.add_global(array_ty, Some(AddressSpace::default()), &format!(".wstr{}", idx));
+        gv.set_initializer(&ctx.i16_type().const_array(&values));
+        gv.set_constant(true);
+        let ptr = gv.as_pointer_value();
+        let i16_ptr = builder
+            .build_bit_cast(ptr, ctx.ptr_type(AddressSpace::default()), &format!("wstr_cast{}", idx))
+            .map_err(builder_err)?
+            .into_pointer_value();
+        string_ptrs.insert(wide_key(idx), i16_ptr);
     }
 
     // 宿主 API 原生 stub（默认拒绝 → PermissionDenied 错误槽）。
@@ -1758,6 +1775,12 @@ fn lower_operand<'ctx>(
             let ptr = *string_ptrs
                 .get(idx)
                 .ok_or_else(|| CodegenError { message: format!("未定义的字符串常量 {}", idx) })?;
+            Ok(ptr.into())
+        }
+        Operand::WideStr(idx) => {
+            let ptr = *string_ptrs
+                .get(&wide_key(*idx))
+                .ok_or_else(|| CodegenError { message: format!("未定义的宽字符串常量 {}", idx) })?;
             Ok(ptr.into())
         }
         Operand::Var(id) => values
@@ -2857,6 +2880,10 @@ fn define_print_helpers<'ctx>(
     Ok(())
 }
 
+fn wide_key(idx: usize) -> usize {
+    usize::MAX - idx
+}
+
 fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicTypeEnum<'ctx> {
     match ty {
         IrType::Void | IrType::I32 | IrType::U8 | IrType::U32 => ctx.i32_type().into(),
@@ -2879,7 +2906,7 @@ fn const_operand<'ctx>(ctx: &'ctx Context, op: &Operand) -> BasicValueEnum<'ctx>
         Operand::ConstI64(v) => ctx.i64_type().const_int(*v as u64, true).into(),
         Operand::ConstF64(v) => ctx.f64_type().const_float(*v).into(),
         Operand::ConstBool(v) => ctx.bool_type().const_int(u64::from(*v), false).into(),
-        Operand::Str(_) | Operand::NullPtr => ctx.ptr_type(AddressSpace::default()).const_null().into(),
+        Operand::Str(_) | Operand::WideStr(_) | Operand::NullPtr => ctx.ptr_type(AddressSpace::default()).const_null().into(),
         Operand::Var(_) | Operand::Void => ctx.i32_type().const_zero().into(),
     }
 }

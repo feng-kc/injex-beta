@@ -262,6 +262,8 @@ pub enum ExprKind {
     CustomLit { value: i64, suffix: String },
     /// 字符串字面量。
     StrLit(String),
+    /// 宽字符串字面量 `L"..."`（编译期 UTF-16LE）。
+    WideStrLit(String),
     /// 布尔字面量。
     BoolLit(bool),
     /// 空指针字面量 `null`（仅 extern 指针参数）。
@@ -1571,6 +1573,13 @@ impl Parser {
                 })
             }
             TokenKind::Ident(name) => {
+                if name == "L" && matches!(self.tokens.get(self.idx + 1).map(|t| &t.kind), Some(TokenKind::Str(_))) {
+                    self.bump(); // L
+                    if let TokenKind::Str(s) = self.tokens[self.idx].kind.clone() {
+                        self.bump();
+                        return Ok(Expr { kind: ExprKind::WideStrLit(s), pos });
+                    }
+                }
                 if name == "null" {
                     self.bump();
                     return Ok(Expr { kind: ExprKind::NullPtr, pos });
@@ -2869,6 +2878,7 @@ fn validate_no_inheritance_cast(program: &Program) -> Result<(), ParseError> {
             | ExprKind::FloatLit(_)
             | ExprKind::CustomLit { .. }
             | ExprKind::StrLit(_)
+            | ExprKind::WideStrLit(_)
             | ExprKind::BoolLit(_)
             | ExprKind::NullPtr
             | ExprKind::Var(_)
@@ -2993,6 +3003,7 @@ fn infer_type(
         // 自创标量字面量第①步物理按 i32 承载；后缀类型身份留待后续步骤兑现。
         ExprKind::CustomLit { .. } => Some(Type::I32),
         ExprKind::StrLit(_) => Some(Type::Str),
+        ExprKind::WideStrLit(_) => Some(Type::Ptr(Box::new(Type::U16), false)),
         ExprKind::VecLiteral { items } => {
             let first = items.first().and_then(|e| infer_type(e, env, methods, fields))?;
             Some(Type::Vec(Box::new(first)))

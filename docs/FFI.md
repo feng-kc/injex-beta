@@ -124,8 +124,9 @@ let title: *const u16 = L" Injex 窗口 ";
 - 非法序列（无法编码为合法 UTF-16 单元序列）给 IR 中文诊断，不生成产物。
 - `fastwinapi` 提供 `utf8_to_utf16le` / `utf16le_to_utf8` 库内函数，供动态文本转换；
   两者只承诺 Windows native exe，解释器 / WASM 诊断文本不变。
-- W 系列：`RegisterClassExW` / `CreateWindowExW` / `GetMessageW` / `TranslateMessageW` /
-  `DispatchMessageW` / `MessageBoxW` 与 `WNDCLASSEXW`。A 系列保留，但 WinApi 推荐 W 系列。
+- W 系列：`RegisterClassExW` / `CreateWindowExW` / `GetMessageW` / `DispatchMessageW` /
+  `MessageBoxW` 与 `WNDCLASSEXW`；`TranslateMessage` 无 W/A 变体，沿用原名。
+  A 系列保留，但 WinApi 推荐 W 系列。
 - 中文标题 / 文本必须走 W 系列；ANSI 系列仍仅 ASCII。
 
 ## 6. 挂账

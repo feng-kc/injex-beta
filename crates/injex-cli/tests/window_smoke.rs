@@ -48,6 +48,38 @@ fn desktop_available() -> bool {
 }
 
 #[test]
+fn wide_probe_roundtrip_marker() {
+    let work = temp_dir("wide");
+    let libs = repo_root().join("libs");
+    let fixture = repo_root().join("examples").join("23_wide_probe.ix");
+    let fixture = fixture.to_str().unwrap();
+    let lib = libs.to_str().unwrap();
+
+    let ran = cli().args(["run", fixture, "--lib-path", lib]).output().expect("run 应完成");
+    assert_extern_rejected(&ran, "解释器");
+
+    let pkg = work.join("wide.injx");
+    let built_pkg = cli()
+        .args(["build", fixture, "-m", "pkg", "-o", pkg.to_str().unwrap(), "--lib-path", lib])
+        .output()
+        .expect("pkg build 应完成");
+    assert_extern_rejected(&built_pkg, "WASM");
+
+    if cfg!(target_os = "windows") {
+        let exe = work.join(format!("wide{}", std::env::consts::EXE_SUFFIX));
+        let built = cli()
+            .args(["build", fixture, "-m", "exe", "-o", exe.to_str().unwrap(), "--lib-path", lib])
+            .output()
+            .expect("exe build 应完成");
+        assert!(built.status.success(), "native build 失败: {}", stderr(&built));
+        let out = Command::new(&exe).output().expect("原生产物应运行");
+        assert!(out.status.success(), "原生产物运行失败: {:?}", out);
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout.trim_end_matches('\n'), "wide_ok", "UTF-16LE 往返失败: {}", stdout);
+    }
+}
+
+#[test]
 fn window_second_phase_behavior_table() {
     let work = temp_dir("e2e");
     let libs = repo_root().join("libs");

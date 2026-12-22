@@ -5,6 +5,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（宽字符轮实现）
+
+- `L"..."` 编译期 UTF-16LE 字面量：IR 阶段代理对校验、非法序列中文诊断，native 生成宽字符串常量。
+- `fastwinapi` 增补 W 系列：`RegisterClassExW` / `CreateWindowExW` / `GetMessageW` / `DispatchMessageW` /
+  `MessageBoxW`、`WNDCLASSEXW`，以及 `utf8_to_utf16le` / `utf16le_to_utf8` 库内转换函数；
+  `run_message_loop` / `create_window` 升级走 W，A 系列保留。
+- `examples/22_window.ix` 使用 W 系列中文标题并保留中文 MessageBox 通路；新增 `examples/23_wide_probe.ix`
+  以 `wide_ok` 标记断言 UTF-16LE 往返，避免 stdout 中文直出。
+- ISSUE-31 关闭；ISSUE-32/33/34 与包管理格式挂账不动。
+
 ### Added（宽字符轮设计文档）
 
 - `LANGUAGE.md` / `FFI.md` 拍板宽字符方案为 `L"..."` 编译期 UTF-16LE 字面量，不采用通用 `utf16()` 内建。

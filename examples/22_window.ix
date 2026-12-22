@@ -11,6 +11,10 @@ fn WndProc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
         print("callback");
         return 0i64;
     }
+    if (msg == 1025) {
+        fastwinapi::message_box_w("中文消息", "Injex 窗口", 0);
+        return 0i64;
+    }
     if (msg == 16) {
         print("wm_close");
     }

@@ -669,6 +669,10 @@ impl Interpreter {
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
             ExprKind::FloatLit(v) => Ok(Value::F64(*v)),
+            ExprKind::WideStrLit(_) => Err(RuntimeError {
+                pos: expr.pos,
+                message: "宽字符串仅用于 native extern W 系列".to_owned(),
+            }),
             ExprKind::NullPtr => Err(RuntimeError {
                 pos: expr.pos,
                 message: "null 仅用于 native extern 指针参数".to_owned(),

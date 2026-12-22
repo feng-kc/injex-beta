@@ -1,0 +1,7 @@
+// 宽字符编码 smoke：断言 UTF-16LE 往返，不把中文写到 stdout。
+import "ext/windows/fastwinapi";
+
+fn main() {
+    let text: string = fastwinapi::utf16le_to_utf8(L"Injex 窗口");
+    if (text == "Injex 窗口") { print("wide_ok"); } else { print("wide_bad"); }
+}

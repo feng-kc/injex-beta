@@ -34,7 +34,7 @@
 | ISSUE-28 | ext 系列库仅承诺单后端，非承诺端能力待扩展 | **开放**（有意收窄；WinApi 已落地库内自撤，见 `EXT_LIBRARIES.md`） |
 | ISSUE-29 | 函数值/闭包传参未支持，WinApi 回调无法表达 | **已修复**（顶层 `fn` 作为裸 C 函数指针；带捕获闭包另挂 ISSUE-33） |
 | ISSUE-30 | C ABI 结构体布局未支持，Win32 结构体无法按值传参 | **已修复**（`#[repr(C)]` 最小版；显式 align 另挂 ISSUE-32） |
-| ISSUE-31 | 宽字符/W 系列 API 与编码转换未支持 | **开放**（顺延；第一期只做 ANSI 字符串指针且仅 ASCII） |
+| ISSUE-31 | 宽字符/W 系列 API 与编码转换未支持 | **已修复**（`L"..."` 编译期 UTF-16LE + fastwinapi W 系列；A 系列保留） |
 | ISSUE-32 | 显式 `align(N)` 属性未支持 | **开放**（`#[repr(C)]` 只按 C 规则自动排布，不覆盖默认对齐） |
 | ISSUE-33 | 带捕获的闭包传 FFI 未支持 | **开放**（仅顶层 `fn` 作为裸 C 函数指针） |
 | ISSUE-34 | Injex 内部函数值一等公民未支持 | **开放**（本轮只支持 extern 形参与 `repr(C)` 字段位置） |
@@ -635,8 +635,9 @@
 
 ## ISSUE-31：宽字符/W 系列 API 与编码转换未支持
 
-- **影响**：`MessageBoxW` 等宽字符 API 与 UTF-8/UTF-16 编码转换不可表达；demo 只传 ASCII 的 ANSI 字符串指针。
-- **状态/目标版本**：**开放（顺延）**。宽字符字符串在 `.injx` / native 中有不同布局口径，需与字符串 ABI 一起拍板。
+- **影响**：`MessageBoxW` 等宽字符 API 与 UTF-8/UTF-16 编码转换不可表达。
+- **状态/目标版本**：**已修复**。方案为 `L"..."` 编译期 UTF-16LE 字面量 + 代理对校验；`fastwinapi` 提供
+  `utf8_to_utf16le` / `utf16le_to_utf8` 与 W 系列 API。A 系列保留，WinApi 推荐 W 系列。
 
 ## ISSUE-32：显式 `align(N)` 属性未支持
 

@@ -24,6 +24,24 @@ extern fn InvalidateRect(hwnd: i64, rect: *const RECT, erase: i32) -> i32;
 extern fn GetClientRect(hwnd: i64, rect: *mut RECT) -> i32;
 extern fn MessageBoxA(hwnd: i64, text: *const u8, caption: *const u8, flags: u32) -> i32;
 
+// W 系列（Unicode/UTF-16LE）：WinApi 推荐形态。
+extern fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
+extern fn CreateWindowExW(
+    exstyle: u32, class_name: *const u16, title: *const u16, style: u32,
+    x: i32, y: i32, w: i32, h: i32,
+    parent: i64, menu: i64, inst: i64, param: *const u8
+) -> i64;
+extern fn GetMessageW(msg: *mut MSG, hwnd: i64, min: u32, max: u32) -> i32;
+extern fn TranslateMessage(msg: *const MSG) -> i32;
+extern fn DispatchMessageW(msg: *const MSG) -> i64;
+extern fn MessageBoxW(hwnd: i64, text: *const u16, caption: *const u16, flags: u32) -> i32;
+
+// 编码转换与堆缓冲（native 原生指针， opaque pointer 口径）。
+extern fn MultiByteToWideChar(codepage: u32, flags: u32, text: *const u8, text_len: i32, out: string, out_len: i32) -> i32;
+extern fn WideCharToMultiByte(codepage: u32, flags: u32, text: *const u16, text_len: i32, out: string, out_len: i32, default: string, used: string) -> i32;
+extern fn GlobalAlloc(flags: u32, bytes: i32) -> string;
+extern fn GlobalFree(ptr: string) -> string;
+
 #[repr(C)]
 struct POINT { x: i32, y: i32 }
 
@@ -56,6 +74,22 @@ struct WNDCLASSEX {
     hIconSm: i64,
 }
 
+#[repr(C)]
+struct WNDCLASSEXW {
+    cbSize: u32,
+    style: u32,
+    lpfnWndProc: fn(i64, u32, i64, i64) -> i64,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: i64,
+    hIcon: i64,
+    hCursor: i64,
+    hbrBackground: i64,
+    lpszMenuName: *const u16,
+    lpszClassName: *const u16,
+    hIconSm: i64,
+}
+
 // 默认 WndProc：WM_CLOSE 走 DestroyWindow；其余交给 DefWindowProcA。
 // 用户可在自己的 WndProc 中先处理关心的消息，再把剩余消息转发到这里。
 fn default_wndproc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
@@ -68,8 +102,8 @@ fn default_wndproc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
 }
 
 fn register_class(wndproc: fn(i64, u32, i64, i64) -> i64, instance: i64) -> u16 {
-    let wc: WNDCLASSEX = WNDCLASSEX {
-        cbSize: size_of(WNDCLASSEX),
+    let wc: WNDCLASSEXW = WNDCLASSEXW {
+        cbSize: size_of(WNDCLASSEXW),
         style: 0,
         lpfnWndProc: wndproc,
         cbClsExtra: 0,
@@ -79,17 +113,17 @@ fn register_class(wndproc: fn(i64, u32, i64, i64) -> i64, instance: i64) -> u16 
         hCursor: null,
         hbrBackground: null,
         lpszMenuName: null,
-        lpszClassName: "InjexWindow",
+        lpszClassName: L"InjexWindowW",
         hIconSm: null,
     };
-    return RegisterClassExA(wc);
+    return RegisterClassExW(wc);
 }
 
 fn create_window(wndproc: fn(i64, u32, i64, i64) -> i64, instance: i64, width: i32, height: i32) -> i64 {
     let atom: u16 = register_class(wndproc, instance);
     if (atom == 0) { return 0i64; }
-    // HWND_MESSAGE 不用；这里创建真窗口，size 240x120 由调用方给出。
-    return CreateWindowExA(0, "InjexWindow", "Injex Window", 0, 0, 0, width, height, 0i64, 0i64, instance, null);
+    // 真窗口，W 系列标题；size 240x120 由调用方给出。
+    return CreateWindowExW(0, L"InjexWindowW", L"Injex 窗口", 0, 0, 0, width, height, 0i64, 0i64, instance, null);
 }
 
 fn run_message_loop(wndproc: fn(i64, u32, i64, i64) -> i64) -> i32 {
@@ -104,15 +138,35 @@ fn run_message_loop(wndproc: fn(i64, u32, i64, i64) -> i64) -> i32 {
     let msg: MSG = MSG { hwnd: 0i64, message: 0, wparam: 0i64, lparam: 0i64, time: 0, pt: POINT { x: 0, y: 0 } };
     let running: bool = true;
     while (running) {
-        let got: i32 = GetMessageA(msg, 0i64, 0, 0);
+        let got: i32 = GetMessageW(msg, 0i64, 0, 0);
         if (got <= 0) { running = false; } else {
             TranslateMessage(msg);
-            DispatchMessageA(msg);
+            DispatchMessageW(msg);
         }
     }
     return 0;
 }
 
+fn utf8_to_utf16le(text: string) -> *const u16 {
+    let n: i32 = MultiByteToWideChar(65001, 0, text, -1, null, 0);
+    let buf: string = GlobalAlloc(0, n * 2);
+    MultiByteToWideChar(65001, 0, text, -1, buf, n);
+    return buf;
+}
+
+fn utf16le_to_utf8(text: *const u16) -> string {
+    let n: i32 = WideCharToMultiByte(65001, 0, text, -1, null, 0, null, null);
+    let buf: string = GlobalAlloc(0, n);
+    WideCharToMultiByte(65001, 0, text, -1, buf, n, null, null);
+    return buf;
+}
+
 fn message_box(text: *const u8, caption: *const u8, flags: u32) -> i32 {
     return MessageBoxA(0i64, text, caption, flags);
+}
+
+fn message_box_w(text: string, caption: string, flags: u32) -> i32 {
+    let wide_text: *const u16 = utf8_to_utf16le(text);
+    let wide_caption: *const u16 = utf8_to_utf16le(caption);
+    return MessageBoxW(0i64, wide_text, wide_caption, flags);
 }
