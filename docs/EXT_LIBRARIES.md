@@ -1,7 +1,8 @@
 # ext 库总纲（单后端承诺与库内自撤）
 
 > 本文件登记 WinApi 轮阶段 A 结论与 ext 系列的长期纪律。
-> 首个落地库：`libs/ext/windows/winapi.ix`（`import "ext/windows/winapi";`）。
+> 首个落地库：`libs/ext/windows/fastwinapi.ix`（`import "ext/windows/fastwinapi";`）。
+> 历史 `winapi.ix`（纯宏撤载探测库）已收敛删除；撤载探测改为直接调用编译器内建原语。
 
 ## 1. 阶段 A：最小 FFI 需求澄清
 
@@ -51,14 +52,14 @@
 4. **标量 + i64 句柄**：ext FFI 不传 struct/Vec 按值；需要指针时用 `i64` 句柄，避免布局 v2。
 5. **不新增 API 面**：本轮只落地 WinApi 最小面；通用 extern、动态加载、call conv、格式 v2 均挂账。
 
-## 4. WinApi 用法
+## 4. 撤载探测用法（内建原语）
+
+撤载探测 demo 直接调用编译器内建原语，零 import，避免 `extern fn` 诊断抢先触发：
 
 ```injex
-import "ext/windows/winapi";
-
 fn main() {
-    if (winapi::available!()) {
-        let h: i64 = winapi::get_std_handle!(-11); // STD_OUTPUT_HANDLE
+    if (ffi_winapi_available()) {
+        let h: i64 = ffi_win_get_std_handle(-11); // STD_OUTPUT_HANDLE
         if (h != 0i64) { print("called"); }
     } else {
         print("skipped");
@@ -66,14 +67,7 @@ fn main() {
 }
 ```
 
-搜索与运行（库 = `.ix` 源码）：
-
-```sh
-injex run examples/18_winapi_probe.ix --lib-path <repo>/libs
-```
-
-`winapi::message_box_a!(text, caption, flags)` 同样受 `available!` 约束；本轮 smoke 不实际弹窗，
-只覆盖 `GetStdHandle` 级安全调用与三端撤载行为。
+运行：`injex run examples/18_winapi_probe.ix`。真实 WinApi 调用见下一节 `fastwinapi`。
 
 ## 5. fastwinapi：真窗口 + 最小消息循环
 

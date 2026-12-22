@@ -24,7 +24,7 @@
 | 函数值版 `Vec map/filter/reduce` | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：无函数值传参 |
 | 泛型 `Vec<T>` 容器工具 | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：需泛型 |
 | 包管理格式（版本/嵌套依赖） | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：出现预编译分发/隐藏源码/多库版本需求时启动 |
-| `ext/windows/winapi` 单后端承诺库 | `libs/ext/windows/winapi.ix` | ✅ | ✅ `winapi_smoke.rs` | ✅ `EXT_LIBRARIES.md` | 已有 |
+| `ext/windows/fastwinapi` 单后端承诺库 | `libs/ext/windows/fastwinapi.ix` | ✅ | ✅ `winapi_smoke.rs`、`window_smoke.rs` | ✅ `EXT_LIBRARIES.md` | 已有 |
 | 推出 dll 相关 API | — | ❌ | ❌ | ✅ 本文件登记 | 后续方向，本轮不新增 API 面 |
 
 ## 1. `.ix` 源码库机制登记

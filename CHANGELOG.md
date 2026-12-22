@@ -5,6 +5,13 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed（WinApi 单库收敛）
+
+- 删除旧纯宏库 `libs/ext/windows/winapi.ix`；`examples/18`、`examples/21` 撤载探测改为直接调用内建原语，
+  三端撤载警告文本逐字节不变。
+- `docs/EXT_LIBRARIES.md` / `STDLIB.md` / `KNOWN_ISSUES.md` 统一迁移说明：真实 WinApi 用法指向 `fastwinapi`。
+- release glob `libs/**/*.ix` 不再误收旧文件。
+
 ### Added（宽字符轮实现）
 
 - `L"..."` 编译期 UTF-16LE 字面量：IR 阶段代理对校验、非法序列中文诊断，native 生成宽字符串常量。

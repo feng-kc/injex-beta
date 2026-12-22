@@ -614,7 +614,7 @@
 
 - **影响**：`ext/windows/winapi` 只承诺 Windows native exe 实际调用 Win32；解释器、WASM 与非 Windows native
   走警告 + 撤载常量路径，不提供等价平台 API。
-- **复现方式**：`import "ext/windows/winapi"; print(winapi::available!());` 在 Windows native exe 输出 `true`，
+- **复现方式**：`print(ffi_winapi_available());` 在 Windows native exe 输出 `true`，
   其余端输出 `false` 并在 stderr 输出 `injex: 警告: ...`。
 - **状态/目标版本**：**开放（有意收窄）**。首个 ext 库已按 `docs/EXT_LIBRARIES.md` 的单后端承诺与库内自撤纪律落地；
   `winapi_smoke.rs` 对拍的是撤载行为，不是 Windows 调用本身。

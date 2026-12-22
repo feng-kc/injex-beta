@@ -2,7 +2,7 @@
 // 只做到“回调通路”验证，不做完整窗口 UI / 消息循环；窗口为 message-only，不显示。
 // 仅 Windows native exe 承诺实际调用；解释器/WASM 走既有 extern fn 诊断。
 
-import "ext/windows/winapi";
+// 撤载探测直接调用编译器内建，零 import；真实用法见 fastwinapi。
 
 extern fn GetModuleHandleA(name: i64) -> i64;
 extern fn RegisterClassA(lpWndClass: WNDCLASSA) -> i32;
@@ -52,7 +52,7 @@ fn WndProc(hwnd: i64, msg: i32, wparam: i64, lparam: i64) -> i64 {
 }
 
 fn main() {
-    if (winapi::available!() == false) { print("skipped"); return; }
+    if (ffi_winapi_available() == false) { print("skipped"); return; }
 
     let hinstance: i64 = GetModuleHandleA(0i64);
     let cls: WNDCLASSA = WNDCLASSA {

@@ -30,7 +30,7 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// 源码库根目录：winapi.ix 纯宏库直接作为 import 源。
+/// 源码库根目录：示例 21 走内建原语（零 import），保留参数以对拍形态不变。
 fn libs_root() -> PathBuf {
     repo_root().join("libs")
 }

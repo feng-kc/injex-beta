@@ -1,15 +1,14 @@
 // 示例 18：WinApi 单后端承诺与库内自撤对拍。
 // Windows native exe：available=true，实际调用 GetStdHandle，输出 called。
 // 其它后端/平台：available=false，警告并取消调用，输出 skipped。
-
-import "ext/windows/winapi";
+// 直接调用编译器内建原语，零 import；真实 WinApi 用法见 fastwinapi。
 
 fn main() {
-    let ok: bool = winapi::available!();
+    let ok: bool = ffi_winapi_available();
     print(ok);
     if (ok) {
         // STD_OUTPUT_HANDLE = -11；句柄以 i64 承载，不触碰布局 v2。
-        let h: i64 = winapi::get_std_handle!(-11);
+        let h: i64 = ffi_win_get_std_handle(-11);
         if (h != 0i64) { print("called"); } else { print("handle_zero"); }
     } else {
         print("skipped");
