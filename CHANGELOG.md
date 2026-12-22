@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（宽字符轮设计文档）
+
+- `LANGUAGE.md` / `FFI.md` 拍板宽字符方案为 `L"..."` 编译期 UTF-16LE 字面量，不采用通用 `utf16()` 内建。
+- 登记 UTF-8 ↔ UTF-16LE 库内转换、代理对校验与非法序列 IR 中文诊断，以及 fastwinapi W 系列边界。
+
 ### Added（窗口二期：真窗口 + 消息循环）
 
 - 新增 `libs/ext/windows/fastwinapi.ix`：15 个核心 Win32 声明 + `MessageBoxA` 便利壳、`WNDCLASSEX` / `MSG` /

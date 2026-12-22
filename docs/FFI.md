@@ -85,10 +85,13 @@ struct WNDCLASSA {
 | Injex 类型 | C 对应 | 大小 | 对齐 |
 | --- | --- | --- | --- |
 | `u8` | `unsigned char` | 1 | 1 |
+| `u16` | `WORD` / `wchar_t` 单元 | 2 | 2 |
+| `u32` | `UINT` / `DWORD` | 4 | 4 |
 | `i32` | `int` / `UINT` | 4 | 4 |
 | `i64` | `long long` / 句柄 | 8 | 8 |
 | `f64` | `double` | 8 | 8 |
 | `string` | `char*` | 8 | 8 |
+| `*const T` / `*mut T` | C 指针 | 8 | 8 |
 | `fn(...) -> T` | 函数指针 | 8 | 8 |
 | `#[repr(C)] struct` | C struct | 由自身布局决定 | 自身最大成员对齐 |
 
@@ -109,15 +112,30 @@ struct WNDCLASSA {
 
 本轮不改 `extern_fn_smoke.rs` 与 `winapi_smoke.rs` 已锁定的诊断/警告文本。
 
-## 5. 挂账
+## 5. 宽字符与 W 系列
 
-- 显式 `align(N)` 属性。
-- 带捕获的闭包传 FFI。
-- 宽字符 / W 系列 API 与 UTF-8/UTF-16 编码转换（ISSUE-31 顺延）。
-- Injex 内部函数值一等公民（let/return/普通互传）。
-- 窗口应用层完整 UI 与消息循环（窗口第二期后续）。
+**方案拍板**：采用 `L"..."` 编译期 UTF-16LE 字面量，不采用通用 `utf16()` 转换内建；与 C 直觉一致。
 
-## 6. 本轮验收边界
+```injex
+let title: *const u16 = L" Injex 窗口 ";
+```
+
+- `L"..."` 在 IR 阶段 UTF-8 → UTF-16LE 编码，写入宽字符串池；代理对按 Unicode 规则生成。
+- 非法序列（无法编码为合法 UTF-16 单元序列）给 IR 中文诊断，不生成产物。
+- `fastwinapi` 提供 `utf8_to_utf16le` / `utf16le_to_utf8` 库内函数，供动态文本转换；
+  两者只承诺 Windows native exe，解释器 / WASM 诊断文本不变。
+- W 系列：`RegisterClassExW` / `CreateWindowExW` / `GetMessageW` / `TranslateMessageW` /
+  `DispatchMessageW` / `MessageBoxW` 与 `WNDCLASSEXW`。A 系列保留，但 WinApi 推荐 W 系列。
+- 中文标题 / 文本必须走 W 系列；ANSI 系列仍仅 ASCII。
+
+## 6. 挂账
+
+- 显式 `align(N)` 属性（ISSUE-32）。
+- 带捕获的闭包传 FFI（ISSUE-33）。
+- Injex 内部函数值一等公民（ISSUE-34）。
+- 包管理格式（版本/嵌套依赖）。
+
+## 7. 本轮验收边界
 
 本轮只做到“两账已清”的验证通路：`examples/21_winapi_callback.ix` 把一个 Injex `fn` 作为 `WndProc` 注册，
 创建 message-only 窗口，投递并分发一条 `WM_USER` 消息，回调写出 `callback` 标记；
