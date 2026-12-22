@@ -66,11 +66,10 @@ fn main() {
 }
 ```
 
-打包与搜索：
+搜索与运行（库 = `.ix` 源码）：
 
 ```sh
-injex build --lib libs/ext/windows/winapi.ix -o <dir>/ext/windows/winapi.ixlib
-injex run examples/18_winapi_probe.ix --lib-path <dir>
+injex run examples/18_winapi_probe.ix --lib-path <repo>/libs
 ```
 
 `winapi::message_box_a!(text, caption, flags)` 同样受 `available!` 约束；本轮 smoke 不实际弹窗，
@@ -81,7 +80,7 @@ injex run examples/18_winapi_probe.ix --lib-path <dir>
 - 通用 `extern` 语法增强：动态库加载、call conv 参数、按库名自动链接（第一期只做静态 `extern fn` + 标量/指针）。
 - `Bool` / `Str` 直接作为 Win32 ABI 类型（需 ABI 与布局 v2 拍板）。
 - 宽字符 / W 系列 API 与 UTF-8/UTF-16 编码转换；第一期只做 ANSI 字符串指针且仅 ASCII（ISSUE-31）。
-- ext 库自带函数体 / 外部声明（`.ixlib` 格式 v2）。
+- ext 库自带函数体 / 外部声明走 `.ix` 源码库；包管理格式另立挂账。
 - macOS/Linux native 的真实平台 API 库（如 X11/WinApi 对标能力）。
 
 ### 窗口第二期入场券

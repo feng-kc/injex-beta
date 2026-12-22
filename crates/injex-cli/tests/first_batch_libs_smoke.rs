@@ -1,15 +1,11 @@
 //! 第一批 A 类纯宏库端到端：sort / simpletable / plans / stream / protocol。
 //!
-//! 5 个库源都只含 `macro_rules!`，由真实 CLI `injex build --lib` 逐个打包为
-//! `.ixlib`；消费者直接复用 `examples/11_first_batch_libs.ix`，通过
-//! `--lib-path <dir>` 让 5 个库可见。解释器 / native（exe/macho/elf）/
-//! WASM（pkg + injex-runtime）三后端输出逐字节一致（统一换行后）。
-//! `build --lib` 会写全局缓存：子进程 HOME/USERPROFILE 全部重定向到临时目录。
+//! 5 个库源都只含 `macro_rules!`，.ix 源码天然承载宏；消费者直接复用
+//! `examples/11_first_batch_libs.ix`，通过 `--lib-path <repo>/libs` 让 5 个库可见。
+//! 解释器 / native（exe/macho/elf）/ WASM（pkg + injex-runtime）三后端输出逐字节一致。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
-
-const LIBS: &[&str] = &["sort", "simpletable", "plans", "stream", "protocol"];
 
 /// 示例逐行输出，按示例计算：
 /// 排序 1 2 5 9；表格行 alice:A 与单元格 bob；计划 compile/run；
@@ -97,38 +93,17 @@ fn runtime_bin() -> PathBuf {
         .join(format!("injex-runtime{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// 逐个用真实 CLI 把 `libs/macro/<lib>.ix` 打包到 `<dir>/macro/<lib>.ixlib`。
-/// 分层 import `macro/<lib>` 按同一层级查找，覆盖 --lib-path 根目录路径解析。
-fn build_all_libraries(dir: &Path) {
-    let macro_dir = dir.join("macro");
-    std::fs::create_dir_all(&macro_dir).unwrap();
-    for lib in LIBS {
-        let src = repo_root()
-            .join("libs")
-            .join("macro")
-            .join(format!("{}.ix", lib));
-        assert!(src.is_file(), "缺少库源夹具 {}", src.display());
-        let out = macro_dir.join(format!("{}.ixlib", lib));
-        let result = run_cli(&[
-            "build",
-            "--lib",
-            src.to_str().unwrap(),
-            "-o",
-            out.to_str().unwrap(),
-        ]);
-        ok(&result, &format!("injex build --lib {}", lib));
-        assert!(out.is_file(), "未生成 {}", out.display());
-    }
+/// 源码库根目录：分层 import `macro/<lib>` 按同一层级查找。
+fn libs_root() -> PathBuf {
+    repo_root().join("libs")
 }
 
 #[test]
 fn first_batch_libraries_three_backends() {
     let work = temp_dir("e2e");
-    let lib_dir = work.join("lib");
-    std::fs::create_dir_all(&lib_dir).unwrap();
-    build_all_libraries(&lib_dir);
+    let libs = libs_root();
 
-    // 消费者直接复用第一批宏库示例；它只依赖这 5 个 .ixlib。
+    // 消费者直接复用第一批宏库示例；它只依赖这 5 个 .ix 源码库。
     let fixture = repo_root().join("examples").join("11_first_batch_libs.ix");
     assert!(fixture.is_file(), "缺少示例 {}", fixture.display());
 
@@ -137,7 +112,7 @@ fn first_batch_libraries_three_backends() {
         "run",
         fixture.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
     ]);
     let interp = ok(&out, "解释器 run 11_first_batch_libs.ix");
     assert_eq!(norm(&interp), EXPECTED, "解释器输出错误: {}", interp);
@@ -152,7 +127,7 @@ fn first_batch_libraries_three_backends() {
         "-o",
         exe.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
     ]);
     ok(&build_native, "原生后端 build");
     let native = ok(
@@ -170,7 +145,7 @@ fn first_batch_libraries_three_backends() {
         "-o",
         pkg.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
     ]);
     ok(&build_pkg, "build -m pkg");
     let wasm = ok(

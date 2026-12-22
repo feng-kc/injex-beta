@@ -734,12 +734,14 @@ fn qualified_item(
 ///
 /// `taken` 是消费者本地符号 + 之前源码库已占用的顶层 fn 名：命中则跳过该库 fn，
 /// 既不与消费者本地同名函数冲突，也避免多库之间的重名导致重复定义错误。
+type SourceLibrary = (PathBuf, Vec<Item>, Vec<MacroDef>);
+
 fn load_source_library_items(
     name: &str,
     options: &LoadOptions,
     verbose: bool,
     taken: &mut std::collections::HashSet<String>,
-) -> Result<Option<(PathBuf, Vec<Item>)>, AppError> {
+) -> Result<Option<SourceLibrary>, AppError> {
     let Some(path) = find_source_library(name, options) else {
         return Ok(None);
     };
@@ -748,7 +750,7 @@ fn load_source_library_items(
     let tokens = Lexer::new(&source)
         .tokenize()
         .map_err(|e| AppError::from(e).with_file(&path))?;
-    let program = IxParser::new(tokens)
+    let program = IxParser::new(tokens.clone())
         .parse_program()
         .map_err(|e| AppError::from(e).with_file(&path))?;
 
@@ -764,10 +766,23 @@ fn load_source_library_items(
     }
 
     if !program.items.iter().any(|item| export_name(item).is_some()) {
-        if verbose {
-            eprintln!("injex: '{}' 无顶层导出项，按 .ixlib 装载", path.display());
+        // 纯宏库：.ix 天然承载 macro_rules，直接注册限定宏，不再依赖 .ixlib 预构建。
+        let mut macros = collect_macro_defs(&tokens)
+            .map_err(|e| AppError::from(e).with_file(&path))?;
+        if macros.is_empty() {
+            return Ok(None);
         }
-        return Ok(None);
+        let namespace = codegen::library_leaf_name(name);
+        for def in &mut macros {
+            def.name = format!("{}::{}", namespace, def.name);
+            for rule in &mut def.rules {
+                rule.src.file_id = 0;
+            }
+        }
+        if verbose {
+            eprintln!("injex: 已装载纯宏源码库 '{}'（{}）", name, path.display());
+        }
+        return Ok(Some((path, Vec::new(), macros)));
     }
 
     let type_names: std::collections::HashSet<String> = program
@@ -806,7 +821,7 @@ fn load_source_library_items(
             name,
             conflicts.join(", ")
         );
-        return Ok(Some((path, Vec::new())));
+        return Ok(Some((path, Vec::new(), Vec::new())));
     }
 
     let mut items = Vec::new();
@@ -822,7 +837,7 @@ fn load_source_library_items(
         }
         taken.insert(original);
     }
-    Ok(Some((path, items)))
+    Ok(Some((path, items, Vec::new())))
 }
 
 /// 读取、词法扫描，装载 `use` 声明的库，并在宏展开前注入库宏，最终解析为 AST。
@@ -844,8 +859,9 @@ fn parse_source_with_libs(
     let mut registry = LibraryRegistry::new(locals.keys().cloned());
     let mut global_sources: Vec<String> = Vec::new();
     let mut lib_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // `.ix` 源码库的顶层 fn 包装项，解析消费者 AST 后统一注入。
+    // `.ix` 源码库的顶层 fn 包装项与纯宏库宏定义，解析消费者 AST 时统一注入。
     let mut source_lib_items: Vec<Item> = Vec::new();
+    let mut source_lib_macros: Vec<MacroDef> = Vec::new();
     // 消费者本地符号 + 已装载源码库占用的顶层 fn 名，用于避免重名冲突。
     let mut taken: std::collections::HashSet<String> = locals.keys().cloned().collect();
     for name in scan_use_modules(&tokens) {
@@ -853,27 +869,33 @@ fn parse_source_with_libs(
         if is_builtin_module(&name) {
             continue;
         }
-        // 源码库优先：仅当同名 .ix 含顶层 fn（函数体分发形态）时才完全跳过 .ixlib
-        // 装载（含缓存修复），函数体以普通 AST 节点进入消费者程序，不进 lib_names / registry。
-        // 纯宏 .ix 只是 .ixlib 的构建源，load_source_library_items 返回 None，
-        // 回退到下面的 .ixlib 路径注册宏。
-        if let Some((src_path, mut items)) =
+        // 源码库优先：同名 .ix 若含顶层可导出项或纯宏定义，直接注入并跳过 .ixlib 装载。
+        if let Some((src_path, mut items, mut macros)) =
             load_source_library_items(&name, &options, verbose, &mut taken)?
         {
             if verbose {
-                eprintln!(
-                    "injex: 已装载源码库 '{}'（{}），同名 .ixlib 已跳过",
-                    name,
-                    src_path.display()
-                );
+                eprintln!("injex: 已装载源码库 '{}'（{}）", name, src_path.display());
             }
-            // 记录本次实际注入的原函数名（包装函数带 `::` 前缀，不会与普通 fn 名冲突）。
-            for item in &items {
-                if let Item::Fn(f) = item {
-                    if !f.name.contains("::") {
-                        taken.insert(f.name.clone());
+            if !items.is_empty() {
+                // 记录本次实际注入的原函数名（包装函数带 `::` 前缀，不会与普通 fn 名冲突）。
+                for item in &items {
+                    if let Item::Fn(f) = item {
+                        if !f.name.contains("::") {
+                            taken.insert(f.name.clone());
+                        }
                     }
                 }
+            }
+            if !macros.is_empty() {
+                let file_id = global_sources.len() as u32 + 1;
+                global_sources.push(format!("{}/{}", name, src_path.display()));
+                for def in &mut macros {
+                    def.src.file_id = file_id;
+                    for rule in &mut def.rules {
+                        rule.src.file_id = file_id;
+                    }
+                }
+                source_lib_macros.append(&mut macros);
             }
             source_lib_items.append(&mut items);
             continue;
@@ -929,6 +951,8 @@ fn parse_source_with_libs(
             macro_defs.push(exported_macro_to_def(m, base));
         }
     }
+
+    macro_defs.extend(source_lib_macros);
 
     let program = IxParser::new(tokens.clone())
         .parse_program_with_macros_and_items(&macro_defs, &source_lib_items)

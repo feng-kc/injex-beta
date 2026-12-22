@@ -123,7 +123,7 @@ fn assert_ok(output: &Output, ctx: &str) -> String {
 #[test]
 fn cache_write_then_reuse_without_rebuild() {
     let f = Fixture::new("reuse");
-    let src = f.write_source(&f.work, 1);
+    let src = f.write_source(&f.base.join("src"), 1);
     let consumer = f.consumer();
     f.build(&src, &f.base.join("out").join("mylib.ixlib"));
 
@@ -152,14 +152,14 @@ fn cache_write_then_reuse_without_rebuild() {
 #[test]
 fn source_hash_change_invalidates_and_rebuilds() {
     let f = Fixture::new("changed");
-    let src = f.write_source(&f.work, 1);
+    let src = f.write_source(&f.base.join("src"), 1);
     let consumer = f.consumer();
     f.build(&src, &f.base.join("out").join("mylib.ixlib"));
     let first = assert_ok(&f.run(&consumer, &[]), "首次 run");
     assert_eq!(first.trim(), "1");
 
     // 仅改源码内容，路径不变；摘要变化须触发失效重建并覆盖缓存。
-    f.write_source(&f.work, 2);
+    f.write_source(&f.base.join("src"), 2);
     let run = f.run(&consumer, &["--verbose"]);
     let stdout = assert_ok(&run, "源码变更后 run");
     assert_eq!(stdout.trim(), "2", "仍在使用旧缓存: {}", stdout);
@@ -180,7 +180,7 @@ fn source_hash_change_invalidates_and_rebuilds() {
 #[test]
 fn corrupted_cache_self_heals_without_failing() {
     let f = Fixture::new("corrupt");
-    let src = f.write_source(&f.work, 1);
+    let src = f.write_source(&f.base.join("src"), 1);
     let consumer = f.consumer();
     f.build(&src, &f.base.join("out").join("mylib.ixlib"));
     assert_ok(&f.run(&consumer, &[]), "损坏前 run");
@@ -211,7 +211,7 @@ fn explicit_lib_path_beats_global_cache() {
     f.build(&explicit_src, &explicit_dir.join("mylib.ixlib"));
 
     // 再用工作目录的 v1 构建，使缓存变为 v1；显式目录仍保留 v2。
-    let work_src = f.write_source(&f.work, 1);
+    let work_src = f.write_source(&f.base.join("work-src"), 1);
     f.build(&work_src, &f.base.join("out").join("mylib.ixlib"));
     let consumer = f.consumer();
 

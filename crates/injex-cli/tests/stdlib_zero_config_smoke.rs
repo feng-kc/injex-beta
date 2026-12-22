@@ -1,7 +1,7 @@
 //! 发布包零配置 import 三端对拍。
 //!
 //! 模拟解压后的编译器目录：把 injex/injex-runtime 复制到临时根，
-//! 把 libs/macro/*.ix 预构建到 <root>/libs/macro/*.ixlib，
+//! 把 libs/macro/*.ix 源码直接复制到 <root>/libs/macro/，
 //! 再从另一个工作目录运行消费者，全程不传 --lib-path。
 
 use std::path::{Path, PathBuf};
@@ -66,20 +66,14 @@ fn cli_at(compiler: &Path, home: &Path, cwd: &Path) -> Command {
     cmd
 }
 
-fn build_packaged_libs(root: &Path, home: &Path, cwd: &Path) {
-    let compiler = root.join(format!("injex{}", std::env::consts::EXE_SUFFIX));
+fn package_lib_sources(root: &Path) {
     let macro_dir = root.join("libs").join("macro");
     std::fs::create_dir_all(&macro_dir).unwrap();
     for lib in LIBS {
         let src = repo_root().join("libs").join("macro").join(format!("{}.ix", lib));
         assert!(src.is_file(), "缺少库源 {}", src.display());
-        let out = macro_dir.join(format!("{}.ixlib", lib));
-        let result = cli_at(&compiler, home, cwd)
-            .args(["build", "--lib", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
-            .output()
-            .expect("build --lib 应成功");
-        ok(&result, &format!("预构建 {}", lib));
-        assert!(out.is_file(), "未生成 {}", out.display());
+        let out = macro_dir.join(format!("{}.ix", lib));
+        std::fs::copy(src, out).unwrap();
     }
 }
 
@@ -101,7 +95,7 @@ fn zero_config_libs_three_backends() {
     )
     .unwrap();
 
-    build_packaged_libs(&root, &home, &cwd);
+    package_lib_sources(&root);
 
     let fixture = repo_root().join("examples").join("17_stdlib_zero_config.ix");
     let fixture = fixture.to_str().unwrap();

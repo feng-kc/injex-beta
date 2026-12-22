@@ -1,7 +1,7 @@
 //! FFI 第二轮验收：WndProc 回调通路。
 //! Windows native exe 实跑并断言回调标记；解释器/WASM 仍锁既有 extern fn 诊断。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn repo_root() -> PathBuf {
@@ -30,16 +30,9 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn build_ext_lib(lib_dir: &Path) {
-    let out_dir = lib_dir.join("ext").join("windows");
-    std::fs::create_dir_all(&out_dir).unwrap();
-    let src = repo_root().join("libs").join("ext").join("windows").join("winapi.ix");
-    let out = out_dir.join("winapi.ixlib");
-    let result = cli()
-        .args(["build", "--lib", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
-        .output()
-        .expect("build --lib 应成功");
-    assert!(result.status.success(), "构建 winapi.ixlib 失败: {}", stderr(&result));
+/// 源码库根目录：winapi.ix 纯宏库直接作为 import 源。
+fn libs_root() -> PathBuf {
+    repo_root().join("libs")
 }
 
 fn assert_extern_rejected(out: &Output, backend: &str) {
@@ -53,11 +46,10 @@ fn assert_extern_rejected(out: &Output, backend: &str) {
 #[test]
 fn winapi_callback_path_matches_behavior_table() {
     let work = temp_dir("e2e");
-    let lib_dir = work.join("lib");
-    build_ext_lib(&lib_dir);
+    let libs = libs_root();
     let fixture = repo_root().join("examples").join("21_winapi_callback.ix");
     let fixture = fixture.to_str().unwrap();
-    let lib = lib_dir.to_str().unwrap();
+    let lib = libs.to_str().unwrap();
 
     let ran = cli().args(["run", fixture, "--lib-path", lib]).output().expect("run 应完成");
     assert_extern_rejected(&ran, "解释器");

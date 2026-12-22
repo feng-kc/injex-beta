@@ -5,6 +5,14 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed（.ixlib 退役，迁移阶段）
+
+- 库统一为 `.ix` 源码库：11 个纯宏库与 `ext/windows/winapi` 不再需要 `.ixlib` 预构建，
+  `import` 直接加载 `.ix` 源码并注册限定宏。
+- release 打包改为直接复制 `libs/**/*.ix` 到 `pkg/libs/`，零配置 import 三端 smoke 保持通过。
+- `LANGUAGE.md` / `STDLIB.md` 去掉 `.ixlib` 口径；退役理由：能力已被源码库超集覆盖，收敛单一形态。
+- 挂账⑤重写为“包管理格式”：压缩包 + 源码 + 版本信息 + 嵌套依赖，触发条件为预编译分发/隐藏源码/多库版本需求。
+
 ### Added（WndProc 回调通路）
 
 - `examples/21_winapi_callback.ix` 演示 Injex `fn` 作为 `WndProc` 注册、message-only 窗口与一条 `WM_USER` 消息；

@@ -1,11 +1,10 @@
-//! macro/math.ixlib 端到端：库 = 宏包装内建的第一个样板。
+//! macro/math 源码库端到端：库 = .ix 源码，宏由 .ix 天然承载。
 //!
 //! 库源 `libs/macro/math.ix` 只导出纯宏（展开为 math_* 内建调用），
-//! 真实 CLI `injex build --lib` 打包为 .ixlib 后，消费者 `tests/maths_lib_use.ix`
-//! 以限定名调用；解释器 / native / WASM 三后端输出逐字节一致（换行统一后）。
+//! 消费者 `tests/maths_lib_use.ix` 以限定名调用；解释器 / native / WASM 三后端输出逐字节一致。
 //! verbose 日志走 stderr，不污染 stdout；构建时不加 --verbose。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn repo_root() -> PathBuf {
@@ -59,23 +58,9 @@ fn run_cli(args: &[&str]) -> Output {
         .expect("运行 injex 二进制应成功")
 }
 
-/// 用真实 CLI 把 `libs/macro/math.ix` 打包为 `<dir>/macro/math.ixlib`。
-fn build_library_via_cli(dir: &Path) -> PathBuf {
-    let macro_dir = dir.join("macro");
-    std::fs::create_dir_all(&macro_dir).unwrap();
-    let src = repo_root().join("libs").join("macro").join("math.ix");
-    assert!(src.exists(), "缺少库源夹具 {}", src.display());
-    let out = macro_dir.join("math.ixlib");
-    let result = run_cli(&[
-        "build",
-        "--lib",
-        src.to_str().unwrap(),
-        "-o",
-        out.to_str().unwrap(),
-    ]);
-    ok(&result, "injex build --lib math");
-    assert!(out.is_file(), "未生成 {}", out.display());
-    out
+/// 源码库根目录：纯 .ix 宏库直接作为 import 源。
+fn libs_root() -> PathBuf {
+    repo_root().join("libs")
 }
 
 fn ok(out: &Output, ctx: &str) -> String {
@@ -108,7 +93,7 @@ const EXPECTED: &str = "3.000000\n\
 #[test]
 fn maths_lib_macro_wrapping_builtins_end_to_end() {
     let lib_dir = temp_dir("lib");
-    let lib_path = build_library_via_cli(&lib_dir);
+    let libs = libs_root();
     let fixture = repo_root().join("tests").join("maths_lib_use.ix");
     assert!(fixture.exists(), "缺少消费者夹具 {}", fixture.display());
 
@@ -117,14 +102,14 @@ fn maths_lib_macro_wrapping_builtins_end_to_end() {
         "run",
         fixture.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
         "--verbose",
     ]);
     let interp = ok(&out, "解释器 run maths_lib_use.ix");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(norm(&interp), EXPECTED, "解释器输出错误: {}", interp);
     assert!(
-        stderr.contains("已装载库 'math'") && stderr.contains("math.ixlib"),
+        stderr.contains("已装载源码库 'macro/math'") && stderr.contains("math.ix"),
         "verbose 日志未含库名/来源路径: stderr={}",
         stderr
     );
@@ -139,7 +124,7 @@ fn maths_lib_macro_wrapping_builtins_end_to_end() {
         "-o",
         exe.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
     ]);
     ok(&build_native, "原生后端 build");
     let native = ok(
@@ -157,7 +142,7 @@ fn maths_lib_macro_wrapping_builtins_end_to_end() {
         "-o",
         pkg.to_str().unwrap(),
         "--lib-path",
-        lib_dir.to_str().unwrap(),
+        libs.to_str().unwrap(),
     ]);
     ok(&build_pkg, "build -m pkg");
     let wasm = ok(
@@ -172,5 +157,4 @@ fn maths_lib_macro_wrapping_builtins_end_to_end() {
     assert_eq!(norm(&wasm), EXPECTED, "WASM 包输出错误: {}", wasm);
     assert_eq!(norm(&interp), norm(&native), "解释器与原生后端输出不一致");
     assert_eq!(norm(&interp), norm(&wasm), "解释器与 WASM 后端输出不一致");
-    assert!(lib_path.exists());
 }

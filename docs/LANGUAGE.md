@@ -123,7 +123,7 @@ fn add(a: i32, b: i32) -> i32 {
 
 条件表达式结果必须为 `bool`。
 
-## 6. `import` 语句与 `.ixlib` 库
+## 6. `import` 语句与 `.ix` 源码库
 
 顶层 `import "<lib>";` 用于导入库。库名是字符串字面量，裸标识符写法会报语法错误；`use` 已被确定性拒绝，
 不要再使用旧的 `use symbiosis;` 写法。内置模块（`symbiosis` / `std`）无需导入即可调用。
@@ -139,11 +139,11 @@ fn main() {
 ```
 
 字符串宏库文件为 `libs/macro/str.ix`，命名空间为 `str::`（`string` 是类型关键字，不能作为宏命名空间）。
-纯宏库由 `macro_rules!` 组成，用 `injex build --lib libs/macro/<name>.ix -o <dir>/macro/<name>.ixlib` 打包。
+纯宏库由 `macro_rules!` 组成，`.ix` 源码天然承载宏定义，无需预构建中间产物。
 
 ### 源码库导出面
 
-除 `.ixlib` 宏库外，`import` 也支持同名 `.ix` **源码库**：文件含顶层可导出项时，装载器直接解析为 AST，
+`import` 统一加载同名 `.ix` **源码库**：纯宏文件直接注册限定宏；含顶层可导出项的文件解析为 AST，
 并在校验/归一化前注入消费者程序。导出面为：
 
 | 顶层项 | 消费者调用形式 |
@@ -190,20 +190,20 @@ MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只�
 
 | 优先级 | 搜索根 | 示例候选（import `macro/math`） |
 | --- | --- | --- |
-| 1 | `--lib-path` 各目录 | `<lib-path>/macro/math.ixlib` |
-| 2 | 工作目录 | `<cwd>/macro/math.ixlib` |
-| 3 | 二进制相对 `libs/` | `<exe dir>/libs/macro/math.ixlib` |
-| 4 | 全局缓存（叶子名） | `~/.injex/cache/math-<version>/math.ixlib` |
+| 1 | `--lib-path` 各目录 | `<lib-path>/macro/math.ix` |
+| 2 | 工作目录 | `<cwd>/macro/math.ix` |
+| 3 | 二进制相对 `libs/` | `<exe dir>/libs/macro/math.ix` |
+| 4 | 全局缓存（预留） | 包管理启用后登记版本化源码；当前不参与 |
 
 未找到库时在 IR 阶段给中文诊断，列出实际搜索路径，只写事实，不附手工修正建议：
 `库 'macro/math' 未找到；已搜索以下路径：...`。
 
 `run`、`build -m exe/elf/macho`、`build -m pkg` 都在 lowering 前完成库装载与宏展开，因此三端都能带上库文件；
-`.injx` 产物不内嵌 `.ixlib` 代码，运行时只读取 manifest 的权限声明。release 产物把 `libs/**/*.ix`
-预构建到编译器同级 `libs/macro/`，解压后零配置 import 即可三端运行。
+`.injx` 产物不内嵌库源码，运行时只读取 manifest 的权限声明。release 产物直接打包 `libs/**/*.ix`
+到编译器同级 `libs/`，解压后零配置 import 即可三端运行。
 
-`.ixlib` 当前只存宏 token 流，不存可执行函数体；manifest 子模块声明与库内函数体需要格式 v2 + ABI 拍板，属挂账项。
-“推出 dll 相关 API”登记为后续方向，本轮只打磨 `--lib` 打包 / `--lib-path` / `import` / `lib::macro!` 文档，不新增 API 面。
+库 = `.ix` 源码：纯宏库与其顶层导出项共用同一种源码形态。`.ixlib` 已退役，能力被源码库超集覆盖，
+收敛为单一形态。包管理（版本/依赖解析）另立挂账，本轮不做。
 完整函数清单与三端口径见 [`STDLIB.md`](STDLIB.md)。
 
 ## 7. 内置函数
@@ -598,8 +598,8 @@ macro_rules! declare {
 ### 13.4 本阶段不做
 
 过程宏、宏属性、递归生成 `macro_rules!`、求值期运算（如 `$($x + 1)`）仍不做。
-宏导出与跨库共享**已支持**（方案 a：宏以原始 token 流随 `.ixlib` 导出，消费者侧调用点展开，见
-`LIB_DESIGN.md`）；`libs/macro/math.ix` 是“库 = 宏包装内建”的样板，
+宏导出与跨库共享**已支持**（`.ix` 源码库直接承载 `macro_rules!`，消费者侧调用点展开，见
+`FFI.md` 与第 6 节）；`libs/macro/math.ix` 是“库 = 宏包装内建”的样板，
 `maths::sqrt!(9.0)` 等宏展开为 `math_sqrt(9.0)` 内建调用。
 
 ## 14. symbiosis 注入模块（v0.3 阶段三结构化 API）

@@ -23,30 +23,31 @@
 | 真函数源码库 `csv/html/ini/json/properties/toml/yaml/mylib/sourcecalc` | `tests/libsrc/*.ix` | ✅ | ✅ 对应 smoke | ✅ `LIB_DESIGN.md` | 已有 |
 | 函数值版 `Vec map/filter/reduce` | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：无函数值传参 |
 | 泛型 `Vec<T>` 容器工具 | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：需泛型 |
-| `.ixlib` 子模块元数据 / 库内函数体 | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：格式 v2 + ABI |
+| 包管理格式（版本/嵌套依赖） | — | ❌ | ❌ | ✅ 本文件登记 | 挂账：出现预编译分发/隐藏源码/多库版本需求时启动 |
 | `ext/windows/winapi` 单后端承诺库 | `libs/ext/windows/winapi.ix` | ✅ | ✅ `winapi_smoke.rs` | ✅ `EXT_LIBRARIES.md` | 已有 |
 | 推出 dll 相关 API | — | ❌ | ❌ | ✅ 本文件登记 | 后续方向，本轮不新增 API 面 |
 
-## 1. `.ixlib` 机制登记
+## 1. `.ix` 源码库机制登记
 
 - **语法**：顶层 `import "<lib>";`；分层库名用 `macro/<name>`，调用形如 `<leaf>::macro!(...)`。
   `string` 是类型关键字，字符串宏库文件为 `str.ix`，命名空间为 `str::`。
-- **打包**：`injex build --lib libs/macro/<name>.ix -o <dir>/macro/<name>.ixlib`。
-- **搜索顺序**：`--lib-path` > 工作目录 > 二进制相对 `libs/` > 全局缓存。缓存目录仍用叶子名，避免路径层级污染。
+- **库形态**：库 = `.ix` 源码。纯宏库由 `macro_rules!` 天然承载；含顶层 `fn/struct/class/impl/type/const`
+  的库按源码库导出面注入。`.ixlib` 已退役。
+- **搜索顺序**：`--lib-path` > 工作目录 > 二进制相对 `libs/`；包管理启用后另登记版本化源码，当前不参与。
 - **未命中诊断**：IR 阶段中文错误，列出实际搜索路径，只写事实：
   `库 'macro/math' 未找到；已搜索以下路径：...`。
 - **三端**：`run`、`build -m elf/exe/macho`、`build -m pkg` 均在 lowering 前装载库并展开宏。
-- **发布包**：release 产物把 `libs/**/*.ix` 预构建为 `pkg/libs/**/*.ixlib`（含 `macro/` 与 `ext/`），解压后零配置 import 三端可用。
-- **挂账**：manifest 子模块声明、库内可执行函数体、循环依赖、版本号、作用域控制；dll 相关 API 仅登记为后续方向。
+- **发布包**：release 产物直接打包 `libs/**/*.ix` 源码到 `pkg/libs/`，解压后零配置 import 三端可用。
+- **挂账**：包管理格式（版本/嵌套依赖）独立大轮；dll 相关 API 仅登记为后续方向。
 
 ### 搜索顺序表
 
 | 优先级 | 搜索根 | 示例候选（import `macro/math`） |
 | --- | --- | --- |
-| 1 | `--lib-path` 各目录 | `<lib-path>/macro/math.ixlib` |
-| 2 | 工作目录 | `<cwd>/macro/math.ixlib` |
-| 3 | 二进制相对 `libs/` | `<exe dir>/libs/macro/math.ixlib` |
-| 4 | 全局缓存（叶子名） | `~/.injex/cache/math-<version>/math.ixlib` |
+| 1 | `--lib-path` 各目录 | `<lib-path>/macro/math.ix` |
+| 2 | 工作目录 | `<cwd>/macro/math.ix` |
+| 3 | 二进制相对 `libs/` | `<exe dir>/libs/macro/math.ix` |
+| 4 | 全局缓存（预留） | 包管理启用后登记版本化源码；当前不参与 |
 
 ## 2. 函数清单（签名 · 语义 · 三端口径 · 库路径）
 
@@ -123,9 +124,9 @@
 
 ## 4. 挂账清单（等用户拍板）
 
-1. `.ixlib` 格式 v2：真实子模块声明与库内可执行函数体/ABI。
-2. 函数值/闭包传参：函数式 `Vec map/filter/reduce`。
+1. 包管理格式：压缩包 + 源码 + 版本信息 + 嵌套依赖；触发条件为出现预编译分发/隐藏源码/多库版本需求时启动。
+2. 函数值/闭包传参：函数式 `Vec map/filter/reduce`（ISSUE-34）。
 3. 泛型 `Vec<T>` 容器工具。
 4. 通用 `format!` 超过 3 个占位符与 `print` 格式串语法。
-5. 循环依赖、版本号、作用域控制（任务书明确本轮不做）。
-6. 推出 dll 相关 API：先以本轮 `--lib` 打包 / `--lib-path` / `import` / `lib::macro!` 文档打磨到位为准备，本轮不新增 API 面。
+5. 循环依赖、版本号、作用域控制（并入包管理大轮，本轮不做）。
+6. 推出 dll 相关 API：先以 `--lib-path` / `import` / `lib::macro!` 的源码库形态为准备，本轮不新增 API 面。

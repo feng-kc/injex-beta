@@ -4,7 +4,7 @@
 //! 解释器 / WASM / 非 Windows native：警告 + 取消调用，行为表为 false/skipped。
 //! 对拍的是撤载行为，不是 Windows 调用结果本身。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const NATIVE_EXPECTED: &str = "true\ncalled";
@@ -64,30 +64,19 @@ fn cli() -> Command {
     cmd
 }
 
-fn build_winapi_lib(lib_dir: &Path) {
-    let macro_dir = lib_dir.join("ext").join("windows");
-    std::fs::create_dir_all(&macro_dir).unwrap();
-    let src = repo_root().join("libs").join("ext").join("windows").join("winapi.ix");
-    assert!(src.is_file(), "缺少 winapi 库源 {}", src.display());
-    let out = macro_dir.join("winapi.ixlib");
-    let result = cli()
-        .args(["build", "--lib", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
-        .output()
-        .expect("injex build --lib 应成功");
-    ok(&result, "构建 winapi.ixlib");
-    assert!(out.is_file(), "未生成 winapi.ixlib");
+/// 源码库根目录：winapi.ix 纯宏库直接作为 import 源。
+fn libs_root() -> PathBuf {
+    repo_root().join("libs")
 }
 
 #[test]
 fn winapi_behavior_table_matches_three_backends() {
     let work = temp_dir("e2e");
-    let lib_dir = work.join("lib");
-    std::fs::create_dir_all(&lib_dir).unwrap();
-    build_winapi_lib(&lib_dir);
+    let libs = libs_root();
 
     let fixture = repo_root().join("examples").join("18_winapi_probe.ix");
     let fixture = fixture.to_str().unwrap();
-    let lib = lib_dir.to_str().unwrap();
+    let lib = libs.to_str().unwrap();
 
     let interp_out = cli()
         .args(["run", fixture, "--lib-path", lib])
