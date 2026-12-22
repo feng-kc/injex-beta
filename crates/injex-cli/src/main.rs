@@ -50,8 +50,19 @@ enum Command {
         file: PathBuf,
 
         /// 输出模式
-        #[arg(short = 'm', long = "mode", value_enum, value_name = "MODE")]
-        mode: BuildMode,
+        #[arg(
+            short = 'm', long = "mode", value_enum, value_name = "MODE",
+            required_unless_present_any = ["dll", "shared"]
+        )]
+        mode: Option<BuildMode>,
+
+        /// 产出 Windows 动态库（等价于 --shared）
+        #[arg(long = "dll", conflicts_with = "shared")]
+        dll: bool,
+
+        /// 产出 Windows 动态库（等价于 --dll）
+        #[arg(long = "shared")]
+        shared: bool,
 
         /// 输出文件路径（默认与源文件同目录、同名）
         #[arg(short = 'o', long = "output", value_name = "OUT")]
@@ -72,6 +83,10 @@ enum Command {
         /// 要检查的 .ix 源文件路径
         #[arg(value_name = "FILE")]
         file: PathBuf,
+
+        /// --dll 仅 native 后端支持（用于三端诊断对拍）
+        #[arg(long = "dll", hide = true)]
+        dll: bool,
     },
 
     /// 解释执行 Injex 源文件
@@ -83,6 +98,10 @@ enum Command {
         /// 授予的权限（可多次指定；默认全部拒绝）
         #[arg(long = "allow", value_name = "PERM")]
         allow: Vec<PermissionArg>,
+
+        /// --dll 仅 native 后端支持（用于三端诊断对拍）
+        #[arg(long = "dll", hide = true)]
+        dll: bool,
     },
 
     /// 将受限 C / Python 子集转译为 Injex 源码
@@ -206,6 +225,8 @@ enum BuildMode {
     MachO,
     /// 跨平台 .injx 包（WASM + manifest）
     Pkg,
+    /// Windows 动态库（--dll / --shared 的 mode 形态）
+    Dll,
 }
 
 /// 用户可见的统一错误格式：文件:行:列: 错误描述。
@@ -452,6 +473,8 @@ fn source_lib_wrapper(lib_name: &str, original: &FnDecl) -> FnDecl {
         body: Block { stmts },
         pos,
         caller_forwarding: true,
+        is_pub: false,
+        is_export: false,
     }
 }
 
@@ -1007,12 +1030,12 @@ fn build_file(
     verbose: bool,
 ) -> Result<(), AppError> {
     let module = lower_file(file, lib_paths, verbose)?;
-    if mode != BuildMode::Exe {
+    if mode != BuildMode::Exe && mode != BuildMode::Dll {
         let backend = match mode {
             BuildMode::Pkg => "WASM",
             BuildMode::Elf => "ELF",
             BuildMode::MachO => "Mach-O",
-            BuildMode::Exe => unreachable!(),
+            BuildMode::Exe | BuildMode::Dll => unreachable!(),
         };
         ensure_extern_native(
             module.externs.iter().map(|e| e.name.clone()).collect(),
@@ -1044,16 +1067,23 @@ fn build_file(
         BuildMode::Elf => CodegenTarget::Elf,
         BuildMode::Exe => CodegenTarget::Exe,
         BuildMode::MachO => CodegenTarget::MachO,
+        BuildMode::Dll => CodegenTarget::Dll,
         BuildMode::Pkg => unreachable!(),
     };
 
     let out = output.unwrap_or_else(|| {
         let stem = file.file_stem().unwrap_or_default();
-        let ext = if mode == BuildMode::Exe { ".exe" } else { "" };
+        let ext = if mode == BuildMode::Exe {
+            ".exe"
+        } else if mode == BuildMode::Dll {
+            ".dll"
+        } else {
+            ""
+        };
         file.with_file_name(format!("{}{}", stem.to_string_lossy(), ext))
     });
 
-    let obj = out.with_extension(if mode == BuildMode::Exe { "obj" } else { "o" });
+    let obj = out.with_extension(if mode == BuildMode::Exe || mode == BuildMode::Dll { "obj" } else { "o" });
 
     codegen::emit_object_file(&module, target, &obj)
         .map_err(|e: CodegenError| AppError::Plain(format!("{}", e)))?;
@@ -1065,41 +1095,17 @@ fn build_file(
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let lib_paths = cli.lib_paths;
-    let verbose = cli.verbose;
-    let no_typecheck = cli.no_typecheck;
+/// --dll / --shared 在解释器 / WASM 等非 native 后端的中文诊断（文本锁定）。
+fn dll_unsupported(backend: &str, file: &Path) -> AppError {
+    AppError::Located {
+        file: file.to_path_buf(),
+        pos: injex_lexer::Position::new(1, 1),
+        category: "IR 错误",
+        message: format!("--dll 仅 native 后端支持；当前后端：{}", backend),
+    }
+}
 
-    let result: Result<(), AppError> = match cli.command {
-        Command::Build { file, mode, output, allow, target_os } => build_file(
-            &file,
-            mode,
-            output,
-            permissions_from(&allow),
-            target_os.to_target_os(),
-            &lib_paths,
-            verbose,
-        ),
-        Command::Check { file } => check_file(&file, &lib_paths, verbose),
-        Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
-        Command::Run { file, allow } => match run_file(
-            &file,
-            permissions_from(&allow),
-            &lib_paths,
-            verbose,
-            !no_typecheck,
-        ) {
-            Ok(lines) => {
-                for line in lines {
-                    println!("{}", line);
-                }
-                Ok(())
-            }
-            Err(err) => Err(err),
-        },
-    };
-
+fn report_result(result: Result<(), AppError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -1107,6 +1113,79 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let lib_paths = cli.lib_paths;
+    let verbose = cli.verbose;
+    let no_typecheck = cli.no_typecheck;
+
+    let result: Result<(), AppError> = match cli.command {
+        Command::Build { file, mode, dll, shared, output, allow, target_os } => {
+            let wants_dll = dll || shared;
+            let mode: Result<BuildMode, AppError> = if wants_dll {
+                match mode {
+                    Some(BuildMode::Dll) | None => Ok(BuildMode::Dll),
+                    Some(other) => {
+                        let backend = match other {
+                            BuildMode::Pkg => "WASM",
+                            BuildMode::Elf => "ELF",
+                            BuildMode::MachO => "Mach-O",
+                            BuildMode::Exe | BuildMode::Dll => "native exe",
+                        };
+                        Err(dll_unsupported(backend, &file))
+                    }
+                }
+            } else {
+                Ok(mode.unwrap_or(BuildMode::Dll))
+            };
+            let mode = match mode {
+                Ok(m) => m,
+                Err(e) => return report_result(Err(e)),
+            };
+            build_file(
+                &file,
+                mode,
+                output,
+                permissions_from(&allow),
+                target_os.to_target_os(),
+                &lib_paths,
+                verbose,
+            )
+        }
+        Command::Check { file, dll } => {
+            if dll {
+                Err(dll_unsupported("解释器", &file))
+            } else {
+                check_file(&file, &lib_paths, verbose)
+            }
+        }
+        Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
+        Command::Run { file, allow, dll } => {
+            if dll {
+                Err(dll_unsupported("解释器", &file))
+            } else {
+                match run_file(
+                    &file,
+                    permissions_from(&allow),
+                    &lib_paths,
+                    verbose,
+                    !no_typecheck,
+                ) {
+                    Ok(lines) => {
+                        for line in lines {
+                            println!("{}", line);
+                        }
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    };
+
+    report_result(result)
 }
 
 #[cfg(test)]

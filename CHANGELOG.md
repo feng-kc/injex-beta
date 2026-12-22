@@ -5,6 +5,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（DLL 后端实现）
+
+- `#[export] pub fn` 显式导出面与 `--dll` / `--shared` 产物目标；导出表只含显式标注函数，
+  通过 LLVM `DLLStorageClass::Export` + clang `-shared` 产出 `.dll`。
+- 导出函数走 C ABI（无隐藏 caller 参数）；新增 `IndirectCall` 支持 `GetProcAddress` 函数指针调用。
+- 解释器 / WASM 遇 `--dll` 报中文诊断 `--dll 仅 native 后端支持；当前后端：<backend>`（文本锁定）。
+- `examples/24_dll.ix` + `examples/24_dll_host.ix` + `dll_smoke.rs`：双向验出 DLL + 进 DLL，
+  `dumpbin /EXPORTS` 断言导出表只含 `add`，宿主调用返回 `42`。
+
 ### Added（DLL 后端设计文档）
 
 - 新建 `docs/BACKEND.md` 拍板 DLL 语义最小面：`#[export] pub fn` 显式导出、`--dll` / `--shared` 产物、

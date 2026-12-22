@@ -453,6 +453,10 @@ pub struct FnDecl {
     pub pos: Position,
     /// 是否为源码库的限定名包装函数：其 caller() 语义应转发给被包装函数。
     pub caller_forwarding: bool,
+    /// 是否声明 `pub`（DLL 导出面要求 pub + #[export]）。
+    pub is_pub: bool,
+    /// 是否声明 `#[export]`（进入 DLL 导出表）。
+    pub is_export: bool,
 }
 
 /// 结构体字段定义。
@@ -707,32 +711,39 @@ impl Parser {
         }
     }
 
-    /// 解析顶层 `#[repr(C)]` 属性；当前仅支持该属性，其它属性按语法错误拒绝。
-    fn parse_repr_c_attr(&mut self) -> Result<bool, ParseError> {
-        if !self.check(&TokenKind::Hash) {
-            return Ok(false);
+    /// 解析顶层属性（`#![...]` 之外的 `#[repr(C)]` / `#[export]`）；其它属性按语法错误拒绝。
+    /// 返回 `(repr_c, export)`。
+    fn parse_top_attrs(&mut self) -> Result<(bool, bool), ParseError> {
+        let (mut repr_c, mut export) = (false, false);
+        while self.check(&TokenKind::Hash) {
+            let pos = self.peek_pos();
+            self.expect(&TokenKind::Hash)?;
+            self.expect(&TokenKind::LBracket)?;
+            let (name, _) = self.expect_ident()?;
+            match name.as_str() {
+                "repr" => {
+                    self.expect(&TokenKind::LParen)?;
+                    let (r, _) = self.expect_ident()?;
+                    if r != "C" {
+                        return Err(ParseError { pos, message: format!("只支持 repr(C)，发现 repr({})", r) });
+                    }
+                    self.expect(&TokenKind::RParen)?;
+                    repr_c = true;
+                }
+                "export" => {
+                    export = true;
+                }
+                _ => return Err(ParseError { pos, message: format!("不支持的属性 '{}'", name) }),
+            }
+            self.expect(&TokenKind::RBracket)?;
         }
-        let pos = self.peek_pos();
-        self.expect(&TokenKind::Hash)?;
-        self.expect(&TokenKind::LBracket)?;
-        let (name, _) = self.expect_ident()?;
-        if name != "repr" {
-            return Err(ParseError { pos, message: format!("不支持的属性 '{}'", name) });
-        }
-        self.expect(&TokenKind::LParen)?;
-        let (repr, _) = self.expect_ident()?;
-        if repr != "C" {
-            return Err(ParseError { pos, message: format!("只支持 repr(C)，发现 repr({})", repr) });
-        }
-        self.expect(&TokenKind::RParen)?;
-        self.expect(&TokenKind::RBracket)?;
-        Ok(true)
+        Ok((repr_c, export))
     }
 
     /// 解析一个顶层单元。内联方法的 struct/class 会展开成 `StructDef` + `ImplBlock` 两项。
     fn parse_items(&mut self) -> Result<Vec<Item>, ParseError> {
         let pos = self.peek_pos();
-        let repr_c = self.parse_repr_c_attr()?;
+        let (repr_c, export) = self.parse_top_attrs()?;
         let is_macro_rules = matches!(self.peek(), TokenKind::Ident(name) if name == "macro_rules")
             && matches!(
                 self.tokens.get(self.idx + 1).map(|t| &t.kind),
@@ -745,6 +756,12 @@ impl Parser {
             return Err(ParseError {
                 pos,
                 message: "repr(C) 只能用于 struct / class".to_owned(),
+            });
+        }
+        if export && !matches!(self.peek(), TokenKind::KwPub | TokenKind::Fn) {
+            return Err(ParseError {
+                pos,
+                message: "export 只能用于 pub fn".to_owned(),
             });
         }
         match self.peek() {
@@ -775,7 +792,25 @@ impl Parser {
                 self.expect(&TokenKind::Semicolon)?;
                 Ok(vec![Item::Var(decl)])
             }
-            TokenKind::Fn => Ok(vec![Item::Fn(self.parse_fn_decl()?)]),
+            TokenKind::KwPub | TokenKind::Fn => {
+                let is_pub = self.eat(&TokenKind::KwPub);
+                if !self.check(&TokenKind::Fn) {
+                    return Err(ParseError {
+                        pos,
+                        message: "pub 只能用于 fn".to_owned(),
+                    });
+                }
+                let mut f = self.parse_fn_decl()?;
+                f.is_pub = is_pub;
+                if export && !is_pub {
+                    return Err(ParseError {
+                        pos,
+                        message: "#[export] 必须搭配 pub fn".to_owned(),
+                    });
+                }
+                f.is_export = export;
+                Ok(vec![Item::Fn(f)])
+            }
             TokenKind::KwExtern => Ok(vec![Item::ExternFn(self.parse_extern_fn_decl()?)]),
             other => Err(ParseError {
                 pos,
@@ -1206,6 +1241,8 @@ impl Parser {
             body,
             pos,
             caller_forwarding: false,
+            is_pub: false,
+            is_export: false,
         })
     }
 
@@ -1251,6 +1288,8 @@ impl Parser {
             body: Block { stmts: Vec::new() },
             pos,
             caller_forwarding: false,
+            is_pub: false,
+            is_export: false,
         })
     }
 

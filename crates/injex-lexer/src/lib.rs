@@ -126,6 +126,8 @@ pub enum TokenKind {
     KwU32,
     /// `u16`（无符号 16 位；码值 79）
     KwU16,
+    /// `pub`（导出可见性；码值 80）
+    KwPub,
 
     /// `+`
     Plus,
@@ -246,6 +248,7 @@ impl fmt::Display for TokenKind {
             TokenKind::KwMut => write!(f, "`mut`"),
             TokenKind::KwU32 => write!(f, "`u32`"),
             TokenKind::KwU16 => write!(f, "`u16`"),
+            TokenKind::KwPub => write!(f, "`pub`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -371,6 +374,7 @@ impl TokenKind {
             TokenKind::KwMut => 77,
             TokenKind::KwU32 => 78,
             TokenKind::KwU16 => 79,
+            TokenKind::KwPub => 80,
         }
     }
 
@@ -460,6 +464,7 @@ impl TokenKind {
             77 => TokenKind::KwMut,
             78 => TokenKind::KwU32,
             79 => TokenKind::KwU16,
+            80 => TokenKind::KwPub,
             _ => return None,
         })
     }
@@ -892,6 +897,7 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "mut" => TokenKind::KwMut,
         "u32" => TokenKind::KwU32,
         "u16" => TokenKind::KwU16,
+        "pub" => TokenKind::KwPub,
         _ => return None,
     })
 }

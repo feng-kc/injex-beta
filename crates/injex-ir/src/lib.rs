@@ -355,6 +355,13 @@ pub enum Instr {
         /// 返回类型。
         ty: IrType,
     },
+    /// 通过函数指针值间接调用（如 GetProcAddress 返回的地址）。
+    IndirectCall {
+        id: Option<VarId>,
+        callee: Operand,
+        args: Vec<Operand>,
+        ty: IrType,
+    },
     /// 构造结构体实例：分配实例内存并写入各字段。结果为实例指针。
     StructNew {
         /// 结果指针值编号。
@@ -585,6 +592,10 @@ pub struct Function {
     pub caller_param: Option<VarId>,
     /// 是否为源码库包装函数：caller() 值由调用者的调用者决定。
     pub caller_forwarding: bool,
+    /// 是否声明 `#[export] pub fn`（进入 DLL 导出表）。
+    pub is_export: bool,
+    /// 是否声明 `pub fn`。
+    pub is_pub: bool,
     /// 基本块序列，第 0 块为入口。
     pub blocks: Vec<BasicBlock>,
 }
@@ -963,6 +974,11 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
         .map(|f| f.name.clone())
         .collect();
     let extern_names: HashSet<String> = externs.iter().map(|e| e.name.clone()).collect();
+    let export_names: HashSet<String> = effective
+        .iter()
+        .filter(|f| f.is_export)
+        .map(|f| f.name.clone())
+        .collect();
 
     let mut strings: Vec<String> = Vec::new();
     let mut wide_strings: Vec<Vec<u16>> = Vec::new();
@@ -1077,6 +1093,7 @@ pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
             current_forwarding: f.caller_forwarding,
             caller_users: &caller_users,
             extern_names: &extern_names,
+            export_names: &export_names,
         };
         functions.push(lowerer.lower_fn(f)?);
     }
@@ -1350,6 +1367,8 @@ struct FnLowerer<'a> {
     caller_users: &'a HashSet<String>,
     /// 外部函数名：调用不注入隐藏 caller 参数。
     extern_names: &'a HashSet<String>,
+    /// 导出函数名：C ABI 无隐藏 caller 参数，调用点也不注入。
+    export_names: &'a HashSet<String>,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -1467,7 +1486,7 @@ impl<'a> FnLowerer<'a> {
         let mut param_types = Vec::new();
         // caller() 的隐藏参数：除入口 main 外，每个用户函数都接收直接调用者名。
         // 它作为最后一个 IR 形参出现，源码层形参顺序与可见签名保持不变。
-        let caller_param = if f.name != "main" {
+        let caller_param = if f.name != "main" && !f.is_export {
             let value_id = self.next_id();
             self.types.insert(value_id, IrType::Str);
             let ptr = self.next_id();
@@ -1524,6 +1543,8 @@ impl<'a> FnLowerer<'a> {
             ret,
             caller_param: self.current_caller_param,
             caller_forwarding: self.current_forwarding,
+            is_export: f.is_export,
+            is_pub: f.is_pub,
             blocks: std::mem::take(&mut self.blocks),
         })
     }
@@ -2087,6 +2108,45 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Var(id))
             }
             ExprKind::Call { name, args } => {
+                // 间接调用：name 是局部函数指针变量（如 GetProcAddress 返回地址）。
+                if let Some(&ptr) = self.locals.get(name) {
+                    if let Some(IrType::Fn(param_types, ret_box)) = self.types.get(&ptr).cloned() {
+                        let ret_ty = *ret_box;
+                        if args.len() != param_types.len() {
+                            return Err(LowerError {
+                                pos: expr.pos,
+                                message: format!(
+                                    "函数指针 '{}' 需要 {} 个参数，实际传入 {} 个",
+                                    name, param_types.len(), args.len()
+                                ),
+                            });
+                        }
+                        let callee = self.load(ptr, IrType::Fn(param_types.clone(), Box::new(ret_ty.clone())));
+                        let mut vals = Vec::new();
+                        for (arg, expected) in args.iter().zip(param_types.iter()) {
+                            let v = self.lower_expr_expected(arg, Some(expected))?;
+                            vals.push(self.coerce_operand(v, expected.clone(), arg.pos)?);
+                        }
+                        let id = if ret_ty == IrType::Void {
+                            None
+                        } else {
+                            Some(self.next_id())
+                        };
+                        if let Some(id) = id {
+                            self.types.insert(id, ret_ty.clone());
+                        }
+                        self.emit(Instr::IndirectCall {
+                            id,
+                            callee,
+                            args: vals,
+                            ty: ret_ty,
+                        });
+                        return Ok(match id {
+                            Some(id) => Operand::Var(id),
+                            None => Operand::Void,
+                        });
+                    }
+                }
                 // caller() 内建：直接返回调用点注入的隐藏参数值，不产生 Instr::Call。
                 if name == "caller" {
                     if !args.is_empty() {
@@ -2314,7 +2374,11 @@ impl<'a> FnLowerer<'a> {
                 }
                 // 用户函数（非入口 main）：实参求值完成后、调用指令前静态注入直接调用者名。
                 // 源码库包装函数转发其收到的名字，使库内 caller() 看到真正的用户调用者。
-                if sym_sig.is_none() && name != "main" && !self.extern_names.contains(name) {
+                if sym_sig.is_none()
+                    && name != "main"
+                    && !self.extern_names.contains(name)
+                    && !self.export_names.contains(name)
+                {
                     let caller = if self.current_forwarding {
                         Operand::Var(
                             self.current_caller_param
@@ -2950,6 +3014,23 @@ mod tests {
     use super::*;
     use injex_lexer::Lexer;
     use injex_parser::Parser;
+
+    #[test]
+    fn export_marker_only_on_annotated_pub_fn() {
+        let src = r#"
+            #[export]
+            pub fn add(a: i32, b: i32) -> i32 { return a + b; }
+            fn helper() -> i32 { return 0; }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let exported: Vec<_> = module.functions.iter().filter(|f| f.is_export).map(|f| f.name.as_str()).collect();
+        assert_eq!(exported, vec!["add"]);
+        let add = module.functions.iter().find(|f| f.name == "add").unwrap();
+        assert_eq!(add.param_types, vec![IrType::I32, IrType::I32]);
+        assert_eq!(add.caller_param, None, "导出函数走 C ABI，无隐藏 caller 参数");
+    }
 
     #[test]
     fn repr_c_tail_padding_layout() {

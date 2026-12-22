@@ -29,7 +29,7 @@ use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionTy
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue, ValueKind,
 };
-use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
+use inkwell::{AddressSpace, DLLStorageClass, FloatPredicate, IntPredicate, OptimizationLevel};
 
 use injex_ir::{
     BinOp, BlockId, ExternDecl, Instr, IrType, Module as IxModule, Operand, StructInfo, Terminator,
@@ -59,6 +59,8 @@ pub enum CodegenTarget {
     Exe,
     /// macOS Mach-O（如 aarch64-apple-darwin）。
     MachO,
+    /// Windows 动态库（PE DLL；仅 Windows native）。
+    Dll,
 }
 
 /// 当前主机架构在 LLVM triple / target machine 中的规范名。
@@ -78,7 +80,7 @@ pub fn target_triple(target: CodegenTarget) -> Result<String, CodegenError> {
     let arch = host_arch()?;
     Ok(match target {
         CodegenTarget::Elf => format!("{}-unknown-linux-gnu", arch),
-        CodegenTarget::Exe => format!("{}-pc-windows-msvc", arch),
+        CodegenTarget::Exe | CodegenTarget::Dll => format!("{}-pc-windows-msvc", arch),
         CodegenTarget::MachO => format!("{}-apple-darwin", arch),
     })
 }
@@ -163,6 +165,17 @@ pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> R
                 message: "找不到 clang。请安装 LLVM 19 并将其 bin 目录加入 PATH。".to_owned(),
             })?;
             (clang, vec![])
+        }
+        CodegenTarget::Dll => {
+            if cfg!(not(target_os = "windows")) {
+                return Err(CodegenError {
+                    message: "DLL 产物仅 Windows native 支持（需 clang + MSVC CRT）。".to_owned(),
+                });
+            }
+            let clang = find_clang().ok_or_else(|| CodegenError {
+                message: "找不到 clang。请安装 LLVM 19 并将其 bin 目录加入 PATH。".to_owned(),
+            })?;
+            (clang, vec!["-shared".to_owned()])
         }
         CodegenTarget::Elf => {
             if cfg!(target_os = "windows") {
@@ -609,7 +622,7 @@ fn define_report_uncaught<'ctx>(
                 .build_load(i8ptr, stderrp.as_pointer_value(), "stderr_val")
                 .map_err(builder_err)?
         }
-        CodegenTarget::Exe => {
+        CodegenTarget::Exe | CodegenTarget::Dll => {
             let i32ty = ctx.i32_type();
             let iob_ty = i8ptr.fn_type(&[i32ty.into()], false);
             let iob = module.get_function("__acrt_iob_func").unwrap_or_else(|| {
@@ -829,6 +842,7 @@ fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
         | Instr::Unary { id, ty, .. }
         | Instr::FieldLoad { id, ty, .. } => Some((*id, ty.clone())),
         Instr::Call { id: Some(id), ty, .. } if *ty != IrType::Void => Some((*id, ty.clone())),
+        Instr::IndirectCall { id: Some(id), ty, .. } if *ty != IrType::Void => Some((*id, ty.clone())),
         Instr::StructNew { id, struct_id, .. } => Some((*id, IrType::Struct(*struct_id))),
         Instr::StructCopy { id, src, .. } => operand_ir_type(src, value_types).ok().map(|ty| (*id, ty)),
         Instr::VecNew { id, elem_ty, .. } => {
@@ -974,6 +988,9 @@ fn build_module<'ctx>(
             ir_basic_type(ctx, &f.ret).fn_type(&param_types, false)
         };
         let fv = module.add_function(&f.name, fn_ty, None);
+        if f.is_export {
+            fv.as_global_value().set_dll_storage_class(DLLStorageClass::Export);
+        }
         func_values.insert(f.name.clone(), fv);
     }
 
@@ -1078,6 +1095,36 @@ fn lower_instr<'ctx>(
         Instr::Unary { id, op, val, ty } => {
             let result = lower_unary(ctx, builder, *op, val, ty.clone(), values, string_ptrs)?;
             values.insert(*id, result);
+        }
+        Instr::IndirectCall { id, callee, args, ty } => {
+            let ptr = lower_operand(ctx, callee, values, string_ptrs)?.into_pointer_value();
+            let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = args
+                .iter()
+                .map(|a| {
+                    operand_ir_type(a, value_types)
+                        .map(|t| BasicMetadataTypeEnum::from(ir_basic_type(ctx, &t)))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let fn_ty = if *ty == IrType::Void {
+                ctx.void_type().fn_type(&param_types, false)
+            } else {
+                ir_basic_type(ctx, ty).fn_type(&param_types, false)
+            };
+            let call_args: Vec<BasicMetadataValueEnum<'ctx>> = args
+                .iter()
+                .map(|a| lower_operand(ctx, a, values, string_ptrs).map(BasicMetadataValueEnum::from))
+                .collect::<Result<Vec<_>, _>>()?;
+            let call = builder
+                .build_indirect_call(fn_ty, ptr, &call_args, "indirect_call")
+                .map_err(builder_err)?;
+            if let Some(id) = id {
+                match call.try_as_basic_value() {
+                    ValueKind::Basic(v) => { values.insert(*id, v); }
+                    ValueKind::Instruction(_) => {
+                        return Err(CodegenError { message: "间接调用无返回值".to_owned() });
+                    }
+                }
+            }
         }
         Instr::FuncAddr { id, name, .. } => {
             let fv = func_values.get(name).copied().or_else(|| module.get_function(name)).ok_or_else(|| {
