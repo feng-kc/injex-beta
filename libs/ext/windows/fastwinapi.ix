@@ -1,0 +1,118 @@
+// fastwinapi：窗口二期最小源码库（Windows native exe）。
+// 15 个核心 Win32 声明 + MessageBoxA 便利壳，4 个 repr(C) 结构，
+// 提供默认 WndProc 注册通路、消息循环与 message_box 便利壳。
+// 仅 ANSI/ASCII；宽字符/W 系列封死。
+
+extern fn GetModuleHandleA(name: *const u8) -> i64;
+extern fn RegisterClassExA(wc: *const WNDCLASSEX) -> u16;
+extern fn CreateWindowExA(
+    exstyle: u32, class_name: *const u8, title: *const u8, style: u32,
+    x: i32, y: i32, w: i32, h: i32,
+    parent: i64, menu: i64, inst: i64, param: *const u8
+) -> i64;
+extern fn DestroyWindow(hwnd: i64) -> i32;
+extern fn ShowWindow(hwnd: i64, cmd: i32) -> i32;
+extern fn UpdateWindow(hwnd: i64) -> i32;
+extern fn GetMessageA(msg: *mut MSG, hwnd: i64, min: u32, max: u32) -> i32;
+extern fn TranslateMessage(msg: *const MSG) -> i32;
+extern fn DispatchMessageA(msg: *const MSG) -> i64;
+extern fn PostQuitMessage(code: i32);
+extern fn PostMessageA(hwnd: i64, msg: u32, w: i64, l: i64) -> i32;
+extern fn DefWindowProcA(hwnd: i64, msg: u32, w: i64, l: i64) -> i64;
+extern fn SendMessageA(hwnd: i64, msg: u32, w: i64, l: i64) -> i64;
+extern fn InvalidateRect(hwnd: i64, rect: *const RECT, erase: i32) -> i32;
+extern fn GetClientRect(hwnd: i64, rect: *mut RECT) -> i32;
+extern fn MessageBoxA(hwnd: i64, text: *const u8, caption: *const u8, flags: u32) -> i32;
+
+#[repr(C)]
+struct POINT { x: i32, y: i32 }
+
+#[repr(C)]
+struct RECT { left: i32, top: i32, right: i32, bottom: i32 }
+
+#[repr(C)]
+struct MSG {
+    hwnd: i64,
+    message: u32,
+    wparam: i64,
+    lparam: i64,
+    time: u32,
+    pt: POINT,
+}
+
+#[repr(C)]
+struct WNDCLASSEX {
+    cbSize: u32,
+    style: u32,
+    lpfnWndProc: fn(i64, u32, i64, i64) -> i64,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: i64,
+    hIcon: i64,
+    hCursor: i64,
+    hbrBackground: i64,
+    lpszMenuName: *const u8,
+    lpszClassName: *const u8,
+    hIconSm: i64,
+}
+
+// 默认 WndProc：WM_CLOSE 走 DestroyWindow；其余交给 DefWindowProcA。
+// 用户可在自己的 WndProc 中先处理关心的消息，再把剩余消息转发到这里。
+fn default_wndproc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
+    if (msg == 16) { // WM_CLOSE
+        DestroyWindow(hwnd);
+        PostQuitMessage(0);
+        return 0i64;
+    }
+    return DefWindowProcA(hwnd, msg, w, l);
+}
+
+fn register_class(wndproc: fn(i64, u32, i64, i64) -> i64, instance: i64) -> u16 {
+    let wc: WNDCLASSEX = WNDCLASSEX {
+        cbSize: size_of(WNDCLASSEX),
+        style: 0,
+        lpfnWndProc: wndproc,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance,
+        hIcon: null,
+        hCursor: null,
+        hbrBackground: null,
+        lpszMenuName: null,
+        lpszClassName: "InjexWindow",
+        hIconSm: null,
+    };
+    return RegisterClassExA(wc);
+}
+
+fn create_window(wndproc: fn(i64, u32, i64, i64) -> i64, instance: i64, width: i32, height: i32) -> i64 {
+    let atom: u16 = register_class(wndproc, instance);
+    if (atom == 0) { return 0i64; }
+    // HWND_MESSAGE 不用；这里创建真窗口，size 240x120 由调用方给出。
+    return CreateWindowExA(0, "InjexWindow", "Injex Window", 0, 0, 0, width, height, 0i64, 0i64, instance, null);
+}
+
+fn run_message_loop(wndproc: fn(i64, u32, i64, i64) -> i64) -> i32 {
+    let instance: i64 = GetModuleHandleA(null);
+    let hwnd: i64 = create_window(wndproc, instance, 240, 120);
+    if (hwnd == 0i64) { return -1; }
+    ShowWindow(hwnd, 1); // SW_SHOWNORMAL
+    UpdateWindow(hwnd);
+    PostMessageA(hwnd, 1024, 0i64, 0i64); // WM_USER：回调标记 smoke
+    PostMessageA(hwnd, 16, 0i64, 0i64);   // WM_CLOSE：默认通路退出
+
+    let msg: MSG = MSG { hwnd: 0i64, message: 0, wparam: 0i64, lparam: 0i64, time: 0, pt: POINT { x: 0, y: 0 } };
+    let running: bool = true;
+    while (running) {
+        let got: i32 = GetMessageA(msg, 0i64, 0, 0);
+        if (got <= 0) { running = false; } else {
+            TranslateMessage(msg);
+            DispatchMessageA(msg);
+        }
+    }
+    return 0;
+}
+
+fn message_box(text: *const u8, caption: *const u8, flags: u32) -> i32 {
+    return MessageBoxA(0i64, text, caption, flags);
+}

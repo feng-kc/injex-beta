@@ -669,6 +669,10 @@ impl Interpreter {
             ExprKind::U8Lit(v) => Ok(Value::U8(*v)),
             ExprKind::I64Lit(v) => Ok(Value::I64(*v)),
             ExprKind::FloatLit(v) => Ok(Value::F64(*v)),
+            ExprKind::NullPtr => Err(RuntimeError {
+                pos: expr.pos,
+                message: "null 仅用于 native extern 指针参数".to_owned(),
+            }),
             // 自创标量字面量第①步按 i32 承载。
             ExprKind::CustomLit { value, suffix } => self.custom_value(*value, suffix, expr.pos),
             ExprKind::Cast { expr: inner, ty, src_scalar, dst_scalar, .. } => {
@@ -1459,7 +1463,7 @@ fn value_matches_type(
         },
         // self 在方法注册时已替换为具体 struct 类型。
         AstType::SelfType => false,
-        AstType::Fn(_, _) => false, // 函数值仅 native extern 使用，解释器不承接
+        AstType::Fn(_, _) | AstType::Ptr(_, _) | AstType::U16 | AstType::U32 => false, // 仅 native extern 使用
     }
 }
 
@@ -1509,7 +1513,7 @@ fn coerce_to_type(
             _ => false,
         },
         AstType::SelfType => false, // self 参数在方法注册时已替换为具体 struct 类型
-        AstType::Fn(_, _) => false, // 函数值仅 native extern 使用，解释器不承接
+        AstType::Fn(_, _) | AstType::Ptr(_, _) | AstType::U16 | AstType::U32 => false, // 仅 native extern 使用
     };
     if ok {
         Ok(value)

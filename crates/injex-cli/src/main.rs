@@ -480,6 +480,13 @@ fn qualify_type(ty: &mut Type, lib: &str, type_names: &std::collections::HashSet
     match ty {
         Type::Named(name) if type_names.contains(name) => *name = qualified_name(lib, name),
         Type::Vec(inner) => qualify_type(inner, lib, type_names),
+        Type::Ptr(inner, _) => qualify_type(inner, lib, type_names),
+        Type::Fn(params, ret) => {
+            for p in params {
+                qualify_type(p, lib, type_names);
+            }
+            qualify_type(ret, lib, type_names);
+        }
         _ => {}
     }
 }
@@ -681,6 +688,7 @@ fn load_source_library_items(
     fn export_name(item: &Item) -> Option<(String, &'static str)> {
         match item {
             Item::Fn(f) => Some((f.name.clone(), "fn")),
+            Item::ExternFn(f) => Some((f.name.clone(), "extern fn")),
             Item::Struct(def) if !is_prelude_struct(&def.name) => Some((def.name.clone(), "struct")),
             Item::Impl(block) => Some((block.type_name.clone(), "impl")),
             Item::TypeDecl(decl) => Some((decl.name.clone(), "type")),
@@ -755,7 +763,11 @@ fn load_source_library_items(
             let mut rewritten = f.clone();
             rewrite_fn(&mut rewritten, name, &type_names, &const_names);
             items.push(Item::Fn(rewritten.clone()));
-            items.push(Item::Fn(source_lib_wrapper(name, &rewritten)));
+            items.push(Item::Fn(source_lib_wrapper(library_leaf_name(name), &rewritten)));
+        } else if let Item::ExternFn(f) = item {
+            let mut rewritten = f.clone();
+            rewrite_fn(&mut rewritten, name, &type_names, &const_names);
+            items.push(Item::ExternFn(rewritten));
         } else if let Some(copy) = qualified_item(item, name, &type_names, &const_names) {
             items.push(copy);
         }

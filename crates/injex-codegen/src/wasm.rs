@@ -1176,6 +1176,12 @@ fn lower_operand(
         Operand::ConstU8(v) => {
             sink.i32_const(*v as i32);
         }
+        Operand::ConstU16(v) => {
+            sink.i32_const(*v as i32);
+        }
+        Operand::ConstU32(v) => {
+            sink.i32_const(*v as i32);
+        }
         Operand::ConstI64(v) => {
             sink.i64_const(*v);
         }
@@ -1191,6 +1197,7 @@ fn lower_operand(
         Operand::Var(id) => {
             sink.local_get(locals.get(*id)?);
         }
+        Operand::NullPtr => return Err(err("null 仅 native extern 使用")),
         Operand::Void => return Err(err("void 不能作为操作数")),
     }
     Ok(())

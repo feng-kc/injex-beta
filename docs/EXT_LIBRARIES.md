@@ -75,7 +75,36 @@ injex run examples/18_winapi_probe.ix --lib-path <repo>/libs
 `winapi::message_box_a!(text, caption, flags)` 同样受 `available!` 约束；本轮 smoke 不实际弹窗，
 只覆盖 `GetStdHandle` 级安全调用与三端撤载行为。
 
-## 5. 挂账
+## 5. fastwinapi：真窗口 + 最小消息循环
+
+`libs/ext/windows/fastwinapi.ix` 是窗口二期源码库：15 个核心 Win32 声明 + `MessageBoxA` 便利壳，
+`WNDCLASSEX` / `MSG` / `POINT` / `RECT` 四个 `#[repr(C)]` struct，并提供：
+
+- `default_wndproc(...)`：默认 WndProc，`WM_CLOSE → DestroyWindow + PostQuitMessage(0)`；用户可覆盖。
+- `run_message_loop(wndproc)`：注册类、创建 240x120 真窗口、显示、投递 `WM_USER` 标记与 `WM_CLOSE`，
+  跑 `GetMessageA → TranslateMessage → DispatchMessageA` 最小消息循环。
+- `message_box(text, caption, flags)`：ANSI `MessageBoxA` 便利壳。
+
+最小用法：
+
+```injex
+import "ext/windows/fastwinapi";
+
+fn WndProc(hwnd: i64, msg: u32, w: i64, l: i64) -> i64 {
+    if (msg == 1024) { print("callback"); return 0i64; }
+    return fastwinapi::default_wndproc(hwnd, msg, w, l);
+}
+
+fn main() {
+    let code: i32 = fastwinapi::run_message_loop(WndProc);
+    print(code);
+}
+```
+
+完整示例见 `examples/22_window.ix`；库外 API（如 `ExitProcess`）由 demo 自己声明，保留通式断言点。
+解释器 / WASM 维持既有 `extern fn` 诊断；无桌面环境 smoke 跳过 native 实跑并打印中文说明。
+
+## 6. 挂账
 
 - 通用 `extern` 语法增强：动态库加载、call conv 参数、按库名自动链接（第一期只做静态 `extern fn` + 标量/指针）。
 - `Bool` / `Str` 直接作为 Win32 ABI 类型（需 ABI 与布局 v2 拍板）。
@@ -83,12 +112,9 @@ injex run examples/18_winapi_probe.ix --lib-path <repo>/libs
 - ext 库自带函数体 / 外部声明走 `.ix` 源码库；包管理格式另立挂账。
 - macOS/Linux native 的真实平台 API 库（如 X11/WinApi 对标能力）。
 
-### 窗口第二期入场券
+### 窗口第二期入场券（已完成）
 
-以下两项必须同时完成，才进入“真窗口 + 消息循环”：
+1. **函数值/闭包传参**：顶层 `fn` 作为裸 C 函数指针，签名检查在 IR 阶段完成；带捕获闭包仍挂 ISSUE-33。
+2. **C ABI 结构体布局**：`#[repr(C)]` 已按 MSVC x64 C 规则落地；显式 `align(N)` 仍挂 ISSUE-32。
 
-1. **函数值/闭包传参**：`lpfnWndProc` 回调必需；当前语言无函数值，硬做会牵出语法拍板。
-2. **C ABI 结构体布局**：`WNDCLASS` 按值传参必需；当前 struct 是 Injex 规范槽位（逻辑布局），
-   与 Win32 物理布局不同，需要布局 v2 与 ABI 拍板。
-
-第一期仅做 MessageBoxA 级别的标量 + ANSI 字符串指针调用（仅 ASCII），完全绕开结构体、回调与宽字符/W 系列 API。
+窗口二期只做 ANSI/ASCII；宽字符 / W 系列 API 仍封死（ISSUE-31）。

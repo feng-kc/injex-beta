@@ -120,6 +120,12 @@ pub enum TokenKind {
     KwExtern,
     /// `#`（属性前缀；码值 76）
     Hash,
+    /// `mut`（指针可变性；码值 77）
+    KwMut,
+    /// `u32`（无符号 32 位；码值 78）
+    KwU32,
+    /// `u16`（无符号 16 位；码值 79）
+    KwU16,
 
     /// `+`
     Plus,
@@ -237,6 +243,9 @@ impl fmt::Display for TokenKind {
             TokenKind::KwAs => write!(f, "`as`"),
             TokenKind::KwExtern => write!(f, "`extern`"),
             TokenKind::Hash => write!(f, "`#`"),
+            TokenKind::KwMut => write!(f, "`mut`"),
+            TokenKind::KwU32 => write!(f, "`u32`"),
+            TokenKind::KwU16 => write!(f, "`u16`"),
             TokenKind::Plus => write!(f, "`+`"),
             TokenKind::Minus => write!(f, "`-`"),
             TokenKind::Star => write!(f, "`*`"),
@@ -359,6 +368,9 @@ impl TokenKind {
             TokenKind::KwAs => 74,
             TokenKind::KwExtern => 75,
             TokenKind::Hash => 76,
+            TokenKind::KwMut => 77,
+            TokenKind::KwU32 => 78,
+            TokenKind::KwU16 => 79,
         }
     }
 
@@ -445,6 +457,9 @@ impl TokenKind {
             74 => TokenKind::KwAs,
             75 => TokenKind::KwExtern,
             76 => TokenKind::Hash,
+            77 => TokenKind::KwMut,
+            78 => TokenKind::KwU32,
+            79 => TokenKind::KwU16,
             _ => return None,
         })
     }
@@ -874,6 +889,9 @@ fn keyword_kind(s: &str) -> Option<TokenKind> {
         "type" => TokenKind::KwType,
         "as" => TokenKind::KwAs,
         "extern" => TokenKind::KwExtern,
+        "mut" => TokenKind::KwMut,
+        "u32" => TokenKind::KwU32,
+        "u16" => TokenKind::KwU16,
         _ => return None,
     })
 }

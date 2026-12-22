@@ -670,7 +670,8 @@ fn as_pointer<'ctx>(value: BasicValueEnum<'ctx>) -> Result<PointerValue<'ctx>, C
 /// 原生后端元素/字段槽位字节数：指针、i64、f64 用 8 字节，其余用 4 字节。
 fn native_elem_size(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) | IrType::Ptr(_, _) => 8,
+        IrType::U16 => 2,
         _ => 4,
     }
 }
@@ -685,7 +686,8 @@ struct NativeStructLayout {
 
 fn native_align(ty: &IrType) -> u64 {
     match ty {
-        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => 8,
+        IrType::I64 | IrType::F64 | IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) | IrType::Ptr(_, _) => 8,
+        IrType::U16 => 2,
         _ => 4,
     }
 }
@@ -733,9 +735,12 @@ fn operand_ir_type(
     match op {
         Operand::ConstI32(_) => Ok(IrType::I32),
         Operand::ConstU8(_) => Ok(IrType::U8),
+        Operand::ConstU16(_) => Ok(IrType::U16),
+        Operand::ConstU32(_) => Ok(IrType::U32),
         Operand::ConstI64(_) => Ok(IrType::I64),
         Operand::ConstF64(_) => Ok(IrType::F64),
         Operand::ConstBool(_) => Ok(IrType::Bool),
+        Operand::NullPtr => Ok(IrType::Ptr(Box::new(IrType::Void), false)),
         Operand::Str(_) => Ok(IrType::Str),
         Operand::Var(id) => value_types.get(id).cloned().ok_or_else(|| {
             CodegenError { message: format!("值 v{} 缺少 IR 类型信息", id) }
@@ -1743,9 +1748,12 @@ fn lower_operand<'ctx>(
     match op {
         Operand::ConstI32(v) => Ok(ctx.i32_type().const_int(*v as u64, true).into()),
         Operand::ConstU8(v) => Ok(ctx.i32_type().const_int(u64::from(*v), false).into()),
+        Operand::ConstU16(v) => Ok(ctx.i16_type().const_int(u64::from(*v), false).into()),
+        Operand::ConstU32(v) => Ok(ctx.i32_type().const_int(u64::from(*v), false).into()),
         Operand::ConstI64(v) => Ok(ctx.i64_type().const_int(*v as u64, true).into()),
         Operand::ConstF64(v) => Ok(ctx.f64_type().const_float(*v).into()),
         Operand::ConstBool(v) => Ok(ctx.bool_type().const_int(u64::from(*v), false).into()),
+        Operand::NullPtr => Ok(ctx.ptr_type(AddressSpace::default()).const_null().into()),
         Operand::Str(idx) => {
             let ptr = *string_ptrs
                 .get(idx)
@@ -1888,11 +1896,12 @@ fn build_main_return<'ctx>(
 /// 返回类型的零值（用于异常路径的占位返回）。
 fn zero_value<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicValueEnum<'ctx> {
     match ty {
-        IrType::I32 | IrType::U8 => ctx.i32_type().const_zero().into(),
+        IrType::I32 | IrType::U8 | IrType::U32 => ctx.i32_type().const_zero().into(),
+        IrType::U16 => ctx.i16_type().const_zero().into(),
         IrType::I64 => ctx.i64_type().const_zero().into(),
         IrType::F64 => ctx.f64_type().const_zero().into(),
         IrType::Bool => ctx.bool_type().const_zero().into(),
-        IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => {
+        IrType::Str | IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) | IrType::Ptr(_, _) => {
             ctx.ptr_type(AddressSpace::default()).const_null().into()
         }
         IrType::Void => ctx.i32_type().const_zero().into(),
@@ -2850,11 +2859,12 @@ fn define_print_helpers<'ctx>(
 
 fn ir_basic_type<'ctx>(ctx: &'ctx Context, ty: &IrType) -> BasicTypeEnum<'ctx> {
     match ty {
-        IrType::Void | IrType::I32 | IrType::U8 => ctx.i32_type().into(),
+        IrType::Void | IrType::I32 | IrType::U8 | IrType::U32 => ctx.i32_type().into(),
+        IrType::U16 => ctx.i16_type().into(),
         IrType::I64 => ctx.i64_type().into(),
         IrType::F64 => ctx.f64_type().into(),
         IrType::Bool => ctx.bool_type().into(),
-        IrType::Str => ctx.ptr_type(AddressSpace::default()).into(),
+        IrType::Str | IrType::Ptr(_, _) => ctx.ptr_type(AddressSpace::default()).into(),
         // struct/Vec 在原生后端是指向 malloc 堆块的指针（64 位）。
         IrType::Struct(_) | IrType::Vec(_) | IrType::Fn(_, _) => ctx.ptr_type(AddressSpace::default()).into(),
     }
@@ -2864,10 +2874,12 @@ fn const_operand<'ctx>(ctx: &'ctx Context, op: &Operand) -> BasicValueEnum<'ctx>
     match op {
         Operand::ConstI32(v) => ctx.i32_type().const_int(*v as u64, true).into(),
         Operand::ConstU8(v) => ctx.i32_type().const_int(u64::from(*v), false).into(),
+        Operand::ConstU16(v) => ctx.i16_type().const_int(u64::from(*v), false).into(),
+        Operand::ConstU32(v) => ctx.i32_type().const_int(u64::from(*v), false).into(),
         Operand::ConstI64(v) => ctx.i64_type().const_int(*v as u64, true).into(),
         Operand::ConstF64(v) => ctx.f64_type().const_float(*v).into(),
         Operand::ConstBool(v) => ctx.bool_type().const_int(u64::from(*v), false).into(),
-        Operand::Str(_) => ctx.ptr_type(AddressSpace::default()).const_null().into(),
+        Operand::Str(_) | Operand::NullPtr => ctx.ptr_type(AddressSpace::default()).const_null().into(),
         Operand::Var(_) | Operand::Void => ctx.i32_type().const_zero().into(),
     }
 }

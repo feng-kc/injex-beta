@@ -29,6 +29,10 @@ pub enum IrType {
     I64,
     /// 8 位无符号整数（wasm/LLVM 中以 i32 承载，语义范围 0..=255）。
     U8,
+    /// 16 位无符号整数（WinApi ABI）。
+    U16,
+    /// 32 位无符号整数（WinApi ABI）。
+    U32,
     /// 64 位 IEEE 浮点（与 Injex `f64` / `float` / `double` 对应）。
     F64,
     /// 布尔值。
@@ -41,6 +45,8 @@ pub enum IrType {
     Vec(Box<IrType>),
     /// 裸 C 函数指针（仅 extern/repr(C) 位置）。
     Fn(Vec<IrType>, Box<IrType>),
+    /// C 指针（仅 extern/repr(C) 位置）。
+    Ptr(Box<IrType>, bool),
 }
 
 impl fmt::Display for IrType {
@@ -50,6 +56,8 @@ impl fmt::Display for IrType {
             IrType::I32 => write!(f, "i32"),
             IrType::I64 => write!(f, "i64"),
             IrType::U8 => write!(f, "u8"),
+            IrType::U16 => write!(f, "u16"),
+            IrType::U32 => write!(f, "u32"),
             IrType::F64 => write!(f, "f64"),
             IrType::Bool => write!(f, "bool"),
             IrType::Str => write!(f, "string"),
@@ -58,6 +66,9 @@ impl fmt::Display for IrType {
             IrType::Fn(params, ret) => {
                 let ps = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
                 write!(f, "fn({}) -> {}", ps, ret)
+            }
+            IrType::Ptr(inner, mutable) => {
+                write!(f, "*{} {}", if *mutable { "mut" } else { "const" }, inner)
             }
         }
     }
@@ -203,12 +214,18 @@ pub enum Operand {
     ConstI32(i64),
     /// u8 字面量。
     ConstU8(u8),
+    /// u16 字面量。
+    ConstU16(u16),
+    /// u32 字面量。
+    ConstU32(u32),
     /// i64 字面量。
     ConstI64(i64),
     /// f64 字面量。
     ConstF64(f64),
     /// 布尔字面量。
     ConstBool(bool),
+    /// 空指针字面量。
+    NullPtr,
     /// 字符串常量在 [`Module::strings`] 中的索引。
     Str(usize),
     /// 虚拟寄存器引用。
@@ -636,6 +653,8 @@ fn to_ir_type(
         AstType::I32 => Ok(IrType::I32),
         AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
+        AstType::U16 => Ok(IrType::U16),
+        AstType::U32 => Ok(IrType::U32),
         AstType::F64 => Ok(IrType::F64),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
@@ -646,6 +665,10 @@ fn to_ir_type(
                 .map(|p| to_ir_type(p, structs, customs))
                 .collect::<Result<Vec<_>, _>>()?,
             Box::new(to_ir_type(ret, structs, customs)?),
+        )),
+        AstType::Ptr(inner, mutable) => Ok(IrType::Ptr(
+            Box::new(to_ir_type(inner, structs, customs)?),
+            *mutable,
         )),
         AstType::Named(name) => {
             if let Some(custom) = customs.iter().find(|c| c.name == *name) {
@@ -672,6 +695,8 @@ fn ty_name(ty: &AstType) -> String {
     match ty {
         AstType::I32 => "i32".to_owned(),
         AstType::U8 => "u8".to_owned(),
+        AstType::U16 => "u16".to_owned(),
+        AstType::U32 => "u32".to_owned(),
         AstType::I64 => "i64".to_owned(),
         AstType::F64 => "f64".to_owned(),
         AstType::Bool => "bool".to_owned(),
@@ -683,6 +708,7 @@ fn ty_name(ty: &AstType) -> String {
             let ps = params.iter().map(ty_name).collect::<Vec<_>>().join(", ");
             format!("fn({}) -> {}", ps, ty_name(ret))
         }
+        AstType::Ptr(inner, mutable) => format!("*{} {}", if *mutable { "mut" } else { "const" }, ty_name(inner)),
     }
 }
 
@@ -704,7 +730,9 @@ pub struct StructLayout {
 /// 规范布局下单个类型占用的字节数和对齐要求。
 pub fn canonical_field_layout(ty: &IrType) -> (u32, u32) {
     match ty {
-        IrType::I64 | IrType::F64 | IrType::Fn(_, _) => (8, 8),
+        IrType::I64 | IrType::F64 | IrType::Fn(_, _) | IrType::Ptr(_, _) => (8, 8),
+        IrType::U16 => (2, 2),
+        IrType::U32 => (4, 4),
         // void 不进入实例字段；仍给 4 字节槽以免布局算法出现 0 步进。
         IrType::Void | IrType::I32 | IrType::U8 | IrType::Bool | IrType::Str
         | IrType::Struct(_) | IrType::Vec(_) => (4, 4),
@@ -735,9 +763,10 @@ pub fn canonical_layout(fields: &[StructFieldInfo]) -> StructLayout {
 fn c_field_layout(ty: &IrType, structs: &[StructInfo]) -> Option<(u32, u32)> {
     match ty {
         IrType::U8 => Some((1, 1)),
-        IrType::I32 => Some((4, 4)),
+        IrType::U16 => Some((2, 2)),
+        IrType::I32 | IrType::U32 => Some((4, 4)),
         IrType::I64 | IrType::F64 => Some((8, 8)),
-        IrType::Str | IrType::Fn(_, _) => Some((8, 8)),
+        IrType::Str | IrType::Fn(_, _) | IrType::Ptr(_, _) => Some((8, 8)),
         IrType::Struct(id) => structs.get(*id).and_then(|s| {
             if s.repr_c { Some((s.size, s.c_align)) } else { None }
         }),
@@ -1133,6 +1162,7 @@ fn expr_contains_caller(expr: &Expr) -> bool {
         | ExprKind::CustomLit { .. }
         | ExprKind::StrLit(_)
         | ExprKind::BoolLit(_)
+        | ExprKind::NullPtr
         | ExprKind::Var(_)
         | ExprKind::SizeOf(_) => false,
     }
@@ -1149,6 +1179,8 @@ fn simple_field_type(
         AstType::I32 => Ok(IrType::I32),
         AstType::I64 => Ok(IrType::I64),
         AstType::U8 => Ok(IrType::U8),
+        AstType::U16 => Ok(IrType::U16),
+        AstType::U32 => Ok(IrType::U32),
         AstType::Bool => Ok(IrType::Bool),
         AstType::Str => Ok(IrType::Str),
         AstType::Vec(inner) => Ok(IrType::Vec(Box::new(simple_field_type(inner, structs, customs, pos)?))),
@@ -1158,6 +1190,10 @@ fn simple_field_type(
                 .map(|p| simple_field_type(p, structs, customs, pos))
                 .collect::<Result<Vec<_>, _>>()?,
             Box::new(simple_field_type(ret, structs, customs, pos)?),
+        )),
+        AstType::Ptr(inner, mutable) => Ok(IrType::Ptr(
+            Box::new(simple_field_type(inner, structs, customs, pos)?),
+            *mutable,
         )),
         AstType::Named(name) => {
             if let Some(custom) = customs.iter().find(|c| c.name == *name) {
@@ -1215,6 +1251,7 @@ fn const_operand(
         ExprKind::FloatLit(v) => Ok(Operand::ConstF64(*v)),
         ExprKind::CustomLit { value, suffix } => custom_const_operand(*value, suffix, customs, expr.pos),
         ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
+        ExprKind::NullPtr => Ok(Operand::NullPtr),
         ExprKind::StrLit(s) => {
             let idx = intern(s, strings);
             Ok(Operand::Str(idx))
@@ -1318,9 +1355,12 @@ impl<'a> FnLowerer<'a> {
         match op {
             Operand::ConstI32(_) => IrType::I32,
             Operand::ConstU8(_) => IrType::U8,
+            Operand::ConstU16(_) => IrType::U16,
+            Operand::ConstU32(_) => IrType::U32,
             Operand::ConstI64(_) => IrType::I64,
             Operand::ConstF64(_) => IrType::F64,
             Operand::ConstBool(_) => IrType::Bool,
+            Operand::NullPtr => IrType::Ptr(Box::new(IrType::Void), false),
             Operand::Str(_) => IrType::Str,
             Operand::Var(id) => self.types.get(id).cloned().unwrap_or(IrType::I32),
             Operand::Void => IrType::Void,
@@ -1735,6 +1775,7 @@ impl<'a> FnLowerer<'a> {
                 Ok(Operand::Var(id))
             }
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
+        ExprKind::NullPtr => Ok(Operand::NullPtr),
             ExprKind::VecLiteral { items } => {
                 let mut vals = Vec::new();
                 let mut elem_ty: Option<IrType> = None;
@@ -1979,6 +2020,18 @@ impl<'a> FnLowerer<'a> {
                 let l = self.lower_expr(lhs)?;
                 let r = self.lower_expr(rhs)?;
                 let lhs_ty = self.operand_type(&l);
+                let mut r = r;
+                if matches!(lhs_ty, IrType::U16 | IrType::U32)
+                    && self.operand_type(&r) == IrType::I32
+                {
+                    if let Operand::ConstI32(v) = r {
+                        r = if lhs_ty == IrType::U16 {
+                            Operand::ConstU16(v as u16)
+                        } else {
+                            Operand::ConstU32(v as u32)
+                        };
+                    }
+                }
                 let rhs_ty = self.operand_type(&r);
                 let (op, ty, operand_ty) = lower_binop(*op, &lhs_ty, &rhs_ty, expr.pos)?;
                 let id = self.next_id();
@@ -2513,6 +2566,37 @@ impl<'a> FnLowerer<'a> {
         let actual = self.operand_type(&val);
         if actual == expected {
             return Ok(val);
+        }
+        // null 可作为 64 位句柄的零值（Win32 HANDLE/HWND）。
+        if val == Operand::NullPtr && expected == IrType::I64 {
+            return Ok(Operand::ConstI64(0));
+        }
+        // null 可用于任意 C 指针；string 可传给 *const u8；struct 值可传给同类型指针。
+        if let IrType::Ptr(inner, _) = &expected {
+            if val == Operand::NullPtr {
+                return Ok(val);
+            }
+            if actual == IrType::Str && **inner == IrType::U8 {
+                return Ok(val);
+            }
+            if let IrType::Struct(_) = actual {
+                return Ok(val);
+            }
+        }
+        // 整数字面量按上下文推断为 u16/u32（仅非负值）。
+        if expected == IrType::U16 && actual == IrType::I32 {
+            if let Operand::ConstI32(v) = val {
+                if (0..=u16::MAX as i64).contains(&v) {
+                    return Ok(Operand::ConstU16(v as u16));
+                }
+            }
+        }
+        if expected == IrType::U32 && actual == IrType::I32 {
+            if let Operand::ConstI32(v) = val {
+                if v >= 0 {
+                    return Ok(Operand::ConstU32(v as u32));
+                }
+            }
         }
         // 整数字面量按上下文推断为 u8（仅在 0..=255 内）。
         if expected == IrType::U8 && actual == IrType::I32 {

@@ -35,6 +35,10 @@ pub enum Type {
     I32,
     /// 8 位无符号整数。
     U8,
+    /// 16 位无符号整数（WinApi）。
+    U16,
+    /// 32 位无符号整数（WinApi）。
+    U32,
     /// 64 位有符号整数（预留，解释器暂不支持）。
     I64,
     /// 双精度浮点（预留，解释器暂不支持）。
@@ -51,6 +55,8 @@ pub enum Type {
     Vec(Box<Type>),
     /// 函数指针类型 `fn(A, B) -> R`（仅 extern 形参与 repr(C) 字段位置）。
     Fn(Vec<Type>, Box<Type>),
+    /// C 指针 `*const T` / `*mut T`（仅 extern 与 repr(C) 字段位置）。
+    Ptr(Box<Type>, bool),
 }
 
 impl fmt::Display for Type {
@@ -58,6 +64,8 @@ impl fmt::Display for Type {
         match self {
             Type::I32 => write!(f, "i32"),
             Type::U8 => write!(f, "u8"),
+            Type::U16 => write!(f, "u16"),
+            Type::U32 => write!(f, "u32"),
             Type::I64 => write!(f, "i64"),
             Type::F64 => write!(f, "f64"),
             Type::Bool => write!(f, "bool"),
@@ -68,6 +76,9 @@ impl fmt::Display for Type {
             Type::Fn(params, ret) => {
                 let ps = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
                 write!(f, "fn({}) -> {}", ps, ret)
+            }
+            Type::Ptr(inner, mutable) => {
+                write!(f, "*{} {}", if *mutable { "mut" } else { "const" }, inner)
             }
         }
     }
@@ -253,6 +264,8 @@ pub enum ExprKind {
     StrLit(String),
     /// 布尔字面量。
     BoolLit(bool),
+    /// 空指针字面量 `null`（仅 extern 指针参数）。
+    NullPtr,
     /// 变量引用。
     Var(String),
     /// 内置 `size_of(Type)`：语言级逻辑字节数，三后端共用规范布局。
@@ -1076,6 +1089,19 @@ impl Parser {
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         let pos = self.peek_pos();
         let ty = match self.peek().clone() {
+            TokenKind::Star => {
+                self.bump();
+                let mutable = if self.eat(&TokenKind::KwMut) {
+                    true
+                } else {
+                    self.expect(&TokenKind::KwConst)?;
+                    false
+                };
+                let inner = self.parse_type()?;
+                return Ok(Type::Ptr(Box::new(inner), mutable));
+            }
+            TokenKind::KwU16 => Type::U16,
+            TokenKind::KwU32 => Type::U32,
             TokenKind::Fn => {
                 self.bump();
                 self.expect(&TokenKind::LParen)?;
@@ -1545,6 +1571,10 @@ impl Parser {
                 })
             }
             TokenKind::Ident(name) => {
+                if name == "null" {
+                    self.bump();
+                    return Ok(Expr { kind: ExprKind::NullPtr, pos });
+                }
                 // 内置 size_of(Type)：此处只解析类型语法，字节数由 IR 规范布局统一计算。
                 if name == "size_of"
                     && self.tokens.get(self.idx + 1).map(|t| &t.kind) == Some(&TokenKind::LParen)
@@ -1636,7 +1666,7 @@ fn check_vec_elem(
     pos: Position,
 ) -> Result<(), ParseError> {
     match ty {
-        Type::I32 | Type::U8 | Type::I64 | Type::Bool | Type::Str => Ok(()),
+        Type::I32 | Type::U8 | Type::U16 | Type::U32 | Type::I64 | Type::Bool | Type::Str => Ok(()),
         Type::Named(name) if defs.contains_key(name) || customs.contains(name) => Ok(()),
         Type::Vec(inner) => check_vec_elem(inner, defs, customs, pos),
         Type::Named(name) => Err(ParseError {
@@ -1654,6 +1684,10 @@ fn check_vec_elem(
         Type::Fn(_, _) => Err(ParseError {
             pos,
             message: "Vec 元素类型 fn 暂不支持（函数指针仅用于 extern 与 repr(C) 字段）".to_owned(),
+        }),
+        Type::Ptr(_, _) => Err(ParseError {
+            pos,
+            message: "Vec 元素类型指针暂不支持（指针仅用于 extern 与 repr(C) 字段）".to_owned(),
         }),
     }
 }
@@ -2836,6 +2870,7 @@ fn validate_no_inheritance_cast(program: &Program) -> Result<(), ParseError> {
             | ExprKind::CustomLit { .. }
             | ExprKind::StrLit(_)
             | ExprKind::BoolLit(_)
+            | ExprKind::NullPtr
             | ExprKind::Var(_)
             | ExprKind::SizeOf(_) => {}
         }
@@ -2963,6 +2998,7 @@ fn infer_type(
             Some(Type::Vec(Box::new(first)))
         }
         ExprKind::BoolLit(_) => Some(Type::Bool),
+        ExprKind::NullPtr => None,
         ExprKind::Var(n) => env.get(n).cloned(),
         ExprKind::SizeOf(_) => Some(Type::I32),
         ExprKind::StructLiteral { name, .. } => Some(Type::Named(name.clone())),
