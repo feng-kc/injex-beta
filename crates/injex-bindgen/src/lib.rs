@@ -148,8 +148,8 @@ fn map_base_type(words: &[String]) -> Option<&'static str> {
         "void" => Some("void"),
         "char" | "signed char" | "unsigned char" => Some("u8"),
         "short" | "short int" | "signed short" | "unsigned short" | "unsigned short int" => Some("u16"),
-        "int" | "signed" | "signed int" => Some("i32"),
-        "unsigned" | "unsigned int" => Some("u32"),
+        "int" | "signed" | "signed int" | "long" | "long int" | "signed long" => Some("i32"),
+        "unsigned" | "unsigned int" | "unsigned long" | "unsigned long int" => Some("u32"),
         "long long" | "long long int" | "signed long long" => Some("i64"),
         "unsigned long long" | "unsigned long long int" => Some("i64"),
         "float" | "double" => Some("f64"),
@@ -168,12 +168,12 @@ fn parse_type(
     let mut base_words: Vec<String> = Vec::new();
     let mut base_const = false;
     let mut ptr_const: Option<bool> = None; // Some(true)=const 指针, Some(false)=mut 指针
-    // C 中 `struct Foo` 可作为类型说明：跳过 struct 关键字，用 Foo 作类型名
-    if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Ident(w)) if w == "struct") {
-        *pos += 1;
-    }
     while *pos < toks.len() {
         match &toks[*pos].kind {
+            // C 中 `struct Foo` 可作为类型说明：跳过 struct 关键字，用 Foo 作类型名
+            TokKind::Ident(w) if w == "struct" => {
+                *pos += 1;
+            }
             TokKind::Ident(w)
                 if matches!(w.as_str(), "const" | "void" | "char" | "short" | "int"
                     | "long" | "unsigned" | "signed" | "float" | "double") =>
@@ -307,8 +307,29 @@ fn parse_struct(
             return Err(BindgenError { line: fline, message: "struct 字段不能是 void".to_owned() });
         }
         let fname = expect_ident(toks, pos, fline)?;
-        expect_sym(toks, pos, ';', fline)?;
-        fields.push(format!("{}: {}", fname, ty));
+        // 固定长度数组字段：展开为 N 个标量字段以保持 C 物理布局（仅标量元素）。
+        if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym('['))) {
+            *pos += 1;
+            let len_tok = match toks.get(*pos).map(|t| &t.kind) {
+                Some(TokKind::Number(s)) => s.clone(),
+                _ => return Err(BindgenError { line: fline, message: "数组长度必须是整数字面量".to_owned() }),
+            };
+            *pos += 1;
+            expect_sym(toks, pos, ']', fline)?;
+            expect_sym(toks, pos, ';', fline)?;
+            let count = len_tok.parse::<usize>().ok()
+                .filter(|&n| n > 0 && n <= 256 && !ty.starts_with('*'))
+                .ok_or_else(|| BindgenError {
+                    line: fline,
+                    message: format!("暂不支持的数组长度或元素类型 '{}[{}]'", ty, len_tok),
+                })?;
+            for idx in 0..count {
+                fields.push(format!("{}_{}: {}", fname, idx, ty));
+            }
+        } else {
+            expect_sym(toks, pos, ';', fline)?;
+            fields.push(format!("{}: {}", fname, ty));
+        }
     }
     expect_sym(toks, pos, '}', line)?;
     expect_sym(toks, pos, ';', line)?;
@@ -502,5 +523,18 @@ mod tests {
         let err = generate("int a(void);\nMyType b(int x);\n", "bad.h").unwrap_err();
         assert_eq!(err.line, 2);
         assert!(err.message.contains("未映射的 C 类型 'MyType'"), "{}", err.message);
+    }
+
+    #[test]
+    fn long_and_fixed_array_fields() {
+        let header = r#"
+            #define FLAG 0x10
+            struct S { unsigned long a; long b; unsigned char pad[2]; };
+            int f(const struct S *s);
+        "#;
+        let out = generate(header, "gdi.h").unwrap();
+        assert!(out.contains("const FLAG: i32 = 16;"), "{}", out);
+        assert!(out.contains("a: u32, b: i32, pad_0: u8, pad_1: u8"), "{}", out);
+        assert!(out.contains("extern fn f(s: *const S) -> i32;"), "{}", out);
     }
 }

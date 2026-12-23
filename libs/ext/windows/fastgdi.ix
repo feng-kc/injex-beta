@@ -1,0 +1,24 @@
+// 由 injex bindgen 从 'libs/ext/windows/fastgdi.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+
+const TRANSPARENT: i32 = 1;
+
+const OPAQUE: i32 = 2;
+
+#[repr(C)]
+struct POINT { x: i32, y: i32 }
+
+#[repr(C)]
+struct RECT { left: i32, top: i32, right: i32, bottom: i32 }
+
+#[repr(C)]
+struct PAINTSTRUCT { hdc: i64, fErase: i32, rcPaint: RECT, fRestore: i32, fIncUpdate: i32, rgbReserved_0: u8, rgbReserved_1: u8, rgbReserved_2: u8, rgbReserved_3: u8, rgbReserved_4: u8, rgbReserved_5: u8, rgbReserved_6: u8, rgbReserved_7: u8, rgbReserved_8: u8, rgbReserved_9: u8, rgbReserved_10: u8, rgbReserved_11: u8, rgbReserved_12: u8, rgbReserved_13: u8, rgbReserved_14: u8, rgbReserved_15: u8, rgbReserved_16: u8, rgbReserved_17: u8, rgbReserved_18: u8, rgbReserved_19: u8, rgbReserved_20: u8, rgbReserved_21: u8, rgbReserved_22: u8, rgbReserved_23: u8, rgbReserved_24: u8, rgbReserved_25: u8, rgbReserved_26: u8, rgbReserved_27: u8, rgbReserved_28: u8, rgbReserved_29: u8, rgbReserved_30: u8, rgbReserved_31: u8 }
+
+extern fn BeginPaint(hwnd: i64, ps: *mut PAINTSTRUCT) -> i64;
+
+extern fn EndPaint(hwnd: i64, ps: *const PAINTSTRUCT) -> i32;
+
+extern fn GetDC(hwnd: i64) -> i64;
+
+extern fn ReleaseDC(hwnd: i64, hdc: i64) -> i32;
+
+extern fn TextOutA(hdc: i64, x: i32, y: i32, text: *const u8, length: i32) -> i32;

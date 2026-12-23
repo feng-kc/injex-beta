@@ -1,0 +1,14 @@
+// 由 injex bindgen 从 'libs/ext/windows/fastshell32.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+
+const SW_HIDE: i32 = 0;
+
+const SW_SHOWNORMAL: i32 = 1;
+
+const SW_SHOW: i32 = 5;
+
+#[repr(C)]
+struct SHELLEXECUTEINFOA { cbSize: u32, fMask: u32, hwnd: i64, lpVerb: *const u8, lpFile: *const u8, lpParameters: *const u8, lpDirectory: *const u8, nShow: i32, hInstApp: i64 }
+
+extern fn ShellExecuteA(hwnd: i64, operation: *const u8, file: *const u8, parameters: *const u8, directory: *const u8, show_cmd: i32) -> i64;
+
+extern fn ShellExecuteExA(info: *mut SHELLEXECUTEINFOA) -> i32;

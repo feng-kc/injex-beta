@@ -203,6 +203,8 @@ pub fn link_executable(object: &Path, output: &Path, target: CodegenTarget) -> R
     if matches!(target, CodegenTarget::Exe) && cfg!(target_os = "windows") {
         args.push("-luser32".to_owned());
         args.push("-lkernel32".to_owned());
+        args.push("-lgdi32".to_owned());
+        args.push("-lshell32".to_owned());
     }
     // math_* 内建调用 libm；Windows CRT 自带这些函数，不需要也不应加 -lm。
     if matches!(target, CodegenTarget::Elf | CodegenTarget::MachO) {
