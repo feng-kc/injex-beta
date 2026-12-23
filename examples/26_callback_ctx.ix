@@ -1,0 +1,29 @@
+// 回调 + user_data 上下文全链路（ISSUE-32/33）：EnumWindows 风格。
+// 顶层无捕获 fn 作为静态回调（trampoline 存活期 = 模块存活期）；
+// 宿主把上下文值经 user_data（lParam）透传回回调，回调读上下文、写全局标记，
+// 并经函数指针值（ISSUE-34）+ IndirectCall 分派到 apply_ctx。
+// 捕获状态一律显式走 user_data，不生成隐式闭包 trampoline。
+
+extern fn EnumWindows(cb: fn(i64, i32) -> i32, lparam: i32) -> i32;
+
+let ctx_marker: i32 = 0;
+let ctx_calls: i32 = 0;
+
+fn apply_ctx(v: i32) -> i32 {
+    ctx_marker = v;
+    return 1;
+}
+
+fn enum_cb(hwnd: i64, user_data: i32) -> i32 {
+    let handlers: Vec<fn(i32) -> i32> = [apply_ctx];
+    let f: fn(i32) -> i32 = handlers.get(0);
+    let r: i32 = f(user_data);
+    ctx_calls = ctx_calls + 1;
+    return r;
+}
+
+fn main() {
+    let ok: i32 = EnumWindows(enum_cb, 20261223);
+    print(ctx_marker);
+    print(ctx_calls);
+}

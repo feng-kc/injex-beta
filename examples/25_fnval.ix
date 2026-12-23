@@ -1,0 +1,19 @@
+// 一等函数值实证：函数存进 Vec、按索引取出并调用（ISSUE-34）。
+// 纯语言层，不进入 DLL 导出表；仅 Windows native 后端支持函数值，
+// 解释器 / WASM 给出中文诊断「函数值仅 native 后端支持」。
+
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn sub(a: i32, b: i32) -> i32 {
+    return a - b;
+}
+
+fn main() {
+    let ops: Vec<fn(i32, i32) -> i32> = [add, sub];
+    let f0: fn(i32, i32) -> i32 = ops.get(0);
+    let f1: fn(i32, i32) -> i32 = ops.get(1);
+    print(f0(7, 3)); // 10
+    print(f1(7, 3)); // 4
+}
