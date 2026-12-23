@@ -726,7 +726,11 @@ impl Interpreter {
             ExprKind::BoolLit(v) => Ok(Value::Bool(*v)),
             ExprKind::Var(name) => self.lookup(name).ok_or_else(|| RuntimeError {
                 pos: expr.pos,
-                message: format!("未定义的变量 '{}'", name),
+                message: if self.funcs.contains_key(name) {
+                    "函数值仅 native 后端支持".to_owned()
+                } else {
+                    format!("未定义的变量 '{}'", name)
+                },
             }),
             ExprKind::SizeOf(ty) => {
                 if let AstType::Named(name) = &**ty {

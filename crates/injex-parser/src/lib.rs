@@ -1729,10 +1729,12 @@ fn check_vec_elem(
             pos,
             message: "Vec 元素类型 f64 暂不支持（标量 f64 已支持，Vec 布局未改造）".to_owned(),
         }),
-        Type::Fn(_, _) => Err(ParseError {
-            pos,
-            message: "Vec 元素类型 fn 暂不支持（函数指针仅用于 extern 与 repr(C) 字段）".to_owned(),
-        }),
+        Type::Fn(params, ret) => {
+            for p in params {
+                check_vec_elem(p, defs, customs, pos)?;
+            }
+            check_vec_elem(ret, defs, customs, pos)
+        }
         Type::Ptr(_, _) => Err(ParseError {
             pos,
             message: "Vec 元素类型指针暂不支持（指针仅用于 extern 与 repr(C) 字段）".to_owned(),

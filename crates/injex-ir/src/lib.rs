@@ -1833,10 +1833,14 @@ impl<'a> FnLowerer<'a> {
             ExprKind::BoolLit(v) => Ok(Operand::ConstBool(*v)),
         ExprKind::NullPtr => Ok(Operand::NullPtr),
             ExprKind::VecLiteral { items } => {
+                let elem_expected: Option<IrType> = match expected {
+                    Some(IrType::Vec(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
                 let mut vals = Vec::new();
                 let mut elem_ty: Option<IrType> = None;
                 for it in items {
-                    let v = self.lower_expr(it)?;
+                    let v = self.lower_expr_expected(it, elem_expected.as_ref())?;
                     let vt = self.operand_type(&v);
                     match &elem_ty {
                         None => elem_ty = Some(vt),
@@ -2361,6 +2365,23 @@ impl<'a> FnLowerer<'a> {
                                         "未标注 repr(C) 的 struct 禁止传 extern：{}",
                                         self.structs[*id].name
                                     ),
+                                });
+                            }
+                        }
+                        // ISSUE-32：extern 回调形参只接受顶层无捕获 fn 的静态函数地址
+                        // （trampoline 存活期 = 宿主模块存活期）；禁止局部函数指针变量或
+                        // 捕获闭包越过 C ABI。上下文通过显式 user_data 形参传递（ISSUE-33）。
+                        if matches!(expected, IrType::Fn(_, _)) {
+                            let static_fn = match &arg.kind {
+                                ExprKind::Var(fn_name) => {
+                                    !self.locals.contains_key(fn_name) && self.sigs.contains_key(fn_name)
+                                }
+                                _ => false,
+                            };
+                            if !static_fn {
+                                return Err(LowerError {
+                                    pos: arg.pos,
+                                    message: "extern 回调形参要求顶层 fn 的静态函数地址（不含捕获）；捕获状态请走显式 user_data 上下文".to_owned(),
                                 });
                             }
                         }
@@ -3112,6 +3133,46 @@ mod tests {
         assert!(err.message.contains("函数值签名不匹配"), "{}", err.message);
         assert!(err.message.contains("fn(i32) -> i32"), "{}", err.message);
         assert!(err.message.contains("cb: fn(i64) -> i64"), "{}", err.message);
+    }
+
+    #[test]
+    fn extern_callback_rejects_non_top_level_fn() {
+        let src = r#"
+            extern fn register(f: fn(i32) -> i32) -> i32;
+            fn cb(x: i32) -> i32 { return x; }
+            fn main() {
+                let f: fn(i32) -> i32 = cb;
+                let r: i32 = register(f);
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let err = lower_program(&program).unwrap_err();
+        assert!(err.message.contains("extern 回调形参要求顶层 fn 的静态函数地址"), "{}", err.message);
+        assert!(err.message.contains("user_data"), "{}", err.message);
+    }
+
+    #[test]
+    fn first_class_fn_value_in_vec_lowers_to_func_addr_and_indirect_call() {
+        let src = r#"
+            fn add(a: i32, b: i32) -> i32 { return a + b; }
+            fn main() {
+                let ops: Vec<fn(i32, i32) -> i32> = [add];
+                let f: fn(i32, i32) -> i32 = ops.get(0);
+                let r: i32 = f(2, 3);
+            }
+        "#;
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let module = lower_program(&program).unwrap();
+        let all_instrs: Vec<_> = module
+            .functions
+            .iter()
+            .flat_map(|f| f.blocks.iter())
+            .flat_map(|b| b.instrs.iter())
+            .collect();
+        assert!(all_instrs.iter().any(|i| matches!(i, Instr::FuncAddr { name, .. } if name == "add")));
+        assert!(all_instrs.iter().any(|i| matches!(i, Instr::IndirectCall { .. })));
     }
 
     #[test]
