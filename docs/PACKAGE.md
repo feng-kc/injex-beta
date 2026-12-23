@@ -5,21 +5,23 @@
 
 ## 1. 包格式：目录约定 + `pkg.toml`
 
-一个包是一个目录，内含元数据文件 `pkg.toml` 与入口 `.ix` 源码库（同名或显式 `entry`）：
+元数据文件 `pkg.toml` 与 `.ix` 库同目录，按 `[package.<name>]` 分节登记同目录下的多个包
+（单包目录也可写单个 `[package]` 节并用 `name` 字段）：
 
 ```toml
-[package]
-name = "fastgdi"
+[package.fastgdi]
 version = "0.1.0"
-# 可选：入口相对路径，默认 "<name>.ix"
-# entry = "fastgdi.ix"
-dependencies = ["fastwinapi", "fastshell32@0.1.0"]
+dependencies = ["fastwinapi@0.1.0"]
+
+[package.fastshell32]
+version = "0.1.0"
+dependencies = []
 ```
 
-- `name`：包名，须与 `import` 使用的名字一致（允许分层路径如 `ext/windows/foo`）。
+- 节名 `<name>`（或 `[package]` 的 `name` 字段）须与 `import` 使用的库名一致（允许分层路径）。
 - `version`：精确版本字符串（本轮不做语义化版本约束求解）。
 - `dependencies`：一层依赖列表；每项为 `"<name>"` 或 `"<name>@<version>"`（精确版本锁定）。
-- 元数据文件与 `.ix` 同目录；`find_source_library` 的搜索路径保持兼容。
+- 无 `pkg.toml` 的目录保持零配置兼容；`find_source_library` 的搜索路径不变。
 
 ## 2. 依赖解析：一层
 
