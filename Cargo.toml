@@ -10,6 +10,7 @@ members = [
     "crates/injex-runtime",
     "crates/injex-std",
     "crates/injex-transpile",
+    "crates/injex-bindgen",
 ]
 
 [workspace.package]

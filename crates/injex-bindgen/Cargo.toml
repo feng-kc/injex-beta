@@ -1,0 +1,6 @@
+[package]
+name = "injex-bindgen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

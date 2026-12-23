@@ -16,3 +16,4 @@ injex-ir = { path = "../injex-ir" }
 injex-std = { path = "../injex-std" }
 injex-codegen = { path = "../injex-codegen" }
 injex-transpile = { path = "../injex-transpile" }
+injex-bindgen = { path = "../injex-bindgen" }

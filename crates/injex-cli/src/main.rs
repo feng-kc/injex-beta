@@ -118,6 +118,17 @@ enum Command {
         #[arg(long = "lang", value_enum, value_name = "LANG")]
         lang: Option<TranspileLang>,
     },
+
+    /// 从手写最小 C 头生成 Injex .ix 源码库
+    Bindgen {
+        /// 输入 C 头文件路径
+        #[arg(value_name = "HEADER")]
+        header: PathBuf,
+
+        /// 输出 .ix 文件路径（默认与头文件同目录、同名 .ix）
+        #[arg(short = 'o', long = "output", value_name = "OUT")]
+        output: Option<PathBuf>,
+    },
 }
 
 /// `injex transpile` 的源语言。
@@ -901,6 +912,24 @@ fn ensure_file_exists(path: &Path) -> Result<(), AppError> {
 }
 
 /// 将受限 C / Python 子集转译为 Injex 源码，单文件或目录批量。
+/// 绑定生成器：手写最小 C 头 → .ix 源码库。
+fn bindgen_header(header: &Path, output: Option<PathBuf>) -> Result<(), AppError> {
+    let src = std::fs::read_to_string(header)
+        .map_err(|e| AppError::Plain(format!("读取头文件 {} 失败: {}", header.display(), e)))?;
+    let generated = injex_bindgen::generate(&src, &header.to_string_lossy())
+        .map_err(|e| AppError::Located {
+            file: header.to_path_buf(),
+            pos: injex_lexer::Position::new(e.line, 1),
+            category: "bindgen 错误",
+            message: e.message,
+        })?;
+    let out = output.unwrap_or_else(|| header.with_extension("ix"));
+    std::fs::write(&out, generated)
+        .map_err(|e| AppError::Plain(format!("写入 {} 失败: {}", out.display(), e)))?;
+    println!("injex: 已生成 {}", out.display());
+    Ok(())
+}
+
 fn transpile_source(
     input: &Path,
     output: &Path,
@@ -1162,6 +1191,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
+        Command::Bindgen { header, output } => bindgen_header(&header, output),
         Command::Run { file, allow, dll } => {
             if dll {
                 Err(dll_unsupported("解释器", &file))
