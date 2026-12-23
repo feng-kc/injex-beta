@@ -38,8 +38,9 @@
 | ISSUE-32 | extern 回调生命周期与 trampoline 所有权 | **已修复**（语义由显式 `align(N)` 订正为回调生命周期；`align(N)` 仍不做，见下） |
 | ISSUE-33 | 带捕获的闭包传 FFI 未支持 | **已修复**（`user_data` 显式上下文通路，不支持真捕获闭包直接过 ABI） |
 | ISSUE-34 | Injex 内部函数值一等公民未支持 | **已修复**（一等函数值 + `Vec<fn>` + `IndirectCall`，纯语言层） |
-| ISSUE-35 | 绑定生成器（从 DLL 自动生成 `extern fn` 声明） | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
+| ISSUE-35 | 绑定生成器（从 DLL 自动生成 `extern fn` 声明） | **已修复**（最小 C 头 → `.ix` 源码库，见 `BINDGEN.md`） |
 | ISSUE-36 | DLL 热卸载 / 资源 DLL / 自定义 `DllMain` | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
+| ISSUE-37 | bindgen 完整 C 预处理器 / C++ 类模板 / 自动语义化命名 / 复杂声明 | **开放**（bindgen 最小面外，见 `BINDGEN.md`） |
 
 ---
 
@@ -660,16 +661,24 @@
 - **状态/目标版本**：**已修复（纯语言层）**。支持 `fn(...) -> T` 类型标注、`Vec<fn>`、按索引取出与
   `IndirectCall`；不进入 DLL 导出表，不改变 C ABI 签名。详见 `FFI.md` 第 6.3 节。
 
-## ISSUE-35：绑定生成器（从 DLL 自动生成 `extern fn` 声明）
+## ISSUE-35：绑定生成器（从 C 头生成 `extern fn` 声明）✅ 已修复
 
-- **影响**：从 DLL 导出表自动生成 `extern fn` 声明的绑定工具未支持；当前需手写 `extern fn`。
-- **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
+- **影响**：从头文件生成 `extern fn` / `#[repr(C)] struct` / `const` 声明的绑定工具未支持。
+- **状态/目标版本**：**已修复（最小面）**。`injex bindgen header.h -o lib.ix` 解析手写最小 C 头
+  （extern 函数声明、基本类型、`#define` 整数常量、可映射 struct），命名直通 C 原名，输出 `.ix` 源码库；
+  条件编译 / 函数式宏 / C++ / 复杂声明逐条中文诊断。详见 `BINDGEN.md`。
 
 ## ISSUE-36：DLL 热卸载 / 资源 DLL / 自定义 `DllMain`
 
 - **影响**：动态库只支持最小 `#[export] pub fn` + `--dll` 产物；不支持热卸载/重载、资源 DLL、
   自定义 `DllMain`（默认入口库内固定）。
 - **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
+
+## ISSUE-37：bindgen 完整 C 预处理器 / C++ / 自动语义化命名 / 复杂声明
+
+- **影响**：bindgen 最小面之外（条件编译、函数式宏展开、C++ 类/模板/命名空间、函数指针字段、
+  数组/位域/union/typedef/enum/变长参数、自动语义化命名）均不支持，逐条中文诊断。
+- **状态/目标版本**：**开放**。最小面见 `BINDGEN.md`。
 
 ## 备注
 

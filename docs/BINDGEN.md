@@ -53,4 +53,5 @@ injex bindgen header.h -o lib.ix
 ## 5. 挂账状态
 
 - ISSUE-35（绑定生成器）：本轮关闭（最小面）。
+- ISSUE-37（完整 C 预处理器 / C++ / 自动语义化命名 / 复杂声明）：**开放**（本轮新挂账）。
 - ISSUE-36（DLL 热卸载/资源 DLL/自定义 DllMain）、包管理格式、显式 `align(N)`：保持不动。

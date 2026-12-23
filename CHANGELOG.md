@@ -5,6 +5,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（ISSUE-35 绑定生成器关闭）
+
+- 新增 `injex-bindgen` crate 与 `injex bindgen header.h -o lib.ix` 子命令：最小 C 头解析器
+  （extern 函数、基本类型、`#define` 整数常量、`#[repr(C)]` struct），命名直通 C 原名，
+  条件编译/函数式宏/C++/未知类型等逐条中文诊断带行号。
+- `examples/fastexample.h` → `fastexample.ix` 实战，`examples/27_bindgen.ix` import 生成库并经
+  `LoadLibraryA`/`GetProcAddress` 调用真实 C DLL，结果与手写声明 `fastexample_hand.ix` 对拍一致；
+  `examples/fastwinapi_subset.h` 重新生成子集与手写 `fastwinapi.ix` 语义等价（不替换手写版）。
+- `bindgen_smoke.rs` 覆盖生成物编译、demo 实跑、非法输入诊断与子集等价；ISSUE-37 登记最小面外挂账。
+
 ### Added（绑定生成器设计文档）
 
 - 新建 `docs/BINDGEN.md` 拍板 ISSUE-35 最小面：手写 C 头四类构造（extern fn / 基本类型 / `#define` 整数常量 /
