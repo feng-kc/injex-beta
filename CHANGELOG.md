@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（包管理格式设计文档）
+
+- 新建 `docs/PACKAGE.md` 拍板挂账⑤最小面：`pkg.toml` 目录约定、一层依赖解析、精确版本锁定、
+  `.ix` 源码库无预编译、release 按元数据清单打包；嵌套递归/中央仓库/版本约束求解/预编译分发挂 ISSUE-38。
+
 ### Added（绑定铺开库）
 
 - `EXT_LIBRARIES.md` 补两库用法：`fastshell32`（`ShellExecuteA` 打开文件/URL + SHELLEXECUTEINFOA 声明面）、
