@@ -5,6 +5,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（挂账⑤包管理格式关闭）
+
+- `pkg.toml` 元数据解析（`[package.<name>]` 节 + `name`/`version`/`dependencies`），
+  `import` 解析一层依赖并按精确版本锁定校验，缺依赖/版本不符/元数据错误均给中文诊断。
+- 新增 `injex pack-libs` 按 `pkg.toml` 清单打包 `libs/` → `pkg/libs/`（排除 `.h`/`.c` 非分发物），
+  `release.yml` 三处 `cp -R libs/.` 收敛为清单打包。
+- `examples/30_package_dep.ix`（`import "ext/fastdemo"` 自动解析一层依赖 `ext/windows/fastwinapi@0.1.0`，
+  输出 `dep_ok`）；`package_smoke.rs` 覆盖依赖解析、缺依赖/版本不符诊断、清单打包与 22~29 零配置回归。
+- ISSUE-38 登记嵌套递归依赖/中央仓库/语义化版本约束求解/预编译分发。
+
 ### Added（包管理格式设计文档）
 
 - 新建 `docs/PACKAGE.md` 拍板挂账⑤最小面：`pkg.toml` 目录约定、一层依赖解析、精确版本锁定、
