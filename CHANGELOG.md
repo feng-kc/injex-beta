@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（大盘回归矩阵文档）
+
+- 新建 `docs/TESTING.md` 拍板三端 × 功能面回归矩阵、22~30 号诊断快照口径、CLI 失败路径断言、
+  轻量性能护城河与 01~30 号示例编号-功能对照表。
+
 ### Fixed（挂账⑤包管理格式关闭）
 
 - `pkg.toml` 元数据解析（`[package.<name>]` 节 + `name`/`version`/`dependencies`），
