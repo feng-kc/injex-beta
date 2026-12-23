@@ -5,6 +5,12 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（绑定铺开库设计文档）
+
+- `EXT_LIBRARIES.md` 补两库用法：`fastshell32`（`ShellExecuteA` 打开文件/URL + SHDocVw 声明面）、
+  `fastgdi`（`TextOutA`/`BeginPaint`/`EndPaint`/`GetDC`/`ReleaseDC` 窗口绘图），均由手写最小 C 头
+  经 `injex bindgen` 生成 `.ix` 源码库。
+
 ### Fixed（ISSUE-35 绑定生成器关闭）
 
 - 新增 `injex-bindgen` crate 与 `injex bindgen header.h -o lib.ix` 子命令：最小 C 头解析器

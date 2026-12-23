@@ -98,7 +98,35 @@ fn main() {
 完整示例见 `examples/22_window.ix`；库外 API（如 `ExitProcess`）由 demo 自己声明，保留通式断言点。
 解释器 / WASM 维持既有 `extern fn` 诊断；无桌面环境 smoke 跳过 native 实跑并打印中文说明。
 
-## 6. 挂账
+## 6. bindgen 铺开库（fastshell32 / fastgdi）
+
+两库均由手写最小 C 头经 `injex bindgen` 生成 `.ix` 源码库，命名直通 C 原名，靠库名命名空间隔离；
+头文件与生成物同放 `libs/ext/windows/`，demo 直接 import。
+
+### 6.1 fastshell32：ShellExecuteA
+
+`libs/ext/windows/fastshell32.ix` 由 `fastshell32.h` 生成，声明 `ShellExecuteA`（打开文件/URL）及
+`SHDocVw` 相关最小声明面（本轮只做声明，不依赖 shdocvw 链接）。示例见 `examples/28_shellexecute.ix`：
+
+```injex
+import "ext/windows/fastshell32";
+
+fn main() {
+    // SW_SHOWNORMAL = 1
+    let r: i64 = fastshell32::ShellExecuteA(0i64, "open", "https://example.com", null, null, 1);
+    print(r); // > 32 表示成功
+}
+```
+
+### 6.2 fastgdi：窗口绘图
+
+`libs/ext/windows/fastgdi.ix` 由 `fastgdi.h` 生成，声明 `TextOutA` / `BeginPaint` / `EndPaint` /
+`GetDC` / `ReleaseDC` 与 `PAINTSTRUCT` `HDC` 句柄类型，补齐窗口内真正画字的缺口（A 系列 ASCII，
+宽字符 `TextOutW` 留挂账）。示例见 `examples/29_gditext.ix`：在 `WM_PAINT` 里 `BeginPaint` + `TextOutA`。
+
+两库仅 Windows native exe 承诺实际调用；解释器 / WASM 维持既有 `extern fn` 诊断文本。
+
+## 7. 挂账
 
 - 通用 `extern` 语法增强：动态库加载、call conv 参数、按库名自动链接（第一期只做静态 `extern fn` + 标量/指针）。
 - `Bool` / `Str` 直接作为 Win32 ABI 类型（需 ABI 与布局 v2 拍板）。
