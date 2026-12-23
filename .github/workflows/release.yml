@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pkg/libs
-          cp -R libs/. pkg/libs/
+          ./target/release/injex pack-libs --src libs --out pkg/libs
           cp target/release/injex target/release/injex-runtime pkg/
           ldd target/release/injex | grep -i llvm | awk '{print $3}' | while read -r lib; do
             if [ -f "$lib" ]; then cp -L "$lib" pkg/; fi
@@ -210,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pkg/libs
-          cp -R libs/. pkg/libs/
+          ./target/release/injex pack-libs --src libs --out pkg/libs
           cp target/release/injex target/release/injex-runtime pkg/
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS aarch64 binary package" \
@@ -287,7 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pkg/libs
-          cp -R libs/. pkg/libs/
+          ./target/release/injex pack-libs --src libs --out pkg/libs
           cp target/release/injex target/release/injex-runtime pkg/
           printf '%s\n' \
             "Injex ${GITHUB_REF_NAME} - macOS x86_64 binary package" \

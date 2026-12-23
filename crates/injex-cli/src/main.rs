@@ -129,6 +129,17 @@ enum Command {
         #[arg(short = 'o', long = "output", value_name = "OUT")]
         output: Option<PathBuf>,
     },
+
+    /// 按 pkg.toml 清单把 libs/ 打包到目标目录（防 glob 误收）
+    PackLibs {
+        /// 源库根目录（默认 libs）
+        #[arg(long = "src", value_name = "DIR", default_value = "libs")]
+        src: PathBuf,
+
+        /// 目标库根目录（默认 pkg/libs）
+        #[arg(long = "out", value_name = "DIR", default_value = "pkg/libs")]
+        out: PathBuf,
+    },
 }
 
 /// `injex transpile` 的源语言。
@@ -433,6 +444,97 @@ fn source_search_paths(options: &SourceLoadOptions) -> Vec<PathBuf> {
     paths
 }
 
+/// 包元数据（来自 `pkg.toml` 的一个 `[package]` / `[package.<name>]` 节）。
+#[derive(Debug, Clone)]
+struct PackageMeta {
+    name: String,
+    version: String,
+    dependencies: Vec<String>,
+}
+
+/// 极简 `pkg.toml` 解析：仅认 `[package]` / `[package.<name>]` 节与
+/// `name` / `version` / `dependencies` 三个键，其余报中文诊断。
+fn parse_pkg_toml(text: &str, path: &Path) -> Result<Vec<PackageMeta>, AppError> {
+    fn bad(path: &Path, msg: String) -> AppError {
+        AppError::Located {
+            file: path.to_path_buf(),
+            pos: injex_lexer::Position::new(1, 1),
+            category: "包元数据错误",
+            message: format!("包元数据 '{}' 解析失败：{}", path.display(), msg),
+        }
+    }
+    let mut packages: Vec<PackageMeta> = Vec::new();
+    let mut current: Option<PackageMeta> = None;
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let section = line[1..line.len() - 1].trim();
+            let name = match section.strip_prefix("package.") {
+                Some(n) => n.trim().to_owned(),
+                None if section == "package" => String::new(), // 由 name 字段补齐
+                _ => return Err(bad(path, format!("第 {} 行不支持的节 '[{}]'", lineno + 1, section))),
+            };
+            if let Some(finished) = current.take() {
+                packages.push(finished);
+            }
+            current = Some(PackageMeta { name, version: String::new(), dependencies: Vec::new() });
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(bad(path, format!("第 {} 行需要 key = value", lineno + 1)));
+        };
+        let key = key.trim();
+        let value = value.trim();
+        let cur = current.as_mut().ok_or_else(|| bad(path, format!("第 {} 行键在节外", lineno + 1)))?;
+        match key {
+            "name" | "version" => {
+                let s = value.trim_matches('"').to_owned();
+                if key == "name" { cur.name = s; } else { cur.version = s; }
+            }
+            "dependencies" => {
+                let inner = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'))
+                    .ok_or_else(|| bad(path, format!("第 {} 行 dependencies 须为字符串数组", lineno + 1)))?;
+                cur.dependencies = inner.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.trim_matches('"').to_owned())
+                    .collect();
+            }
+            _ => return Err(bad(path, format!("第 {} 行不支持的键 '{}'", lineno + 1, key))),
+        }
+    }
+    if let Some(last) = current {
+        packages.push(last);
+    }
+    for pkg in &packages {
+        if pkg.name.is_empty() {
+            return Err(bad(path, "缺少 name 字段".to_owned()));
+        }
+    }
+    Ok(packages)
+}
+
+/// 读取 `<lib_path>` 同目录的 `pkg.toml`，返回与 `name`（叶子名）匹配的包元数据。
+fn read_package_meta(lib_path: &Path, name: &str) -> Result<Option<PackageMeta>, AppError> {
+    let Some(dir) = lib_path.parent() else { return Ok(None) };
+    let meta_path = dir.join("pkg.toml");
+    if !meta_path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&meta_path).map_err(|e| AppError::Located {
+        file: meta_path.clone(),
+        pos: injex_lexer::Position::new(1, 1),
+        category: "包元数据错误",
+        message: format!("包元数据 '{}' 解析失败：{}", meta_path.display(), e),
+    })?;
+    let leaf = library_leaf_name(name);
+    let packages = parse_pkg_toml(&text, &meta_path)?;
+    Ok(packages.into_iter().find(|p| p.name == name || p.name == leaf))
+}
+
 /// 按分层库名查找 `<name>.ix` 源码库；`macro/math` 映射到 `<root>/macro/math.ix`。
 fn find_source_library(name: &str, options: &SourceLoadOptions) -> Option<PathBuf> {
     if !validate_library_name(name) {
@@ -707,6 +809,68 @@ fn load_source_library_items(
     verbose: bool,
     taken: &mut std::collections::HashSet<String>,
 ) -> Result<Option<SourceLibrary>, AppError> {
+    load_source_library_items_inner(name, options, verbose, taken, 0)
+}
+
+/// 一层依赖解析：装载库后读取同目录 `pkg.toml`，按其 `dependencies` 解析并注入直接依赖。
+/// `depth` 为 0 时解析一层依赖，为 1 时不再递归（嵌套递归留 ISSUE-38）。
+fn load_source_library_items_inner(
+    name: &str,
+    options: &SourceLoadOptions,
+    verbose: bool,
+    taken: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> Result<Option<SourceLibrary>, AppError> {
+    let (path, mut items, mut macros) = match load_one_library(name, options, verbose, taken)? {
+        Some(lib) => lib,
+        None => return Ok(None),
+    };
+    if depth == 0 {
+        if let Some(meta) = read_package_meta(&path, name)? {
+            for dep in &meta.dependencies {
+                let (dep_name, want_version) = match dep.split_once('@') {
+                    Some((n, v)) => (n, Some(v)),
+                    None => (dep.as_str(), None),
+                };
+                let dep_path = find_source_library(dep_name, options).ok_or_else(|| AppError::Located {
+                    file: path.clone(),
+                    pos: injex_lexer::Position::new(1, 1),
+                    category: "包依赖错误",
+                    message: format!("包 '{}' 的依赖 '{}' 未找到", name, dep_name),
+                })?;
+                if let Some(want) = want_version {
+                    let dep_meta = read_package_meta(&dep_path, dep_name)?;
+                    let actual = dep_meta.as_ref().map(|m| m.version.as_str()).unwrap_or("");
+                    if actual != want {
+                        return Err(AppError::Located {
+                            file: path.clone(),
+                            pos: injex_lexer::Position::new(1, 1),
+                            category: "包依赖错误",
+                            message: format!("包 '{}' 版本不符：需要 {}，实际 {}", dep_name, want, actual),
+                        });
+                    }
+                }
+                if let Some((_, mut dep_items, mut dep_macros)) =
+                    load_source_library_items_inner(dep_name, options, verbose, taken, 1)?
+                {
+                    if verbose {
+                        eprintln!("injex: 已解析依赖 '{}'（{}）", dep_name, dep_path.display());
+                    }
+                    items.append(&mut dep_items);
+                    macros.append(&mut dep_macros);
+                }
+            }
+        }
+    }
+    Ok(Some((path, items, macros)))
+}
+
+fn load_one_library(
+    name: &str,
+    options: &SourceLoadOptions,
+    verbose: bool,
+    taken: &mut std::collections::HashSet<String>,
+) -> Result<Option<SourceLibrary>, AppError> {
     let Some(path) = find_source_library(name, options) else {
         return Ok(None);
     };
@@ -927,6 +1091,65 @@ fn bindgen_header(header: &Path, output: Option<PathBuf>) -> Result<(), AppError
     std::fs::write(&out, generated)
         .map_err(|e| AppError::Plain(format!("写入 {} 失败: {}", out.display(), e)))?;
     println!("injex: 已生成 {}", out.display());
+    Ok(())
+}
+
+/// 按 `pkg.toml` 清单打包 libs/ → 目标目录：只收 `.ix` 与 `pkg.toml`，
+/// 排除 `.h`/`.c` 等非分发物；有 pkg.toml 的目录按其声明包清单收拢，
+/// 无 pkg.toml 的目录（零配置宏库）收其全部 `.ix`。
+fn pack_libs(src: &Path, out: &Path) -> Result<(), AppError> {
+    if !src.is_dir() {
+        return Err(AppError::Plain(format!("源库根目录不存在: {}", src.display())));
+    }
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, files)?;
+            } else {
+                files.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut all = Vec::new();
+    collect(src, &mut all).map_err(|e| AppError::Plain(format!("扫描 {} 失败: {}", src.display(), e)))?;
+    let mut to_copy: Vec<PathBuf> = Vec::new();
+    for path in &all {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == "pkg.toml" {
+            let text = std::fs::read_to_string(path).map_err(|e| AppError::Plain(format!("读取 {} 失败: {}", path.display(), e)))?;
+            to_copy.push(path.clone());
+            for pkg in parse_pkg_toml(&text, path)? {
+                to_copy.push(path.parent().unwrap().join(format!("{}.ix", pkg.name)));
+            }
+        }
+    }
+    // 零配置目录（无 pkg.toml）的 .ix 全部收录
+    for path in &all {
+        if path.extension().and_then(|s| s.to_str()) != Some("ix") {
+            continue;
+        }
+        let dir_has_manifest = path.parent().map(|p| p.join("pkg.toml").is_file()).unwrap_or(false);
+        if !dir_has_manifest {
+            to_copy.push(path.clone());
+        }
+    }
+    to_copy.sort();
+    to_copy.dedup();
+    for path in &to_copy {
+        if !path.is_file() {
+            return Err(AppError::Plain(format!("清单声明的库文件不存在: {}", path.display())));
+        }
+        let rel = path.strip_prefix(src).unwrap();
+        let dest = out.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AppError::Plain(format!("创建 {} 失败: {}", parent.display(), e)))?;
+        }
+        std::fs::copy(path, &dest).map_err(|e| AppError::Plain(format!("复制 {} 失败: {}", path.display(), e)))?;
+    }
+    println!("injex: 已按清单打包 {} 个文件到 {}", to_copy.len(), out.display());
     Ok(())
 }
 
@@ -1192,6 +1415,7 @@ fn main() -> ExitCode {
         }
         Command::Transpile { input, output, lang } => transpile_source(&input, &output, lang),
         Command::Bindgen { header, output } => bindgen_header(&header, output),
+        Command::PackLibs { src, out } => pack_libs(&src, &out),
         Command::Run { file, allow, dll } => {
             if dll {
                 Err(dll_unsupported("解释器", &file))

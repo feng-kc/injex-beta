@@ -1,0 +1,5 @@
+// 最小 demo 库：声明一层依赖 fastwinapi@0.1.0，验证包依赖自动解析。
+// 提供 probe_instance()，内部调用 fastwinapi 的 GetModuleHandleA(null) 取得进程实例句柄。
+fn probe_instance() -> i64 {
+    return GetModuleHandleA(null);
+}

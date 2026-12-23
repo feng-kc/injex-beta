@@ -1,0 +1,14 @@
+// 包管理依赖解析实证：只 import "ext/fastdemo"，其 pkg.toml 声明一层依赖
+// ext/windows/fastwinapi@0.1.0；编译器自动解析两层，注入 fastwinapi 的 GetModuleHandleA。
+// 仅 Windows native exe；解释器 / WASM 维持既有 extern fn 诊断。
+
+import "ext/fastdemo";
+
+fn main() {
+    let h: i64 = fastdemo::probe_instance();
+    if (h != 0i64) {
+        print("dep_ok");
+    } else {
+        print("dep_zero");
+    }
+}

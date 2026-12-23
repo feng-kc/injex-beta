@@ -1,0 +1,12 @@
+# libs/ext 包清单：命名直通库名，dependencies 为精确版本锁定的一层依赖。
+[package.fastgdi]
+version = "0.1.0"
+dependencies = []
+
+[package.fastshell32]
+version = "0.1.0"
+dependencies = []
+
+[package.fastdemo]
+version = "0.1.0"
+dependencies = ["ext/windows/fastwinapi@0.1.0"]

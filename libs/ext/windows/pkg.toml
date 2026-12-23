@@ -1,0 +1,4 @@
+# libs/ext/windows 包清单。
+[package.fastwinapi]
+version = "0.1.0"
+dependencies = []
