@@ -5,11 +5,17 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
-### Added（绑定铺开库设计文档）
+### Added（绑定铺开库）
 
-- `EXT_LIBRARIES.md` 补两库用法：`fastshell32`（`ShellExecuteA` 打开文件/URL + SHDocVw 声明面）、
+- `EXT_LIBRARIES.md` 补两库用法：`fastshell32`（`ShellExecuteA` 打开文件/URL + SHELLEXECUTEINFOA 声明面）、
   `fastgdi`（`TextOutA`/`BeginPaint`/`EndPaint`/`GetDC`/`ReleaseDC` 窗口绘图），均由手写最小 C 头
-  经 `injex bindgen` 生成 `.ix` 源码库。
+  `libs/ext/*.h` 经 `injex bindgen` 生成 `libs/ext/*.ix` 源码库。
+- `examples/28_shellexecute.ix`（ShellExecuteA 打开 URL，`shell_ok`）、`examples/29_gditext.ix`
+  （真窗口 `WM_PAINT` 里 `TextOutA` 画 ASCII）；native 链接增补 `-lgdi32 -lshell32`。
+- bindgen 修补（逐条诊断纪律不变）：补 `long`→`i32` / `unsigned long`→`u32`（Windows LLP64）、
+  `const struct T*` 中 `struct` 关键字、定长标量数组字段展开为 `name_0..n-1` 保持 C 布局。
+
+### Added（绑定铺开库设计文档）
 
 ### Fixed（ISSUE-35 绑定生成器关闭）
 

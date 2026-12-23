@@ -1,0 +1,17 @@
+// 绑定铺开验收：import 由 fastshell32.h 生成的 fastshell32.ix，
+// 调用 ShellExecuteA 打开一个 URL；返回值 > 32 表示成功（SE_ERR_* 均 <= 32）。
+// 仅 Windows native exe 承诺实际调用；解释器 / WASM 维持既有 extern fn 诊断。
+
+import "fastshell32";
+
+fn main() {
+    let r: i64 = ShellExecuteA(
+        0i64, "open", "https://example.com", null, null, 1 // SW_SHOWNORMAL
+    );
+    print(r);
+    if (r > 32i64) {
+        print("shell_ok");
+    } else {
+        print("shell_failed");
+    }
+}

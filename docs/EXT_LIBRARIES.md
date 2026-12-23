@@ -101,28 +101,30 @@ fn main() {
 ## 6. bindgen 铺开库（fastshell32 / fastgdi）
 
 两库均由手写最小 C 头经 `injex bindgen` 生成 `.ix` 源码库，命名直通 C 原名，靠库名命名空间隔离；
-头文件与生成物同放 `libs/ext/windows/`，demo 直接 import。
+头文件与生成物同放 `libs/ext/`（单层命名，便于 `fastgdi::PAINTSTRUCT` 等限定类型拼写），
+demo 用 `--lib-path libs/ext` 直接 `import "fastgdi"` / `import "fastshell32"`。
 
 ### 6.1 fastshell32：ShellExecuteA
 
-`libs/ext/windows/fastshell32.ix` 由 `fastshell32.h` 生成，声明 `ShellExecuteA`（打开文件/URL）及
-`SHDocVw` 相关最小声明面（本轮只做声明，不依赖 shdocvw 链接）。示例见 `examples/28_shellexecute.ix`：
+`libs/ext/fastshell32.ix` 由 `fastshell32.h` 生成，声明 `ShellExecuteA`（打开文件/URL）及
+`SHELLEXECUTEINFOA` / `ShellExecuteExA` 声明面（SHDocVw 相关 COM 入口本轮只做声明，不链接）。
+示例见 `examples/28_shellexecute.ix`：
 
 ```injex
-import "ext/windows/fastshell32";
+import "fastshell32";
 
 fn main() {
-    // SW_SHOWNORMAL = 1
-    let r: i64 = fastshell32::ShellExecuteA(0i64, "open", "https://example.com", null, null, 1);
+    let r: i64 = ShellExecuteA(0i64, "open", "https://example.com", null, null, 1); // SW_SHOWNORMAL
     print(r); // > 32 表示成功
 }
 ```
 
 ### 6.2 fastgdi：窗口绘图
 
-`libs/ext/windows/fastgdi.ix` 由 `fastgdi.h` 生成，声明 `TextOutA` / `BeginPaint` / `EndPaint` /
-`GetDC` / `ReleaseDC` 与 `PAINTSTRUCT` `HDC` 句柄类型，补齐窗口内真正画字的缺口（A 系列 ASCII，
-宽字符 `TextOutW` 留挂账）。示例见 `examples/29_gditext.ix`：在 `WM_PAINT` 里 `BeginPaint` + `TextOutA`。
+`libs/ext/fastgdi.ix` 由 `fastgdi.h` 生成，声明 `TextOutA` / `BeginPaint` / `EndPaint` /
+`GetDC` / `ReleaseDC` 与 `POINT` / `RECT` / `PAINTSTRUCT` `#[repr(C)]` struct，补齐窗口内真正画字的缺口
+（A 系列 ASCII，宽字符 `TextOutW` 留挂账）。示例见 `examples/29_gditext.ix`：在 `WM_PAINT` 里
+`BeginPaint` + `TextOutA` + `EndPaint`，生成物定长数组字段展开为 `rgbReserved_0..31` 保持 C 布局。
 
 两库仅 Windows native exe 承诺实际调用；解释器 / WASM 维持既有 `extern fn` 诊断文本。
 
