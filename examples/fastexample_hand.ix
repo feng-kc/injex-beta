@@ -1,0 +1,11 @@
+// 手写等价参考声明：供 smoke 与 bindgen 生成物做语义等价对拍。
+const SCALE: i32 = 3;
+
+const MASK: i32 = 15;
+
+#[repr(C)]
+struct Pair { x: i32, y: i32 }
+
+extern fn add_pair(a: i32, b: i32) -> i32;
+
+extern fn sub_pair(a: i32, b: i32) -> i32;

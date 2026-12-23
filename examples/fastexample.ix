@@ -1,0 +1,12 @@
+// 由 injex bindgen 从 'examples/fastexample.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+
+const SCALE: i32 = 3;
+
+const MASK: i32 = 15;
+
+#[repr(C)]
+struct Pair { x: i32, y: i32 }
+
+extern fn add_pair(a: i32, b: i32) -> i32;
+
+extern fn sub_pair(a: i32, b: i32) -> i32;

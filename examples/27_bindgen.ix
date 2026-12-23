@@ -1,0 +1,28 @@
+// 绑定生成器实战：import 由 fastexample.h 生成的 fastexample.ix，
+// 使用生成库的常量与 #[repr(C)] struct，并经 LoadLibraryA/GetProcAddress
+// 调用 fastexample.c 编译出的真实 C 实现，结果与手写声明对拍一致。
+// 生成物与手写版 fastexample_hand.ix 的语义等价由 bindgen_smoke.rs 断言。
+
+import "fastexample";
+
+extern fn LoadLibraryA(path: string) -> i64;
+extern fn GetProcAddress(hmod: i64, name: string) -> fn(i32, i32) -> i32;
+extern fn FreeLibrary(hmod: i64) -> i32;
+
+fn main() {
+    // 生成库常量直通
+    let s: i32 = fastexample::SCALE;
+    let m: i32 = fastexample::MASK;
+    let p: fastexample::Pair = fastexample::Pair { x: s, y: m };
+    print(s); // 3
+    print(m); // 15
+    print(p.x + p.y); // 18
+
+    let h: i64 = LoadLibraryA("fastexample.dll");
+    if (h == 0i64) { print("load_failed"); return; }
+    let add_fn: fn(i32, i32) -> i32 = GetProcAddress(h, "add_pair");
+    let sub_fn: fn(i32, i32) -> i32 = GetProcAddress(h, "sub_pair");
+    print(add_fn(17, 25)); // 42
+    print(sub_fn(17, 25)); // -8
+    FreeLibrary(h);
+}

@@ -854,10 +854,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "injex-bindgen"
+version = "0.1.0"
+
+[[package]]
 name = "injex-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "injex-bindgen",
  "injex-codegen",
  "injex-interp",
  "injex-ir",
