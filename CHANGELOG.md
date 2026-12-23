@@ -5,6 +5,17 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（FFI 收官三账关闭）
+
+- ISSUE-32（extern 回调生命周期与 trampoline 所有权）：IR 阶段编译期检查 extern 回调形参必须是顶层
+  无捕获 `fn`，否则报中文诊断「extern 回调形参要求顶层 fn 的静态函数地址」。
+- ISSUE-33（捕获闭包过 FFI 最小面）：拍板不支持真捕获闭包直接过 ABI；`user_data` 显式上下文通路落地，
+  复用顶层 `fn` 函数值与 `IndirectCall`。
+- ISSUE-34（库内一等函数值）：支持 `fn(...) -> T` 标注、`Vec<fn>`、按索引取出与 `IndirectCall`；
+  解释/WASM 锁中文诊断「函数值仅 native 后端支持」，不进入 DLL 导出表。
+- `examples/25_fnval.ix`、`examples/26_callback_ctx.ix` 与 `ffi_finale_smoke.rs` 双向验收；
+  绑定生成器（ISSUE-35）与包管理挂账不动。
+
 ### Added（FFI 收官三账设计文档）
 
 - `LANGUAGE.md` / `FFI.md` 拍板 ISSUE-32（回调生命周期与 trampoline 所有权）、ISSUE-33（捕获闭包过 FFI
