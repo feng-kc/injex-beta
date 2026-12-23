@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（绑定生成器设计文档）
+
+- 新建 `docs/BINDGEN.md` 拍板 ISSUE-35 最小面：手写 C 头四类构造（extern fn / 基本类型 / `#define` 整数常量 /
+  `#[repr(C)]` struct）、命名直通、输出 `.ix` 源码库、条件编译/宏函数/C++ 等不支持项中文诊断与新挂账。
+
 ### Fixed（FFI 收官三账关闭）
 
 - ISSUE-32（extern 回调生命周期与 trampoline 所有权）：IR 阶段编译期检查 extern 回调形参必须是顶层
