@@ -193,6 +193,25 @@ MessageBoxA 弹窗示例见 `examples/19_extern_message_box.ix`（自动化只�
 `fastwinapi` 提供 UTF-8 ↔ UTF-16LE 库内转换函数与 W 系列 API；A 系列保留，但 WinApi 推荐 W 系列。
 解释器 / WASM 的既有诊断文本不变。
 
+### 函数值与回调上下文（ISSUE-32/33/34）
+
+`fn(参数类型...) -> 返回类型` 是合法类型，可作 `let` 标注、`Vec<fn(...)>` 元素、函数形参与返回值：
+
+```injex
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+fn main() {
+    let ops: Vec<fn(i32, i32) -> i32> = [add];
+    let f: fn(i32, i32) -> i32 = ops.get(0);
+    print(f(2, 3));
+}
+```
+
+- 顶层 `fn` 名在期望 `fn(...)` 类型的上下文里求值为静态函数指针（trampoline 存活期 = 模块存活期）。
+- 一等函数值仅语言层，不进入 DLL 导出表（导出表仍只认 `#[export] pub fn`）。
+- 过 FFI 的回调只接受顶层无捕获 `fn`；捕获状态通过显式 `user_data` 上下文指针建模，
+  不支持真捕获闭包直接过 C ABI。详见 [`FFI.md`](FFI.md) 第 6 节。
+- 函数值 / 间接调用仅 Windows native 后端支持，解释器 / WASM 维持中文诊断文本不变。
+
 ### 搜索顺序
 
 | 优先级 | 搜索根 | 示例候选（import `macro/math`） |

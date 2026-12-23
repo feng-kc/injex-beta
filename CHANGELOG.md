@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（FFI 收官三账设计文档）
+
+- `LANGUAGE.md` / `FFI.md` 拍板 ISSUE-32（回调生命周期与 trampoline 所有权）、ISSUE-33（捕获闭包过 FFI
+  最小面：`user_data` 显式上下文、不支持真捕获闭包）、ISSUE-34（库内一等函数值，纯语言层不碰导出表）。
+
 ### Added（DLL 后端实现）
 
 - `#[export] pub fn` 显式导出面与 `--dll` / `--shared` 产物目标；导出表只含显式标注函数，
