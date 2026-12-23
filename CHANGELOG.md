@@ -18,7 +18,7 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 - 新建 `docs/BACKEND.md` 拍板 DLL 语义最小面：`#[export] pub fn` 显式导出、`--dll` / `--shared` 产物、
   三端诊断、导入方向回归，以及热卸载/资源 DLL/自定义 DllMain/绑定生成器新挂账。
-- `KNOWN_ISSUES.md` 登记 ISSUE-35；挂账④（DLL 产物配置/导出表）本轮关闭。
+- `KNOWN_ISSUES.md` 登记 ISSUE-35（绑定生成器）/ ISSUE-36（DLL 热卸载/资源 DLL/自定义 DllMain）；挂账④关闭。
 
 ### Changed（WinApi 单库收敛）
 

@@ -38,7 +38,8 @@
 | ISSUE-32 | 显式 `align(N)` 属性未支持 | **开放**（`#[repr(C)]` 只按 C 规则自动排布，不覆盖默认对齐） |
 | ISSUE-33 | 带捕获的闭包传 FFI 未支持 | **开放**（仅顶层 `fn` 作为裸 C 函数指针） |
 | ISSUE-34 | Injex 内部函数值一等公民未支持 | **开放**（本轮只支持 extern 形参与 `repr(C)` 字段位置） |
-| ISSUE-35 | DLL 热卸载 / 资源 DLL / 自定义 DllMain / 绑定生成器 | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
+| ISSUE-35 | 绑定生成器（从 DLL 自动生成 `extern fn` 声明） | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
+| ISSUE-36 | DLL 热卸载 / 资源 DLL / 自定义 `DllMain` | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
 
 ---
 
@@ -655,10 +656,15 @@
 - **影响**：函数值不能作为普通 `let`/返回值/内部函数参数互传。
 - **状态/目标版本**：**开放（有意收窄）**。本轮只支持 `extern fn` 形参与 `repr(C)` 字段位置。
 
-## ISSUE-35：DLL 热卸载 / 资源 DLL / 自定义 DllMain / 绑定生成器
+## ISSUE-35：绑定生成器（从 DLL 自动生成 `extern fn` 声明）
+
+- **影响**：从 DLL 导出表自动生成 `extern fn` 声明的绑定工具未支持；当前需手写 `extern fn`。
+- **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
+
+## ISSUE-36：DLL 热卸载 / 资源 DLL / 自定义 `DllMain`
 
 - **影响**：动态库只支持最小 `#[export] pub fn` + `--dll` 产物；不支持热卸载/重载、资源 DLL、
-  自定义 `DllMain`、从 DLL 自动生成 `extern fn` 绑定。
+  自定义 `DllMain`（默认入口库内固定）。
 - **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
 
 ## 备注

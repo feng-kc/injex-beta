@@ -61,4 +61,5 @@ injex build examples/24_dll.ix --shared -o add.dll
 ## 6. 挂账状态
 
 - 挂账④（DLL 产物配置/导出表）：**本轮关闭**。
-- ISSUE-32/33/34、包管理格式：保持不动。
+- ISSUE-35（绑定生成器）、ISSUE-36（热卸载/资源 DLL/自定义 DllMain）：**开放**。
+- ISSUE-32/33/34、包管理格式：保持不动（本轮不动）。
