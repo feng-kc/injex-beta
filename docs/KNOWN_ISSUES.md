@@ -39,7 +39,7 @@
 | ISSUE-33 | 带捕获的闭包传 FFI 未支持 | **已修复**（`user_data` 显式上下文通路，不支持真捕获闭包直接过 ABI） |
 | ISSUE-34 | Injex 内部函数值一等公民未支持 | **已修复**（一等函数值 + `Vec<fn>` + `IndirectCall`，纯语言层） |
 | ISSUE-35 | 绑定生成器（从 DLL 自动生成 `extern fn` 声明） | **已修复**（最小 C 头 → `.ix` 源码库，见 `BINDGEN.md`） |
-| ISSUE-36 | DLL 热卸载 / 资源 DLL / 自定义 `DllMain` | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
+| ISSUE-36 | DLL 热卸载 / 资源 DLL（DllMain 子账已拆半关闭） | **开放**（剩余范围，见 `BACKEND.md`） |
 | ISSUE-37 | bindgen 扩展（typedef 链 / enum / 函数指针 typedef / 位域诊断） | **已修复**（本批增量关闭，见 `BINDGEN.md`） |
 | ISSUE-39 | bindgen 完整 C 预处理器 / C++ 类模板 / 自动语义化命名 / union / 位域 / 变长参数 | **开放**（长线挂账，见 `BINDGEN.md`） |
 | ISSUE-38 | 嵌套递归依赖 / 中央仓库网络拉取 / 语义化版本约束求解 / 预编译分发 | **开放**（包管理最小面外，见 `PACKAGE.md`） |
@@ -670,11 +670,12 @@
   （extern 函数声明、基本类型、`#define` 整数常量、可映射 struct），命名直通 C 原名，输出 `.ix` 源码库；
   条件编译 / 函数式宏 / C++ / 复杂声明逐条中文诊断。详见 `BINDGEN.md`。
 
-## ISSUE-36：DLL 热卸载 / 资源 DLL / 自定义 `DllMain`
+## ISSUE-36：DLL 热卸载 / 资源 DLL ✅ 已拆账（DllMain 子账关闭）
 
-- **影响**：动态库只支持最小 `#[export] pub fn` + `--dll` 产物；不支持热卸载/重载、资源 DLL、
-  自定义 `DllMain`（默认入口库内固定）。
-- **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
+- **影响**：动态库仅支持最小 `#[export] pub fn` + `--dll` 产物；热卸载/重载、资源 DLL 未支持。
+- **状态/目标版本**：**开放（剩余范围）**。DllMain 子账已关闭：`#[export] pub fn DllMain(i64,u32,i64)->i32`
+  可替换库内默认返回 TRUE 入口，签名校验 + 依赖面仅 `KERNEL32.dll`，见 `BACKEND.md` 第 5 节与
+  `examples/32_inject.ix`。热卸载/重载、资源 DLL 继续挂账。
 
 ## ISSUE-37：bindgen 扩展（typedef 链 / enum / 函数指针 typedef / 位域诊断）✅ 已修复
 

@@ -5,6 +5,16 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（ISSUE-36 拆半：DllMain 子账关闭）
+
+- 支持 `#[export] pub fn DllMain(hinst: i64, reason: u32, reserved: i64) -> i32` 替换库内默认入口
+  （用户不写时合成返回 TRUE 的默认 DllMain）；签名不符报中文诊断。
+- DLL 依赖面实测仅 `KERNEL32.dll`，`--dll` 链接选项保持 `-shared` 不追加多余库。
+- `examples/32_inject.ix`：`DLL_PROCESS_ATTACH` 写标记文件（遵循 loader lock 纪律），本机
+  CreateProcess + 远程线程注入手测通过（`injex-injected`）；CI 走导出表/依赖面断言。
+- `dllmain_smoke.rs` 覆盖导出表、默认入口回归、依赖面、签名诊断与三端 `--dll` 文本锁。
+- ISSUE-36 剩余热卸载/资源 DLL 继续挂账。
+
 ### Added（注入实战节拍板）
 
 - `docs/BACKEND.md` 第 5 节拍板 DllMain 语义（用户 `#[export]` 替换默认返回 TRUE 入口）、
