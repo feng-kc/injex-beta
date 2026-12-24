@@ -842,7 +842,8 @@ fn record_result_type(instr: &Instr, value_types: &mut HashMap<VarId, IrType>) {
         Instr::Load { id, ty, .. }
         | Instr::Bin { id, ty, .. }
         | Instr::Unary { id, ty, .. }
-        | Instr::FieldLoad { id, ty, .. } => Some((*id, ty.clone())),
+        | Instr::FieldLoad { id, ty, .. }
+        | Instr::PtrFromStruct { id, ty, .. } => Some((*id, ty.clone())),
         Instr::Call { id: Some(id), ty, .. } if *ty != IrType::Void => Some((*id, ty.clone())),
         Instr::IndirectCall { id: Some(id), ty, .. } if *ty != IrType::Void => Some((*id, ty.clone())),
         Instr::StructNew { id, struct_id, .. } => Some((*id, IrType::Struct(*struct_id))),
@@ -1483,6 +1484,10 @@ fn lower_instr<'ctx>(
             )?;
             let item = lower_operand(ctx, item, values, string_ptrs)?;
             builder.build_store(slot, item).map_err(builder_err)?;
+        }
+        Instr::PtrFromStruct { id, val, .. } => {
+            let v = lower_operand(ctx, val, values, string_ptrs)?;
+            values.insert(*id, v);
         }
         Instr::Cast { id, op, val } => {
             use injex_ir::CastOp;

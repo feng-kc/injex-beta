@@ -1284,6 +1284,7 @@ fn encode_instr(
     match instr {
         Instr::FuncAddr { .. } => return Err(err("函数值仅 native 后端支持")),
         Instr::IndirectCall { .. } => return Err(err("间接调用仅 native 后端支持")),
+        Instr::PtrFromStruct { .. } => return Err(err("指针重解释仅 native 后端支持")),
         Instr::Alloca { .. } => {}
         Instr::Store { ptr, val } => {
             lower_operand(val, locals, sink)?;

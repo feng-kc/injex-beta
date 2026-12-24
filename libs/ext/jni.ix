@@ -1,0 +1,49 @@
+// 由 injex bindgen 从 'libs/ext/jni.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+// 手写复核：JNIInvokeInterface/JNINativeInterface 被调用槽位升级为 fn(...) 签名；槽位偏移依据 D:/Java25/include/jni.h。
+
+const JNI_OK: i32 = 0;
+
+const JNI_EDETACHED: i32 = -2;
+
+const JNI_VERSION_1_8: i32 = 65544;
+
+const JNI_VERSION_21: i32 = 65556;
+
+#[repr(C)]
+struct JNIInvokeInterface { slot0: i64, slot1: i64, slot2: i64, DestroyJavaVM: fn(*mut JavaVMSlot) -> i32, AttachCurrentThread: fn(*mut JavaVMSlot, *mut JNIEnvSlot, *mut u8) -> i32, DetachCurrentThread: fn(*mut JavaVMSlot) -> i32, GetEnv: fn(*mut JavaVMSlot, *mut JNIEnvSlot, i32) -> i32, AttachCurrentThreadAsDaemon: i64 }
+
+#[repr(C)]
+struct JNINativeInterface { slot0: i64, slot1: i64, slot2: i64, slot3: i64, slot4: i64, slot5: i64, slot6: fn(*mut JNIEnvObject, *const u8) -> i64, slot7: i64, slot8: i64, slot9: i64, slot10: i64, slot11: i64, slot12: i64, slot13: i64, slot14: i64, slot15: i64, slot16: i64, slot17: i64, slot18: i64, slot19: i64, slot20: i64, slot21: i64, slot22: i64, slot23: fn(*mut JNIEnvObject, i64) -> i32, slot24: i64, slot25: i64, slot26: i64, slot27: i64, slot28: i64, slot29: i64, slot30: i64, slot31: fn(*mut JNIEnvObject, i64) -> i64, slot32: i64, slot33: fn(*mut JNIEnvObject, i64, *const u8, *const u8) -> i64, slot34: i64, slot35: i64, slot36: i64, slot37: i64, slot38: i64, slot39: i64, slot40: i64, slot41: i64, slot42: i64, slot43: i64, slot44: i64, slot45: i64, slot46: i64, slot47: i64, slot48: i64, slot49: i64, slot50: i64, slot51: i64, slot52: i64, slot53: i64, slot54: i64, slot55: i64, slot56: i64, slot57: i64, slot58: i64, slot59: i64, slot60: i64, slot61: fn(*mut JNIEnvObject, i64, i64, i64) -> i32, slot62: i64, slot63: i64, slot64: i64, slot65: i64, slot66: i64, slot67: i64, slot68: i64, slot69: i64, slot70: i64, slot71: i64, slot72: i64, slot73: i64, slot74: i64, slot75: i64, slot76: i64, slot77: i64, slot78: i64, slot79: i64, slot80: i64, slot81: i64, slot82: i64, slot83: i64, slot84: i64, slot85: i64, slot86: i64, slot87: i64, slot88: i64, slot89: i64, slot90: i64, slot91: i64, slot92: i64, slot93: i64, slot94: i64, slot95: i64, slot96: i64, slot97: i64, slot98: i64, slot99: i64, slot100: i64, slot101: i64, slot102: i64, slot103: i64, slot104: i64, slot105: i64, slot106: i64, slot107: i64, slot108: i64, slot109: i64, slot110: i64, slot111: i64, slot112: i64, slot113: i64, slot114: i64, slot115: i64, slot116: i64, slot117: i64, slot118: i64, slot119: i64, slot120: i64, slot121: i64, slot122: i64, slot123: i64, slot124: i64, slot125: i64, slot126: i64, slot127: i64, slot128: i64, slot129: i64, slot130: i64, slot131: i64, slot132: i64, slot133: i64, slot134: i64, slot135: i64, slot136: i64, slot137: i64, slot138: i64, slot139: i64, slot140: i64, slot141: i64, slot142: i64, slot143: i64, slot144: fn(*mut JNIEnvObject, i64, *const u8, *const u8) -> i64, slot145: fn(*mut JNIEnvObject, i64, i64) -> i64, slot146: i64, slot147: i64, slot148: i64, slot149: i64, slot150: i64, slot151: i64, slot152: i64, slot153: i64, slot154: i64, slot155: i64, slot156: i64, slot157: i64, slot158: i64, slot159: i64, slot160: i64, slot161: i64, slot162: i64, slot163: i64, slot164: i64, slot165: i64, slot166: i64, slot167: fn(*mut JNIEnvObject, *const u8) -> i64 }
+
+#[repr(C)]
+struct JavaVMObject { functions: JNIInvokeInterface }
+
+#[repr(C)]
+struct JavaVMSlot { vmobj: JavaVMObject }
+
+#[repr(C)]
+struct JNIEnvObject { functions: JNINativeInterface }
+
+#[repr(C)]
+struct JNIEnvSlot { envobj: JNIEnvObject }
+
+#[repr(C)]
+struct CountSlot { value: i64 }
+
+extern fn JNI_GetCreatedJavaVMs(vmBuf: *mut JavaVMSlot, len: i64, nVMs: *mut CountSlot) -> i32;
+
+// 手写复核：占位 stub 与槽位零构造器（被调用槽位由 JVM 运行时覆写）
+fn _jni_stub_destroy(v: *mut JavaVMSlot) -> i32 { return 0; }
+fn _jni_stub_attach(v: *mut JavaVMSlot, e: *mut JNIEnvSlot, a: *mut u8) -> i32 { return 0; }
+fn _jni_stub_detach(v: *mut JavaVMSlot) -> i32 { return 0; }
+fn _jni_stub_getenv(v: *mut JavaVMSlot, e: *mut JNIEnvSlot, ver: i32) -> i32 { return 0; }
+fn _jni_stub_findclass(e: *mut JNIEnvObject, n: *const u8) -> i64 { return 0i64; }
+fn _jni_stub_delref(e: *mut JNIEnvObject, o: i64) -> i32 { return 0; }
+fn _jni_stub_getobjcls(e: *mut JNIEnvObject, o: i64) -> i64 { return 0i64; }
+fn _jni_stub_getmethodid(e: *mut JNIEnvObject, c: i64, n: *const u8, s: *const u8) -> i64 { return 0i64; }
+fn _jni_stub_callvoid(e: *mut JNIEnvObject, o: i64, m: i64, a: i64) -> i32 { return 0; }
+fn _jni_stub_getsfid(e: *mut JNIEnvObject, c: i64, n: *const u8, s: *const u8) -> i64 { return 0i64; }
+fn _jni_stub_getsof(e: *mut JNIEnvObject, c: i64, f: i64) -> i64 { return 0i64; }
+fn _jni_stub_newstrutf(e: *mut JNIEnvObject, v: *const u8) -> i64 { return 0i64; }
+fn zero_java_vm() -> JavaVMSlot { return JavaVMSlot { vmobj: JavaVMObject { functions: JNIInvokeInterface { slot0: 0i64, slot1: 0i64, slot2: 0i64, DestroyJavaVM: _jni_stub_destroy, AttachCurrentThread: _jni_stub_attach, DetachCurrentThread: _jni_stub_detach, GetEnv: _jni_stub_getenv, AttachCurrentThreadAsDaemon: 0i64 } } } ; }
+fn zero_jni_env() -> JNIEnvSlot { return JNIEnvSlot { envobj: JNIEnvObject { functions: JNINativeInterface { slot0: 0i64, slot1: 0i64, slot2: 0i64, slot3: 0i64, slot4: 0i64, slot5: 0i64, slot6: _jni_stub_findclass, slot7: 0i64, slot8: 0i64, slot9: 0i64, slot10: 0i64, slot11: 0i64, slot12: 0i64, slot13: 0i64, slot14: 0i64, slot15: 0i64, slot16: 0i64, slot17: 0i64, slot18: 0i64, slot19: 0i64, slot20: 0i64, slot21: 0i64, slot22: 0i64, slot23: _jni_stub_delref, slot24: 0i64, slot25: 0i64, slot26: 0i64, slot27: 0i64, slot28: 0i64, slot29: 0i64, slot30: 0i64, slot31: _jni_stub_getobjcls, slot32: 0i64, slot33: _jni_stub_getmethodid, slot34: 0i64, slot35: 0i64, slot36: 0i64, slot37: 0i64, slot38: 0i64, slot39: 0i64, slot40: 0i64, slot41: 0i64, slot42: 0i64, slot43: 0i64, slot44: 0i64, slot45: 0i64, slot46: 0i64, slot47: 0i64, slot48: 0i64, slot49: 0i64, slot50: 0i64, slot51: 0i64, slot52: 0i64, slot53: 0i64, slot54: 0i64, slot55: 0i64, slot56: 0i64, slot57: 0i64, slot58: 0i64, slot59: 0i64, slot60: 0i64, slot61: _jni_stub_callvoid, slot62: 0i64, slot63: 0i64, slot64: 0i64, slot65: 0i64, slot66: 0i64, slot67: 0i64, slot68: 0i64, slot69: 0i64, slot70: 0i64, slot71: 0i64, slot72: 0i64, slot73: 0i64, slot74: 0i64, slot75: 0i64, slot76: 0i64, slot77: 0i64, slot78: 0i64, slot79: 0i64, slot80: 0i64, slot81: 0i64, slot82: 0i64, slot83: 0i64, slot84: 0i64, slot85: 0i64, slot86: 0i64, slot87: 0i64, slot88: 0i64, slot89: 0i64, slot90: 0i64, slot91: 0i64, slot92: 0i64, slot93: 0i64, slot94: 0i64, slot95: 0i64, slot96: 0i64, slot97: 0i64, slot98: 0i64, slot99: 0i64, slot100: 0i64, slot101: 0i64, slot102: 0i64, slot103: 0i64, slot104: 0i64, slot105: 0i64, slot106: 0i64, slot107: 0i64, slot108: 0i64, slot109: 0i64, slot110: 0i64, slot111: 0i64, slot112: 0i64, slot113: 0i64, slot114: 0i64, slot115: 0i64, slot116: 0i64, slot117: 0i64, slot118: 0i64, slot119: 0i64, slot120: 0i64, slot121: 0i64, slot122: 0i64, slot123: 0i64, slot124: 0i64, slot125: 0i64, slot126: 0i64, slot127: 0i64, slot128: 0i64, slot129: 0i64, slot130: 0i64, slot131: 0i64, slot132: 0i64, slot133: 0i64, slot134: 0i64, slot135: 0i64, slot136: 0i64, slot137: 0i64, slot138: 0i64, slot139: 0i64, slot140: 0i64, slot141: 0i64, slot142: 0i64, slot143: 0i64, slot144: _jni_stub_getsfid, slot145: _jni_stub_getsof, slot146: 0i64, slot147: 0i64, slot148: 0i64, slot149: 0i64, slot150: 0i64, slot151: 0i64, slot152: 0i64, slot153: 0i64, slot154: 0i64, slot155: 0i64, slot156: 0i64, slot157: 0i64, slot158: 0i64, slot159: 0i64, slot160: 0i64, slot161: 0i64, slot162: 0i64, slot163: 0i64, slot164: 0i64, slot165: 0i64, slot166: 0i64, slot167: _jni_stub_newstrutf } } } ; }
