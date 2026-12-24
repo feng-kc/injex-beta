@@ -1,0 +1,27 @@
+// bindgen 扩展验收（ISSUE-37）：import 由 fastsort.h 生成的 fastsort.ix，
+// 使用生成库 enum 常量与函数指针 typedef，经 GetProcAddress 调用 fastsort.c 的
+// qsort 风格比较回调，验证「enum + 函数指针 typedef」全链路。
+// 仅 Windows native exe；解释/WASM 维持既有 extern fn 诊断。
+
+import "fastsort";
+
+extern fn LoadLibraryA(path: string) -> i64;
+extern fn GetProcAddress(hmod: i64, name: string) -> fn(i32, i32, i32, fn(i32, i32) -> i32) -> i32;
+extern fn FreeLibrary(hmod: i64) -> i32;
+
+fn cmp_asc(a: i32, b: i32) -> i32 {
+    if (a < b) { return -1; }
+    if (a > b) { return 1; }
+    return 0;
+}
+
+fn main() {
+    let asc: i32 = fastsort::SORT_ASC;
+    let desc: i32 = fastsort::SORT_DESC;
+    let h: i64 = LoadLibraryA("fastsort.dll");
+    if (h == 0i64) { print("load_failed"); return; }
+    let sort_two_fn: fn(i32, i32, i32, fn(i32, i32) -> i32) -> i32 = GetProcAddress(h, "sort_two");
+    print(sort_two_fn(3, 9, asc, cmp_asc));  // 3
+    print(sort_two_fn(3, 9, desc, cmp_asc)); // 9
+    FreeLibrary(h);
+}

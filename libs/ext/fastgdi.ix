@@ -1,4 +1,4 @@
-// 由 injex bindgen 从 'libs/ext/windows/fastgdi.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+// 由 injex bindgen 从 'libs/ext/fastgdi.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
 
 const TRANSPARENT: i32 = 1;
 

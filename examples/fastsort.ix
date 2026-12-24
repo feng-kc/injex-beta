@@ -1,0 +1,9 @@
+// 由 injex bindgen 从 'examples/fastsort.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+
+const SORT_ASC: i32 = 0;
+
+const SORT_DESC: i32 = 1;
+
+type CompareFn = fn(i32, i32) -> i32;
+
+extern fn sort_two(a: i32, b: i32, order: u32, cmp: fn(i32, i32) -> i32) -> i32;

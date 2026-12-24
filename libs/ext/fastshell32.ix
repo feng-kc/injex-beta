@@ -1,4 +1,4 @@
-// 由 injex bindgen 从 'libs/ext/windows/fastshell32.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
+// 由 injex bindgen 从 'libs/ext/fastshell32.h' 生成；命名直通 C 原名，靠库名命名空间隔离。
 
 const SW_HIDE: i32 = 0;
 
