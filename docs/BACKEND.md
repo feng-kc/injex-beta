@@ -51,16 +51,39 @@ injex build examples/24_dll.ix --shared -o add.dll
 一期已能通过 `extern fn` + `LoadLibraryA` / `GetProcAddress` 加载外部 DLL 并调用。
 本轮只做回归对拍：双向验证“出 DLL + 进 DLL”，不新增动态加载语法糖或绑定生成器。
 
-## 5. 明确不做（新挂账）
+## 5. 注入实战节拍板（ISSUE-36 拆半：DllMain 先行）
+
+### 5.1 DllMain 语义
+
+- 支持 `#[export] pub fn DllMain(hinst: i64, reason: u32, reserved: i64) -> i32`：
+  导出表含 `DllMain`，由 CRT 入口在 `DLL_PROCESS_ATTACH(=1)` 等时机调用；返回值即 `BOOL`（1=TRUE）。
+- 用户**不写** `DllMain` 时，库内合成默认入口（返回 TRUE=1），保证导出表始终含 `DllMain`。
+- 用户**写了** `DllMain` 则替换默认入口（INJECT 实战落点：在 `reason==1` 时写标记文件）。
+- 签名不符报中文诊断（含行号）：`DllMain 签名须为 fn(i64, u32, i64) -> i32`。
+
+### 5.2 Windows 纪律（明确不做）
+
+- `DllMain` 内遵循 Windows loader lock 纪律：**不调用** `LoadLibrary` / `LoadLibraryEx` /
+  `CreateProcess` / `MessageBoxW` 等可能触发 loader 重入或阻塞的 API；仅做轻量标记写入。
+- 注入器（CreateProcess + 远程线程）是宿主侧手测工具，不进 CI；CI 无桌面走 skip + 导出表断言。
+
+### 5.3 产物依赖检查（实测结论）
+
+实测基线（`examples/24_dll.ix --dll`，`dumpbin /DEPENDENTS`）：仅 `KERNEL32.dll`，
+导出表仅 `#[export] pub fn`（`add`）。允许依赖面：`KERNEL32.dll`（CRT 基础运行所需），
+不得出现额外 DLL（如 `USER32`/`GDI32`/`SHELL32`）；链接选项仅 `-shared`，
+不为 DLL 追加 `-luser32/-lgdi32/-lshell32`（那三项只给 Exe）。release 体检以 dumpbin 断言该面。
+
+## 6. 明确不做（继续挂账）
 
 - DLL 热卸载 / 重载（FreeLibrary 后的状态与重入语义）。
 - 资源 DLL（版本资源、对话框/图标表）。
-- 自定义 `DllMain` 入口（默认入口库内固定）。
-- 绑定生成器（从 DLL 自动生成 `extern fn` 声明）。
+- 绑定生成器（已由 ISSUE-35 关闭，见 `BINDGEN.md`）。
 
-## 6. 挂账状态
+## 7. 挂账状态
 
 - 挂账④（DLL 产物配置/导出表）：**本轮关闭**。
-- ISSUE-35（绑定生成器）、ISSUE-36（热卸载/资源 DLL/自定义 DllMain）：**开放**。
+- ISSUE-35（绑定生成器）：已关闭；ISSUE-36 拆半：**DllMain 子账本轮关闭**，
+  热卸载/资源 DLL 继续挂 ISSUE-36。
 - ISSUE-32/33/34：FFI 收官轮已关闭；显式 `align(N)` 仍不做。
-- 包管理格式：保持不动。
+- 包管理格式：已关闭（ISSUE-37/38/39 见对应文档）。

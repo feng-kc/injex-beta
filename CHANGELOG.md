@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（注入实战节拍板）
+
+- `docs/BACKEND.md` 第 5 节拍板 DllMain 语义（用户 `#[export]` 替换默认返回 TRUE 入口）、
+  Windows loader lock 纪律、产物依赖面实测结论（仅 `KERNEL32.dll`）。
+
 ### Fixed（ISSUE-37 bindgen 扩展关闭）
 
 - bindgen 按 a→d 逐条落地：typedef 链展开、enum 整数常量（`const`）、函数指针 typedef
