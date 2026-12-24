@@ -209,7 +209,7 @@ fn parse_type(
             _ => break,
         }
     }
-    let is_void = base_words.iter().any(|w| w == "void");
+    let is_void = base_words.iter().any(|w| w == "void") && ptr_const.is_none();
     let base = if let Some(mapped) = map_base_type(&base_words) {
         mapped.to_owned()
     } else if base_words.len() == 1 && known_structs.contains(&base_words[0]) {
@@ -352,6 +352,23 @@ fn parse_enum(toks: &[Tok], pos: &mut usize, line: usize) -> Result<Vec<String>,
     Ok(out)
 }
 
+/// 探测 `typedef <ret> (*<alias>)(...)` 形态（函数指针 typedef）。
+fn is_fn_ptr_typedef(toks: &[Tok], start: usize) -> bool {
+    let mut i = start;
+    while i < toks.len() && !matches!(toks[i].kind, TokKind::Sym(';')) {
+        if matches!(toks[i].kind, TokKind::Sym('('))
+            && matches!(toks.get(i + 1).map(|t| &t.kind), Some(TokKind::Sym('*')))
+            && matches!(toks.get(i + 2).map(|t| &t.kind), Some(TokKind::Ident(_)))
+            && matches!(toks.get(i + 3).map(|t| &t.kind), Some(TokKind::Sym(')')))
+            && matches!(toks.get(i + 4).map(|t| &t.kind), Some(TokKind::Sym('(')))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn parse_typedef(
     toks: &[Tok],
     pos: &mut usize,
@@ -359,6 +376,44 @@ fn parse_typedef(
     typedefs: &mut std::collections::HashMap<String, String>,
     line: usize,
 ) -> Result<Option<String>, BindgenError> {
+    if is_fn_ptr_typedef(toks, *pos) {
+        // `typedef <ret> (*<alias>)(<params>);` → `type <alias> = fn(<params>) -> <ret>;`
+        let (ret_ty, is_void) = parse_type(toks, pos, known_structs, typedefs, line)?;
+        if is_void {
+            return Err(BindgenError { line, message: "函数指针返回类型不能是 void（请用 void*）".to_owned() });
+        }
+        expect_sym(toks, pos, '(', line)?;
+        expect_sym(toks, pos, '*', line)?;
+        let alias = expect_ident(toks, pos, line)?;
+        expect_sym(toks, pos, ')', line)?;
+        expect_sym(toks, pos, '(', line)?;
+        let mut params: Vec<String> = Vec::new();
+        if !matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym(')'))) {
+            loop {
+                let pline = toks.get(*pos).map(|t| t.line).unwrap_or(line);
+                let (pty, pvoid) = parse_type(toks, pos, known_structs, typedefs, pline)?;
+                if pvoid {
+                    return Err(BindgenError { line: pline, message: "void 不能作为参数类型".to_owned() });
+                }
+                params.push(pty);
+                // 可选形参名
+                if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Ident(_))) {
+                    *pos += 1;
+                }
+                if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym(','))) {
+                    *pos += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        expect_sym(toks, pos, ')', line)?;
+        expect_sym(toks, pos, ';', line)?;
+        let fn_ty = format!("fn({}) -> {}", params.join(", "), ret_ty);
+        let decl = format!("type {} = {};", alias, fn_ty);
+        typedefs.insert(alias, fn_ty);
+        return Ok(Some(decl));
+    }
     let (ty, is_void) = parse_type(toks, pos, known_structs, typedefs, line)?;
     if is_void {
         return Err(BindgenError { line, message: "typedef 不能是 void".to_owned() });
@@ -405,6 +460,11 @@ fn parse_struct(
             for idx in 0..count {
                 fields.push(format!("{}_{}: {}", fname, idx, ty));
             }
+        } else if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym(':'))) {
+            return Err(BindgenError {
+                line: fline,
+                message: "位域请手写声明".to_owned(),
+            });
         } else {
             expect_sym(toks, pos, ';', fline)?;
             fields.push(format!("{}: {}", fname, ty));
@@ -503,7 +563,9 @@ pub fn generate(header: &str, source_name: &str) -> Result<String, BindgenError>
                 match kw.as_str() {
                     "typedef" => {
                         pos += 1;
-                        parse_typedef(&toks, &mut pos, &known_structs, &mut typedefs, line)?;
+                        if let Some(decl) = parse_typedef(&toks, &mut pos, &known_structs, &mut typedefs, line)? {
+                            out.push(decl);
+                        }
                     }
                     "enum" => {
                         out.extend(parse_enum(&toks, &mut pos, line)?);
@@ -640,6 +702,20 @@ mod tests {
         assert!(out.contains("const FLAG_B: i32 = 1;"), "{}", out);
         let err = generate("enum E { X = 1.5 };\n", "e.h").unwrap_err();
         assert!(err.message.contains("仅支持整数枚举常量"), "{}", err.message);
+    }
+
+    #[test]
+    fn fn_ptr_typedef_and_bitfield_diagnostic() {
+        let header = r#"
+            typedef int (*Cmp)(const void *a, const void *b);
+            int qsort(void *base, unsigned int n, Cmp cmp);
+        "#;
+        let out = generate(header, "q.h").unwrap();
+        assert!(out.contains("type Cmp = fn(*const u8, *const u8) -> i32;"), "{}", out);
+        assert!(out.contains("extern fn qsort(base: *mut u8, n: u32, cmp: fn(*const u8, *const u8) -> i32) -> i32;"), "{}", out);
+        let err = generate("struct F { int a : 3; };\n", "f.h").unwrap_err();
+        assert!(err.message.contains("位域请手写声明"), "{}", err.message);
+        assert_eq!(err.line, 1);
     }
 
     #[test]
