@@ -1,0 +1,94 @@
+// 史诗轮 1（路线 B）：注入 javaw.exe → 附着 JVM → JNI 反射调
+// System.out.println("injex-in-jvm")，并断言 JNI_GetCreatedJavaVMs 返回 1 个 VM。
+// 仅 Windows native --dll；解释器/WASM 维持 --dll 诊断锁定；仅 localhost 测试用途。
+// JNI 双层句柄（JavaVM_ → functions → JNIInvokeInterface_）与槽位见
+// libs/ext/jni.h + libs/ext/jni.ix + docs/MC_INJECT.md。
+
+import "jni";
+
+extern fn GetModuleHandleA(name: *const u8) -> i64;
+extern fn GetProcAddress(hmod: i64, name: string) -> fn(*mut jni::JavaVMSlot, i64, *mut jni::CountSlot) -> i32;
+extern fn CreateThread(
+    sec: *const u8, stack: i64, start: fn(i64) -> i32,
+    param: i64, flags: u32, tid: *mut u32
+) -> i64;
+extern fn CreateFileA(
+    name: *const u8, access: u32, share: u32,
+    sec: *const u8, disposition: u32, flags: u32, template: i64
+) -> i64;
+extern fn WriteFile(hfile: i64, buf: *const u8, len: i32, written: *mut u32, overlapped: *const u8) -> i32;
+extern fn CloseHandle(hfile: i64) -> i32;
+extern fn Sleep(ms: u32);
+
+#[export]
+pub fn DllMain(hinst: i64, reason: u32, reserved: i64) -> i32 {
+    if (reason == 1) { // DLL_PROCESS_ATTACH：仅起工作线程，避开 loader lock
+        CreateThread(null, 0i64, jvm_attach_worker, 0i64, 0, null);
+    }
+    return 1; // TRUE
+}
+
+fn write_marker(text: string) {
+    // GENERIC_WRITE=1073741824, CREATE_ALWAYS=2
+    let h: i64 = CreateFileA("C://Windows//Temp//injex_jvm_attach.marker", 1073741824, 0, null, 2, 0, 0i64);
+    if (h != -1i64) {
+        WriteFile(h, text, strlen(text), null, null);
+        CloseHandle(h);
+    }
+}
+
+fn jvm_attach_worker(param: i64) -> i32 {
+    // jvm.dll 由 jli.dll 延迟加载，轮询等待其出现（最多 ~5s）。
+    let jvm: i64 = 0i64;
+    let tries: i32 = 0;
+    while (jvm == 0i64 && tries < 100) {
+        jvm = GetModuleHandleA("jvm.dll");
+        if (jvm == 0i64) { Sleep(50); }
+        tries = tries + 1;
+    }
+    if (jvm == 0i64) { write_marker("no_jvm"); return 0; }
+
+    let get_vms: fn(*mut jni::JavaVMSlot, i64, *mut jni::CountSlot) -> i32 =
+        GetProcAddress(jvm, "JNI_GetCreatedJavaVMs");
+    let vm: jni::JavaVMSlot = jni::zero_java_vm();
+    let count: jni::CountSlot = jni::CountSlot { value: 0i64 };
+    let rc: i32 = get_vms(vm, 1, count);
+    if (rc != jni::JNI_OK || count.value != 1i64) {
+        write_marker("vm_count_fail");
+        return 0;
+    }
+
+    let vfn: jni::JNIInvokeInterface = vm.vmobj.functions;
+    let env: jni::JNIEnvSlot = jni::zero_jni_env();
+    let attach: fn(*mut jni::JavaVMSlot, *mut jni::JNIEnvSlot, *mut u8) -> i32 =
+        vfn.AttachCurrentThread;
+    let aret: i32 = attach(vm, env, null);
+    if (aret != jni::JNI_OK) { write_marker("attach_fail"); return 0; }
+
+    let e: jni::JNINativeInterface = env.envobj.functions;
+    let env_obj: *mut jni::JNIEnvObject = env.envobj;
+    let find_class: fn(*mut jni::JNIEnvObject, *const u8) -> i64 = e.slot6;
+    let get_sfid: fn(*mut jni::JNIEnvObject, i64, *const u8, *const u8) -> i64 = e.slot144;
+    let get_sof: fn(*mut jni::JNIEnvObject, i64, i64) -> i64 = e.slot145;
+    let new_str: fn(*mut jni::JNIEnvObject, *const u8) -> i64 = e.slot167;
+    let get_obj_cls: fn(*mut jni::JNIEnvObject, i64) -> i64 = e.slot31;
+    let get_mid: fn(*mut jni::JNIEnvObject, i64, *const u8, *const u8) -> i64 = e.slot33;
+    let call_void: fn(*mut jni::JNIEnvObject, i64, i64, i64) -> i32 = e.slot61;
+    let del_ref: fn(*mut jni::JNIEnvObject, i64) -> i32 = e.slot23;
+
+    let sys_cls: i64 = find_class(env_obj, "java/lang/System");
+    let out_fid: i64 = get_sfid(env_obj, sys_cls, "out", "Ljava/io/PrintStream;");
+    let out_obj: i64 = get_sof(env_obj, sys_cls, out_fid);
+    let msg: i64 = new_str(env_obj, "injex-in-jvm");
+    let ps_cls: i64 = get_obj_cls(env_obj, out_obj);
+    let println_mid: i64 = get_mid(env_obj, ps_cls, "println", "(Ljava/lang/String;)V");
+    call_void(env_obj, out_obj, println_mid, msg);
+
+    del_ref(env_obj, msg);
+    del_ref(env_obj, sys_cls);
+    del_ref(env_obj, ps_cls);
+    let detach: fn(*mut jni::JavaVMSlot) -> i32 = vfn.DetachCurrentThread;
+    detach(vm);
+    write_marker("injex-in-jvm");
+    return 0;
+}

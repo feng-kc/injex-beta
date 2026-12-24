@@ -5,6 +5,20 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（MC 史诗轮 1 编译器真 bug）
+
+- `collect_struct_infos_with_customs` 改两遍收集，允许前向/互引用 struct（JNI 函数表与句柄槽）。
+- 新增 `Instr::PtrFromStruct`：`coerce_operand` 的 `Struct→Ptr` 句柄重定型为指针，
+  避免 `copy_if_struct` 误做结构体拷贝；WASM 报「指针重解释仅 native 后端支持」。
+
+### Added（MC 史诗轮 1：JVM 附着）
+
+- `docs/MC_INJECT.md` 拍板路线 B 架构、localhost 红线、JNI 双层句柄槽位依据（JDK 25 `jni.h`）与手测记录。
+- `libs/ext/jni.h` + `jni_review.py` + `jni.ix`：最小 JNI 头 bindgen 生成 + 手写复核函数指针槽位。
+- `examples/33_jvm_attach.ix`：注入 javaw.exe → `JNI_GetCreatedJavaVMs` 断言 nVMs=1 →
+  `AttachCurrentThread` → JNI 反射 `System.out.println("injex-in-jvm")`，本机实测通过。
+- `mc_jvm_attach_smoke.rs`：导出表/DllMain、依赖面仅 KERNEL32.dll、三端 `--dll` 诊断锁、jni 头幂等。
+
 ### Fixed（ISSUE-36 拆半：DllMain 子账关闭）
 
 - 支持 `#[export] pub fn DllMain(hinst: i64, reason: u32, reserved: i64) -> i32` 替换库内默认入口

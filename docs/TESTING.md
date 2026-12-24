@@ -83,5 +83,6 @@
 | 30 | `30_package_dep.ix` | 包管理一层依赖解析 |
 | 31 | `31_bindgen_ext.ix` | bindgen 扩展：enum + 函数指针 typedef 回调 |
 | 32 | `32_inject.ix` | DllMain 注入实战（写标记文件，仅 native DLL） |
+| 33 | `33_jvm_attach.ix` | JVM 附着 + JNI 反射 println（仅 native DLL） |
 
 （编号 12~16 为历史规划预留，未占用。）

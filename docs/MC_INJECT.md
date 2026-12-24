@@ -37,10 +37,16 @@ x86_64 上每个槽位 8 字节，`槽位 N` 的字节偏移 = `N * 8`。
 
 ### 2.1 `JNIInvokeInterface_`（JavaVM 函数表）
 
-`JNI_GetCreatedJavaVMs(JavaVM **vmBuf, jsize bufLen, jsize *nVMs)` 把 `JavaVM*`（即 `JNIInvokeInterface_*`）
-写入 `vmBuf[0]`。Injex 用 `JavaVMSlot { functions: JNIInvoke }` 承接：`functions` 是 8 字节指针槽，
-`JNIInvoke` 以 `IrType::Struct` 承载（原生后端即指针），`vm.functions.GetEnv(...)` 解析为
-`FieldLoad` + 表内 `IndirectCall`。
+**实测（JDK 25 / HotSpot）**：`JNI_GetCreatedJavaVMs(JavaVM **vmBuf, ...)` 写入 `vmBuf[0]` 的 `JavaVM`
+是**双层句柄**：`JavaVM` → `JavaVM_.functions`（8 字节指针）→ `JNIInvokeInterface_` 函数表；
+`AttachCurrentThread` 写出的 `JNIEnv` 同理（`JNIEnv_` → `functions` → `JNINativeInterface_`）。
+实测 `fn[0..7] = [0,0,0,DestroyJavaVM,AttachCurrentThread,DetachCurrentThread,GetEnv,AttachCurrentThreadAsDaemon]`
+与 `jni.h` 槽位一致。
+
+Injex 用三层嵌套 `#[repr(C)] struct` 承接：`JavaVMSlot { vmobj: JavaVMObject }`、
+`JavaVMObject { functions: JNIInvokeInterface }`；`vm.vmobj.functions` 解析为链式 `FieldLoad` +
+`IndirectCall`。`let env_obj: *mut JNIEnvObject = env.envobj;` 经 `PtrFromStruct` 重定型为指针句柄，
+避免 `copy_if_struct` 误把句柄当结构体拷贝（此为本轮修复的编译器真 bug）。
 
 | 槽位 | 偏移 | 名称 | Injex 签名 |
 | --- | --- | --- | --- |
@@ -93,4 +99,14 @@ x86_64 上每个槽位 8 字节，`槽位 N` 的字节偏移 = `N * 8`。
 
 ## 5. 本机手测记录
 
-（轮 1 验收后填写：目标进程、nVMs 断言、控制台/标记输出。）
+- **目标**：`D:\Java25\bin\javaw.exe`（JDK 25 HotSpot）运行最小宿主类 `Host`（`Thread.sleep(60s)`），
+  `injex build examples/33_jvm_attach.ix --dll` 产出 `jvm_attach.dll`（导出 `DllMain`，依赖仅 `KERNEL32.dll`）。
+- **注入器**：`CreateProcess` + `VirtualAllocEx`/`WriteProcessMemory` + `CreateRemoteThread(LoadLibraryA)`，
+  按真实 JVM 进程 PID 注入（javaw.exe 启动器会派生子进程，须注入子进程）。
+- **结果**：`DllMain` 起工作线程 → 轮询 `GetModuleHandleA("jvm.dll")` → `JNI_GetCreatedJavaVMs`
+  返回 `rc=0, nVMs=1` → `AttachCurrentThread` → 反射链 `System.out.println("injex-in-jvm")`；
+  宿主控制台可见 `injex-in-jvm`，标记文件 `C:\Windows\Temp\injex_jvm_attach.marker` 内容 `injex-in-jvm`。**PASS**。
+- **过程中发现并修复的编译器真 bug**：
+  1. `collect_struct_infos_with_customs` 单遍收集不支持前向/互引用 struct → 改两遍收集；
+  2. `coerce_operand` 允许 `Struct→Ptr` 但返回原 struct 类型，`copy_if_struct` 误对指针句柄做结构体拷贝 →
+     新增 `Instr::PtrFromStruct` 在原生后端重定型为零开销指针，WASM 报中文诊断。
