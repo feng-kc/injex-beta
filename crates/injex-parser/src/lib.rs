@@ -1667,8 +1667,13 @@ impl Parser {
                         kind: ExprKind::Call { name: path, args },
                         pos,
                     })
-                } else if self.check(&TokenKind::LBrace) {
-                    // 结构体字面量：Name { field: expr, ... }
+                } else if self.check(&TokenKind::LBrace)
+                    && matches!(self.tokens.get(self.idx + 1).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+                    && matches!(self.tokens.get(self.idx + 2).map(|t| &t.kind), Some(TokenKind::Colon))
+                {
+                    // 结构体字面量：Name { field: expr, ... }。
+                    // 仅在 `{` 后紧跟 `Ident :` 时判定，避免把 `while x < n { ... }` /
+                    // `if flag { ... }` 条件末尾标识符 + 语句块误判为结构体字面量。
                     self.bump();
                     let mut fields: Vec<(String, Expr)> = Vec::new();
                     while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -4097,6 +4102,18 @@ fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
 mod tests {
     use super::*;
     use injex_lexer::Lexer;
+
+    #[test]
+    fn while_cond_ending_in_ident_does_not_eat_body_as_struct_literal() {
+        // 回归：while x < n { x = x + 1; } 中 n 紧邻 {，曾误判为结构体字面量 n { ... }。
+        let src = "fn f(n: i32) -> i32 { let x: i32 = 0; while x < n { x = x + 1; } return x; }";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        Parser::new(tokens).parse_program().unwrap();
+        // 结构体字面量仍正常解析
+        let src2 = "struct P { x: i32 } fn main() { let p: P = P { x: 1 }; }";
+        let tokens2 = Lexer::new(src2).tokenize().unwrap();
+        Parser::new(tokens2).parse_program().unwrap();
+    }
 
     #[test]
     fn import_statement_parses_string_module() {

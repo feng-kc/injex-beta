@@ -5,6 +5,18 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（加固轮真 bug 修复）
+
+- 修复解析器 `while x < n { ... }` / `if flag { ... }` 条件末尾标识符紧邻 `{` 时被误判为结构体字面量
+  `n { ... }` 的缺陷（导致 `examples/06_while_loop.ix` 等赋值语句报「此处需要 `:`」）；
+  结构体字面量仅在 `{` 后紧跟 `Ident :` 时判定，补 parser 回归单测。
+
+### Added（大盘回归加固测试）
+
+- `diagnostic_snapshot_smoke.rs`：18 与 22~30 号在解释器/WASM 的输出/诊断逐字快照，防文案漂移。
+- `cli_failure_smoke.rs`：bindgen / pack-libs / --dll / 包依赖各子命令的失败路径中文诊断断言。
+- `perf_guard_smoke.rs`：代表性编译负载总耗时上界护城河（基线约 500ms，上界 2000ms）。
+
 ### Added（大盘回归矩阵文档）
 
 - 新建 `docs/TESTING.md` 拍板三端 × 功能面回归矩阵、22~30 号诊断快照口径、CLI 失败路径断言、
