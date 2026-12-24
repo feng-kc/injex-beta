@@ -1044,6 +1044,23 @@ fn build_module<'ctx>(
         }
     }
 
+    // ISSUE-36 拆半：DLL 产物若未定义用户 DllMain，合成库内默认入口（返回 TRUE=1）。
+    // 已定义 #[export] pub fn DllMain(...) 时跳过，由用户入口替换默认入口。
+    if target == CodegenTarget::Dll && module.get_function("DllMain").is_none() {
+        let i64_ty = ctx.i64_type();
+        let i32_ty = ctx.i32_type();
+        let fn_ty = i32_ty.fn_type(
+            &[i64_ty.into(), i32_ty.into(), i64_ty.into()],
+            false,
+        );
+        let fv = module.add_function("DllMain", fn_ty, None);
+        fv.as_global_value().set_dll_storage_class(DLLStorageClass::Export);
+        let bb = ctx.append_basic_block(fv, "entry");
+        builder.position_at_end(bb);
+        builder.build_return(Some(&i32_ty.const_int(1, false)))
+            .map_err(builder_err)?;
+    }
+
     Ok(module)
 }
 

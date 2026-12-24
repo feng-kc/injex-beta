@@ -1,0 +1,30 @@
+// 注入实战（ISSUE-36 拆半：DllMain 先行）：编译为注入用 DLL。
+// 用户自定义 #[export] pub fn DllMain 替换库内默认入口：
+// 在 DLL_PROCESS_ATTACH(=1) 时用 kernel32 写标记文件（遵循 loader lock 纪律，
+// 不调用 LoadLibrary / CreateProcess / MessageBoxW）。
+// 导出表含 DllMain；依赖面仅 KERNEL32.dll。
+
+extern fn CreateFileA(
+    name: *const u8, access: u32, share: u32,
+    sec: *const u8, disposition: u32, flags: u32, template: i64
+) -> i64;
+extern fn WriteFile(hfile: i64, buf: *const u8, len: u32, written: *mut u32, overlapped: *const u8) -> i32;
+extern fn CloseHandle(hfile: i64) -> i32;
+
+#[export]
+pub fn DllMain(hinst: i64, reason: u32, reserved: i64) -> i32 {
+    if (reason == 1) { // DLL_PROCESS_ATTACH
+        // GENERIC_WRITE=1073741824(0x40000000), CREATE_ALWAYS=2
+        let h: i64 = CreateFileA("C:\\Windows\\Temp\\injex_inject.marker", 1073741824, 0, null, 2, 0, 0i64);
+        if (h != -1i64) {
+            WriteFile(h, "injex-injected", 14, null, null);
+            CloseHandle(h);
+        }
+    }
+    return 1; // TRUE
+}
+
+#[export]
+pub fn injected_ping() -> i32 {
+    return 20261224;
+}

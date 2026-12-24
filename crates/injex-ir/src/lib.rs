@@ -1470,6 +1470,20 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn lower_fn(&mut self, f: &FnDecl) -> Result<Function, LowerError> {
+        // DllMain 遵循 Win32 签名 BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID)。
+        if f.name == "DllMain" {
+            let ok = f.params.len() == 3
+                && f.params[0].ty == AstType::I64
+                && f.params[1].ty == AstType::U32
+                && f.params[2].ty == AstType::I64
+                && f.ret == Some(AstType::I32);
+            if !ok {
+                return Err(LowerError {
+                    pos: f.pos,
+                    message: "DllMain 签名须为 fn(i64, u32, i64) -> i32".to_owned(),
+                });
+            }
+        }
         // 函数入口清空错误槽：正常调用链不应携带未捕获异常进入新函数。
         self.emit(Instr::ClearError);
         let ret = match &f.ret {
