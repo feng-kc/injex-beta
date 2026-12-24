@@ -70,9 +70,18 @@ injex build examples/24_dll.ix --shared -o add.dll
 ### 5.3 产物依赖检查（实测结论）
 
 实测基线（`examples/24_dll.ix --dll`，`dumpbin /DEPENDENTS`）：仅 `KERNEL32.dll`，
-导出表仅 `#[export] pub fn`（`add`）。允许依赖面：`KERNEL32.dll`（CRT 基础运行所需），
+导出表含默认入口 `DllMain` + `#[export] pub fn`（`add`）。允许依赖面：`KERNEL32.dll`（CRT 基础运行所需），
 不得出现额外 DLL（如 `USER32`/`GDI32`/`SHELL32`）；链接选项仅 `-shared`，
 不为 DLL 追加 `-luser32/-lgdi32/-lshell32`（那三项只给 Exe）。release 体检以 dumpbin 断言该面。
+
+### 5.4 本机注入手测记录（不进 CI）
+
+- 目标 DLL：`examples/32_inject.ix --dll` → `inject32.dll`，导出 `DllMain` + `injected_ping`，依赖仅 `KERNEL32.dll`。
+- loader：宿主侧 C 程序 `CreateProcessA(CREATE_SUSPENDED)` + `VirtualAllocEx`/`WriteProcessMemory`
+  + `CreateRemoteThread(LoadLibraryA)` + `ResumeThread`，注入 `ping.exe -n 3 127.0.0.1`。
+- 结果：`DllMain` 在 `reason==DLL_PROCESS_ATTACH(1)` 写标记文件
+  `C:\Windows\Temp\injex_inject.marker` 内容 `injex-injected`，手测通过（MARKER_OK）。
+- CI 无桌面/无注入权限时不跑注入，改由 `dllmain_smoke.rs` 断言导出表、依赖面与签名诊断。
 
 ## 6. 明确不做（继续挂账）
 
