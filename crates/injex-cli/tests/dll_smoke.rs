@@ -94,7 +94,9 @@ fn dll_backend_roundtrip() {
             .output()
             .expect("dumpbin 应运行");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("1 number of functions"), "导出表应只含 1 个函数: {}", text);
+        // ISSUE-36 拆半后默认入口 DllMain 也进入导出表：仅 DllMain + 用户 #[export] 函数。
+        assert!(text.contains("2 number of functions"), "导出表应只含 DllMain + add: {}", text);
+        assert!(text.lines().any(|l| l.trim_end().ends_with(" DllMain")), "导出表缺少 DllMain: {}", text);
         assert!(text.lines().any(|l| l.trim_end().ends_with(" add")), "导出表缺少 add: {}", text);
         assert!(!text.contains("helper"), "私有 helper 不应出现在导出表: {}", text);
     }
