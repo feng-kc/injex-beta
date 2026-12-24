@@ -40,7 +40,8 @@
 | ISSUE-34 | Injex 内部函数值一等公民未支持 | **已修复**（一等函数值 + `Vec<fn>` + `IndirectCall`，纯语言层） |
 | ISSUE-35 | 绑定生成器（从 DLL 自动生成 `extern fn` 声明） | **已修复**（最小 C 头 → `.ix` 源码库，见 `BINDGEN.md`） |
 | ISSUE-36 | DLL 热卸载 / 资源 DLL / 自定义 `DllMain` | **开放**（挂账④关闭后的新边界，见 `BACKEND.md`） |
-| ISSUE-37 | bindgen 完整 C 预处理器 / C++ 类模板 / 自动语义化命名 / 复杂声明 | **开放**（bindgen 最小面外，见 `BINDGEN.md`） |
+| ISSUE-37 | bindgen 扩展（typedef 链 / enum / 函数指针 typedef / 位域诊断） | **已修复**（本批增量关闭，见 `BINDGEN.md`） |
+| ISSUE-39 | bindgen 完整 C 预处理器 / C++ 类模板 / 自动语义化命名 / union / 位域 / 变长参数 | **开放**（长线挂账，见 `BINDGEN.md`） |
 | ISSUE-38 | 嵌套递归依赖 / 中央仓库网络拉取 / 语义化版本约束求解 / 预编译分发 | **开放**（包管理最小面外，见 `PACKAGE.md`） |
 
 ---
@@ -675,11 +676,18 @@
   自定义 `DllMain`（默认入口库内固定）。
 - **状态/目标版本**：**开放**。挂账④（DLL 产物配置/导出表）已关闭，边界见 `BACKEND.md`。
 
-## ISSUE-37：bindgen 完整 C 预处理器 / C++ / 自动语义化命名 / 复杂声明
+## ISSUE-37：bindgen 扩展（typedef 链 / enum / 函数指针 typedef / 位域诊断）✅ 已修复
 
-- **影响**：bindgen 最小面之外（条件编译、函数式宏展开、C++ 类/模板/命名空间、函数指针字段、
-  数组/位域/union/typedef/enum/变长参数、自动语义化命名）均不支持，逐条中文诊断。
-- **状态/目标版本**：**开放**。最小面见 `BINDGEN.md`。
+- **影响**：最小面之外的高价值 C 构造（typedef 链、enum 整数常量、函数指针 typedef）未支持。
+- **状态/目标版本**：**已修复（本批增量关闭）**。typedef 链展开、enum → `.ix const`、
+  函数指针 typedef → `type Name = fn(...) -> T;`（语言层补别名支持）、位域中文诊断「位域请手写声明」。
+  详见 `BINDGEN.md` 第 5 节。
+
+## ISSUE-39：bindgen 完整 C 预处理器 / C++ / 自动语义化命名 / 复杂声明
+
+- **影响**：条件编译、函数式宏展开、C++ 类/模板/命名空间、函数指针字段、union、位域、
+  变长参数、自动语义化命名均不支持，逐条中文诊断。
+- **状态/目标版本**：**开放**（长线挂账）。已支持项见 `BINDGEN.md`。
 
 ## ISSUE-38：嵌套递归依赖 / 中央仓库 / 语义化版本约束求解 / 预编译分发
 

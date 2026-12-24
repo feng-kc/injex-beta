@@ -5,6 +5,15 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Fixed（ISSUE-37 bindgen 扩展关闭）
+
+- bindgen 按 a→d 逐条落地：typedef 链展开、enum 整数常量（`const`）、函数指针 typedef
+  （`type Name = fn(...) -> T;`）、位域中文诊断「位域请手写声明」，逐条带行号纪律不变。
+- 语言层补 `type Name = fn(...) -> T;` 函数指针类型别名（parser 展开，ISSUE-34 一等函数值承接）。
+- `examples/31_bindgen_ext.ix` + `fastsort.h/.c/.ix`：真实 qsort 风格比较回调全链路，输出 `3`/`9`。
+- 四套老产物（fastexample/fastshell32/fastgdi/fastwinapi 子集）逐字幂等回归；
+  `bindgen_ext_smoke.rs` 覆盖新构造、位域诊断、失败路径与幂等；ISSUE-39 登记长线挂账。
+
 ### Added（bindgen 扩展节拍板）
 
 - `docs/BINDGEN.md` 第 5 节拍板 ISSUE-37 本批增量：typedef 链、enum 常量、函数指针 typedef
