@@ -5,6 +5,11 @@ Injex 的所有显著变更记录于此。格式遵循 [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Added（bindgen 扩展节拍板）
+
+- `docs/BINDGEN.md` 第 5 节拍板 ISSUE-37 本批增量：typedef 链、enum 常量、函数指针 typedef
+  （含语言层 `type Name = fn(...) -> T;` 别名前置小切片）、位域仍不支持诊断。
+
 ### Fixed（加固轮真 bug 修复）
 
 - 修复解析器 `while x < n { ... }` / `if flag { ... }` 条件末尾标识符紧邻 `{` 时被误判为结构体字面量
