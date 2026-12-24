@@ -163,6 +163,7 @@ fn parse_type(
     toks: &[Tok],
     pos: &mut usize,
     known_structs: &[String],
+    typedefs: &std::collections::HashMap<String, String>,
     line: usize,
 ) -> Result<(String, bool), BindgenError> {
     let mut base_words: Vec<String> = Vec::new();
@@ -213,6 +214,9 @@ fn parse_type(
         mapped.to_owned()
     } else if base_words.len() == 1 && known_structs.contains(&base_words[0]) {
         base_words[0].clone()
+    } else if base_words.len() == 1 && typedefs.contains_key(&base_words[0]) {
+        // typedef 别名链：定义时已展开为底层 Injex 类型，直接取用。
+        typedefs[&base_words[0]].clone()
     } else {
         let raw = if base_words.is_empty() { "（空）".to_owned() } else { base_words.join(" ") };
         return Err(BindgenError {
@@ -291,10 +295,30 @@ fn parse_define(text: &str, line: usize) -> Result<Option<String>, BindgenError>
     Ok(Some(format!("const {}: {} = {};", name, ty, number)))
 }
 
+/// `typedef <基本类型> <别名>;` → 记录别名到typedefs，返回 None（不产出额外 .ix 行）。
+/// 基本类型别名在后续声明中展开为底层 Injex 类型，无需生成新类型。
+fn parse_typedef(
+    toks: &[Tok],
+    pos: &mut usize,
+    known_structs: &[String],
+    typedefs: &mut std::collections::HashMap<String, String>,
+    line: usize,
+) -> Result<Option<String>, BindgenError> {
+    let (ty, is_void) = parse_type(toks, pos, known_structs, typedefs, line)?;
+    if is_void {
+        return Err(BindgenError { line, message: "typedef 不能是 void".to_owned() });
+    }
+    let alias = expect_ident(toks, pos, line)?;
+    expect_sym(toks, pos, ';', line)?;
+    typedefs.insert(alias, ty);
+    Ok(None)
+}
+
 fn parse_struct(
     toks: &[Tok],
     pos: &mut usize,
     known_structs: &mut Vec<String>,
+    typedefs: &std::collections::HashMap<String, String>,
     line: usize,
 ) -> Result<String, BindgenError> {
     let name = expect_ident(toks, pos, line)?;
@@ -302,7 +326,7 @@ fn parse_struct(
     let mut fields: Vec<String> = Vec::new();
     while *pos < toks.len() && !matches!(toks[*pos].kind, TokKind::Sym('}')) {
         let fline = toks[*pos].line;
-        let (ty, is_void) = parse_type(toks, pos, known_structs, fline)?;
+        let (ty, is_void) = parse_type(toks, pos, known_structs, typedefs, fline)?;
         if is_void {
             return Err(BindgenError { line: fline, message: "struct 字段不能是 void".to_owned() });
         }
@@ -344,9 +368,10 @@ fn parse_function(
     toks: &[Tok],
     pos: &mut usize,
     known_structs: &[String],
+    typedefs: &std::collections::HashMap<String, String>,
     line: usize,
 ) -> Result<String, BindgenError> {
-    let (ret_ty, _) = parse_type(toks, pos, known_structs, line)?;
+    let (ret_ty, _) = parse_type(toks, pos, known_structs, typedefs, line)?;
     let name = expect_ident(toks, pos, line)?;
     expect_sym(toks, pos, '(', line)?;
     let mut params: Vec<String> = Vec::new();
@@ -356,7 +381,7 @@ fn parse_function(
             if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym('.'))) {
                 return Err(BindgenError { line: pline, message: "暂不支持变长参数 '...'".to_owned() });
             }
-            let (pty, is_void) = parse_type(toks, pos, known_structs, pline)?;
+            let (pty, is_void) = parse_type(toks, pos, known_structs, typedefs, pline)?;
             if is_void && params.is_empty() && matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym(')'))) {
                 break; // `(void)` 表示无参数
             }
@@ -389,6 +414,7 @@ pub fn generate(header: &str, source_name: &str) -> Result<String, BindgenError>
     let toks = tokenize(header);
     let mut pos = 0;
     let mut known_structs: Vec<String> = Vec::new();
+    let mut typedefs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut out: Vec<String> = Vec::new();
 
     while pos < toks.len() {
@@ -419,11 +445,15 @@ pub fn generate(header: &str, source_name: &str) -> Result<String, BindgenError>
                 return Err(BindgenError { line, message: format!("不支持的预处理指令 '{}'", t) });
             }
             TokKind::Ident(kw) if matches!(kw.as_str(), "typedef" | "enum" | "union" | "class" | "template" | "namespace" | "inline" | "static") => {
-                let msg = match kw.as_str() {
-                    "class" | "template" | "namespace" => format!("不支持的 C++ 构造 '{}'", kw),
-                    _ => format!("暂不支持的声明语法 '{}'", kw),
-                };
-                return Err(BindgenError { line, message: msg });
+                match kw.as_str() {
+                    "typedef" => {
+                        pos += 1;
+                        parse_typedef(&toks, &mut pos, &known_structs, &mut typedefs, line)?;
+                    }
+                    "class" | "template" | "namespace" =>
+                        return Err(BindgenError { line, message: format!("不支持的 C++ 构造 '{}'", kw) }),
+                    _ => return Err(BindgenError { line, message: format!("暂不支持的声明语法 '{}'", kw) }),
+                }
             }
             TokKind::Ident(kw) if kw == "extern" && matches!(toks.get(pos + 1).map(|t| &t.kind), Some(TokKind::Unknown('"'))) => {
                 // `extern "C"` 链接约定前缀：跳过到下一个声明
@@ -435,16 +465,16 @@ pub fn generate(header: &str, source_name: &str) -> Result<String, BindgenError>
             }
             TokKind::Ident(kw) if kw == "extern" => {
                 pos += 1;
-                let decl = parse_function(&toks, &mut pos, &known_structs, line)?;
+                let decl = parse_function(&toks, &mut pos, &known_structs, &typedefs, line)?;
                 out.push(decl);
             }
             TokKind::Ident(kw) if kw == "struct" => {
                 pos += 1;
-                let decl = parse_struct(&toks, &mut pos, &mut known_structs, line)?;
+                let decl = parse_struct(&toks, &mut pos, &mut known_structs, &typedefs, line)?;
                 out.push(decl);
             }
             TokKind::Ident(_) => {
-                let decl = parse_function(&toks, &mut pos, &known_structs, line)?;
+                let decl = parse_function(&toks, &mut pos, &known_structs, &typedefs, line)?;
                 out.push(decl);
             }
             other => {
@@ -523,6 +553,19 @@ mod tests {
         let err = generate("int a(void);\nMyType b(int x);\n", "bad.h").unwrap_err();
         assert_eq!(err.line, 2);
         assert!(err.message.contains("未映射的 C 类型 'MyType'"), "{}", err.message);
+    }
+
+    #[test]
+    fn typedef_chain_expands_to_base_type() {
+        let header = r#"
+            typedef unsigned int u32;
+            typedef u32 DWORD;
+            typedef DWORD HANDLE;
+            HANDLE open(int fd);
+        "#;
+        let out = generate(header, "td.h").unwrap();
+        assert!(out.contains("extern fn open(fd: i32) -> u32;"), "{}", out);
+        assert!(!out.contains("typedef"), "{}", out);
     }
 
     #[test]
