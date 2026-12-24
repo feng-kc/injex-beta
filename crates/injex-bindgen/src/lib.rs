@@ -297,6 +297,61 @@ fn parse_define(text: &str, line: usize) -> Result<Option<String>, BindgenError>
 
 /// `typedef <基本类型> <别名>;` → 记录别名到typedefs，返回 None（不产出额外 .ix 行）。
 /// 基本类型别名在后续声明中展开为底层 Injex 类型，无需生成新类型。
+/// `enum [Name] { A = 1, B, C = 0x10 };` → 逐项输出 `const NAME: i32 = val;`。
+/// 只收整数枚举常量，不做类型系统枚举；未显式赋值者自增。
+fn parse_enum(toks: &[Tok], pos: &mut usize, line: usize) -> Result<Vec<String>, BindgenError> {
+    *pos += 1; // enum
+    // 可选枚举名
+    if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Ident(_))) {
+        *pos += 1;
+    }
+    expect_sym(toks, pos, '{', line)?;
+    let mut out = Vec::new();
+    let mut next_val: i64 = 0;
+    while *pos < toks.len() && !matches!(toks[*pos].kind, TokKind::Sym('}')) {
+        let eline = toks[*pos].line;
+        let name = expect_ident(toks, pos, eline)?;
+        let value = if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym('='))) {
+            *pos += 1;
+            let neg = if matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym('-'))) {
+                *pos += 1;
+                true
+            } else {
+                false
+            };
+            let raw = match toks.get(*pos).map(|t| &t.kind) {
+                Some(TokKind::Number(s)) => { let s = s.clone(); *pos += 1; s }
+                _ => return Err(BindgenError { line: eline, message: "仅支持整数枚举常量".to_owned() }),
+            };
+            let digits = raw.trim_end_matches(['u', 'U', 'l', 'L']);
+            let parsed = if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+                i64::from_str_radix(hex, 16).ok()
+            } else {
+                digits.parse::<i64>().ok()
+            };
+            match parsed {
+                Some(v) => if neg { -v } else { v },
+                None => return Err(BindgenError { line: eline, message: "仅支持整数枚举常量".to_owned() }),
+            }
+        } else {
+            next_val
+        };
+        next_val = value + 1;
+        let ty = if value.abs() <= i32::MAX as i64 { "i32" } else { "i64" };
+        out.push(format!("const {}: {} = {};", name, ty, value));
+        if !matches!(toks.get(*pos).map(|t| &t.kind), Some(TokKind::Sym(','))) {
+            break;
+        }
+        *pos += 1;
+    }
+    expect_sym(toks, pos, '}', line)?;
+    expect_sym(toks, pos, ';', line)?;
+    if out.is_empty() {
+        return Err(BindgenError { line, message: "不支持空 enum".to_owned() });
+    }
+    Ok(out)
+}
+
 fn parse_typedef(
     toks: &[Tok],
     pos: &mut usize,
@@ -450,6 +505,9 @@ pub fn generate(header: &str, source_name: &str) -> Result<String, BindgenError>
                         pos += 1;
                         parse_typedef(&toks, &mut pos, &known_structs, &mut typedefs, line)?;
                     }
+                    "enum" => {
+                        out.extend(parse_enum(&toks, &mut pos, line)?);
+                    }
                     "class" | "template" | "namespace" =>
                         return Err(BindgenError { line, message: format!("不支持的 C++ 构造 '{}'", kw) }),
                     _ => return Err(BindgenError { line, message: format!("暂不支持的声明语法 '{}'", kw) }),
@@ -566,6 +624,22 @@ mod tests {
         let out = generate(header, "td.h").unwrap();
         assert!(out.contains("extern fn open(fd: i32) -> u32;"), "{}", out);
         assert!(!out.contains("typedef"), "{}", out);
+    }
+
+    #[test]
+    fn enum_constants_named_and_anonymous() {
+        let header = r#"
+            enum Color { RED = 1, GREEN, BLUE = 0x10 };
+            enum { FLAG_A = 0, FLAG_B };
+        "#;
+        let out = generate(header, "e.h").unwrap();
+        assert!(out.contains("const RED: i32 = 1;"), "{}", out);
+        assert!(out.contains("const GREEN: i32 = 2;"), "{}", out);
+        assert!(out.contains("const BLUE: i32 = 16;"), "{}", out);
+        assert!(out.contains("const FLAG_A: i32 = 0;"), "{}", out);
+        assert!(out.contains("const FLAG_B: i32 = 1;"), "{}", out);
+        let err = generate("enum E { X = 1.5 };\n", "e.h").unwrap_err();
+        assert!(err.message.contains("仅支持整数枚举常量"), "{}", err.message);
     }
 
     #[test]
