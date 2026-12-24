@@ -488,6 +488,16 @@ pub enum Instr {
         /// 源操作数。
         val: Operand,
     },
+    /// 将 struct 句柄重新解释为指针（原生后端二者同为 8 字节 ptr，无运行时操作）。
+    /// 用于 `let p: *mut T = field_of_struct_type;` 时避免把句柄当结构体做 StructCopy。
+    PtrFromStruct {
+        /// 结果值编号。
+        id: VarId,
+        /// 目标指针类型。
+        ty: IrType,
+        /// 源 struct 句柄操作数。
+        val: Operand,
+    },
 }
 
 /// 显式类型转换方向。
@@ -868,6 +878,23 @@ pub fn collect_struct_infos_with_customs(
     let mut structs: Vec<StructInfo> = Vec::new();
     let mut struct_ids: HashMap<String, usize> = HashMap::new();
     let mut parent_names: Vec<Option<String>> = Vec::new();
+    // 两遍收集：先登记所有 struct 名字与占位，允许前向/互引用（如 JNI 函数表与句柄槽）。
+    for item in &program.items {
+        if let Item::Struct(def) = item {
+            struct_ids.insert(def.name.clone(), structs.len());
+            parent_names.push(def.parent.clone());
+            structs.push(StructInfo {
+                name: def.name.clone(),
+                fields: Vec::new(),
+                size: 0,
+                parent: None,
+                is_error: def.is_error,
+                repr_c: def.repr_c,
+                c_align: 1,
+            });
+        }
+    }
+    let mut resolved: Vec<StructInfo> = Vec::with_capacity(structs.len());
     for item in &program.items {
         if let Item::Struct(def) = item {
             let mut fields = Vec::new();
@@ -880,14 +907,14 @@ pub fn collect_struct_infos_with_customs(
                 });
             }
             let layout = if def.repr_c {
-                c_layout(&fields, &structs, def.pos)?
+                c_layout(&fields, &resolved, def.pos)?
             } else {
                 canonical_layout(&fields)
             };
             let c_align = if def.repr_c {
                 fields
                     .iter()
-                    .filter_map(|f| c_field_layout(&f.ty, &structs).map(|(_, a)| a))
+                    .filter_map(|f| c_field_layout(&f.ty, &resolved).map(|(_, a)| a))
                     .max()
                     .unwrap_or(1)
             } else {
@@ -896,9 +923,7 @@ pub fn collect_struct_infos_with_customs(
             for (field, offset) in fields.iter_mut().zip(layout.offsets.iter()) {
                 field.offset = *offset;
             }
-            struct_ids.insert(def.name.clone(), structs.len());
-            parent_names.push(def.parent.clone());
-            structs.push(StructInfo {
+            resolved.push(StructInfo {
                 name: def.name.clone(),
                 fields,
                 size: layout.size,
@@ -910,9 +935,9 @@ pub fn collect_struct_infos_with_customs(
         }
     }
     for (i, parent) in parent_names.iter().enumerate() {
-        structs[i].parent = parent.as_ref().and_then(|name| struct_ids.get(name).copied());
+        resolved[i].parent = parent.as_ref().and_then(|name| struct_ids.get(name).copied());
     }
-    Ok(structs)
+    Ok(resolved)
 }
 
 pub fn lower_program(program: &Program) -> Result<Module, LowerError> {
@@ -2722,7 +2747,16 @@ impl<'a> FnLowerer<'a> {
                 return Ok(val);
             }
             if let IrType::Struct(_) = actual {
-                return Ok(val);
+                // struct 句柄（如 JNIEnv_/JavaVM_ 函数表承载结构）被重新解释为指针时，
+                // 用 PtrFromStruct 显式重定型，避免后续 copy_if_struct 误做结构体拷贝。
+                let id = self.next_id();
+                self.types.insert(id, expected.clone());
+                self.emit(Instr::PtrFromStruct {
+                    id,
+                    ty: expected.clone(),
+                    val,
+                });
+                return Ok(Operand::Var(id));
             }
         }
         // 整数字面量按上下文推断为 u16/u32（仅非负值）。
