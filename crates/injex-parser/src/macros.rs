@@ -379,7 +379,7 @@ fn expand_expr_call(
     let call_pos = call.pos;
     let expanded = expand_token_call(&call.name, &call.args, call_pos, defs, chain, depth)?;
     let tokens = with_eof(expanded, call_pos);
-    let mut parser = Parser { tokens, idx: 0 };
+    let mut parser = Parser::new(tokens);
     let mut expr = parser.parse_expr()?;
     if !matches!(parser.peek(), TokenKind::Eof) {
         return Err(macro_error(
@@ -420,14 +420,14 @@ fn parse_expanded_stmts(
     wrapped.extend(expanded.iter().cloned().map(|kind| Token { kind, pos: call_pos }));
     wrapped.push(Token { kind: TokenKind::RBrace, pos: call_pos });
     wrapped.push(Token { kind: TokenKind::Eof, pos: call_pos });
-    let mut parser = Parser { tokens: wrapped, idx: 0 };
+    let mut parser = Parser::new(wrapped);
     if let Ok(block) = parser.parse_block() {
         if matches!(parser.peek(), TokenKind::Eof) {
             return Ok(block.stmts);
         }
     }
     let tokens = with_eof(expanded, call_pos);
-    let mut parser = Parser { tokens, idx: 0 };
+    let mut parser = Parser::new(tokens);
     let expr = parser.parse_expr().map_err(|e| {
         macro_error(
             call_pos,
@@ -810,7 +810,7 @@ fn parse_expr_prefix(tokens: &[Token], start: usize) -> Option<usize> {
     }
     let mut all = tokens.to_vec();
     all.push(Token { kind: TokenKind::Eof, pos: tokens[start].pos });
-    let mut parser = Parser { tokens: all, idx: start };
+    let mut parser = Parser { tokens: all, idx: start, type_aliases: std::collections::HashMap::new() };
     parser.parse_expr().ok()?;
     Some(parser.idx)
 }
@@ -821,7 +821,7 @@ fn parse_type_prefix(tokens: &[Token], start: usize) -> Option<usize> {
     }
     let mut all = tokens.to_vec();
     all.push(Token { kind: TokenKind::Eof, pos: tokens[start].pos });
-    let mut parser = Parser { tokens: all, idx: start };
+    let mut parser = Parser { tokens: all, idx: start, type_aliases: std::collections::HashMap::new() };
     parser.parse_type().ok()?;
     Some(parser.idx)
 }

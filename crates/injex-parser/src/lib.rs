@@ -567,12 +567,14 @@ pub struct Program {
 pub struct Parser {
     tokens: Vec<Token>,
     idx: usize,
+    /// 函数指针类型别名（`type Name = fn(...) -> T;`），在 parse_type 中展开。
+    type_aliases: std::collections::HashMap<String, Type>,
 }
 
 impl Parser {
     /// 从 token 流构造语法分析器。
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, idx: 0 }
+        Self { tokens, idx: 0, type_aliases: std::collections::HashMap::new() }
     }
 
     /// 解析整个程序，并在返回前做 struct 静态校验。
@@ -599,6 +601,7 @@ impl Parser {
         external_items: &[Item],
     ) -> Result<Program, ParseError> {
         macros::reset_traces();
+        self.collect_fn_type_aliases()?;
         let mut parsed = Vec::new();
         while !self.check(&TokenKind::Eof) {
             parsed.extend(self.parse_items()?);
@@ -772,7 +775,20 @@ impl Parser {
             }),
             TokenKind::Import => Ok(vec![Item::Import(self.parse_import()?)]),
             TokenKind::Permission => Ok(vec![Item::Permission(self.parse_permission_def()?)]),
-            TokenKind::KwType => Ok(vec![Item::TypeDecl(self.parse_type_decl()?)]),
+            TokenKind::KwType => {
+                // 函数指针类型别名已在预扫描中登记，此处消费声明但不产出 IR 项。
+                if let Some(TokenKind::Ident(name)) = self.tokens.get(self.idx + 1).map(|t| &t.kind) {
+                    if self.type_aliases.contains_key(name) {
+                        self.bump(); // type
+                        self.bump(); // name
+                        self.expect(&TokenKind::Assign)?;
+                        self.parse_type()?;
+                        self.eat(&TokenKind::Semicolon);
+                        return Ok(vec![]);
+                    }
+                }
+                Ok(vec![Item::TypeDecl(self.parse_type_decl()?)])
+            }
             TokenKind::Struct | TokenKind::Class => {
                 let (mut def, methods) = self.parse_struct_def_with_methods()?;
                 def.repr_c = repr_c;
@@ -835,6 +851,45 @@ impl Parser {
 
     /// 解析 `type U12 = scalar(bits: 12, signed: false);`。
     /// `scalar` / `bits` / `signed` 均为普通标识符，按字符串校验，不额外占用 token 码值。
+    /// 预扫描顶层 `type Name = fn(...) -> T;` 别名，登记到 `type_aliases`。
+    /// 仅支持函数指针类型别名（ISSUE-34 一等函数值）；`type Name = scalar(...)` 仍走 TypeDecl。
+    fn collect_fn_type_aliases(&mut self) -> Result<(), ParseError> {
+        let mut scan = 0usize;
+        while scan < self.tokens.len() {
+            if self.tokens[scan].kind != TokenKind::KwType {
+                scan += 1;
+                continue;
+            }
+            // 形态：type <ident> = fn ...
+            let name = match (self.tokens.get(scan + 1).map(|t| &t.kind), self.tokens.get(scan + 2).map(|t| &t.kind)) {
+                (Some(TokenKind::Ident(n)), Some(TokenKind::Assign)) => n.clone(),
+                _ => { scan += 1; continue; }
+            };
+            let is_fn = self.tokens.get(scan + 3).map(|t| &t.kind) == Some(&TokenKind::Fn);
+            if !is_fn {
+                scan += 1;
+                continue;
+            }
+            let mut sub = Parser::new(self.tokens[scan + 3..].to_vec());
+            let ty = sub.parse_type()?;
+            if !matches!(ty, Type::Fn(_, _)) {
+                return Err(ParseError {
+                    pos: self.tokens[scan + 3].pos,
+                    message: format!("类型别名 '{}' 右侧须为 fn(...) -> T", name),
+                });
+            }
+            sub.eat(&TokenKind::Semicolon);
+            if self.type_aliases.insert(name.clone(), ty).is_some() {
+                return Err(ParseError {
+                    pos: self.tokens[scan + 1].pos,
+                    message: format!("类型别名 '{}' 重复定义", name),
+                });
+            }
+            scan += 3 + sub.idx;
+        }
+        Ok(())
+    }
+
     fn parse_type_decl(&mut self) -> Result<TypeDecl, ParseError> {
         let pos = self.peek_pos();
         self.expect(&TokenKind::KwType)?;
@@ -1183,6 +1238,9 @@ impl Parser {
                     let (seg, _) = self.expect_ident()?;
                     path.push_str("::");
                     path.push_str(&seg);
+                }
+                if let Some(alias) = self.type_aliases.get(&path) {
+                    return Ok(alias.clone());
                 }
                 return Ok(Type::Named(path));
             }
@@ -4102,6 +4160,19 @@ fn binary_precedence(kind: &TokenKind) -> Option<(u8, BinOp)> {
 mod tests {
     use super::*;
     use injex_lexer::Lexer;
+
+    #[test]
+    fn fn_pointer_type_alias_expands_in_signatures() {
+        let src = "type Cmp = fn(i32, i32) -> i32; fn apply(f: Cmp, a: i32, b: i32) -> i32 { return f(a, b); }";
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        let apply = program.items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.name == "apply" => Some(f),
+            _ => None,
+        }).expect("应解析出 apply");
+        assert_eq!(apply.params[0].ty, Type::Fn(vec![Type::I32, Type::I32], Box::new(Type::I32)));
+        assert!(!program.items.iter().any(|it| matches!(it, Item::TypeDecl(d) if d.name == "Cmp")));
+    }
 
     #[test]
     fn while_cond_ending_in_ident_does_not_eat_body_as_struct_literal() {
